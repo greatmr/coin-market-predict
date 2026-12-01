@@ -2,6 +2,7 @@ import type { DataSource } from 'typeorm';
 
 import { D } from '../../common/utils/decimal.js';
 
+import { CANDLE_PRICE_TYPE, type FuturesBar, minuteRange } from './futures-candle.js';
 import type { ObservationReadService } from './observation-read.service.js';
 import { OBS_REASON } from './observation.constants.js';
 import { MINUTE_KIND } from './price-path.js';
@@ -29,6 +30,9 @@ import {
  *     (the readout of a selected marker); a Spot extreme's minute is drawn from verified trades.
  *  5. Context: partial start minutes whose candle reaches beyond the verified extremes (it holds
  *     trades from before t = 0); points by kind (verified trade, candle close, no trade).
+ *  6. Futures 1-minute candles (docs § 13d): the minute-level range equals a recomputation from the
+ *     candles the chart is sent, and — the price-type guard — every stored observed quote lies inside
+ *     its LBank minute's stored traded-price candle (a mark or index bar would not hold them all).
  *
  * Open windows move while this runs: an event whose check disagrees is read once more before it is
  * reported.
@@ -59,6 +63,20 @@ export interface PricePathAudit {
     pendingBeyond: number;
   };
   futures: { withPath: number; closed: number; open: number; observations: number };
+  /** Futures 1-minute candles of the traded price (docs § 13d). */
+  candles: {
+    withRange: number;
+    notReadYet: number;
+    unsupported: number;
+    /** Whole window minutes read, and those without a stored bar. */
+    minutesRead: number;
+    minutesMissing: number;
+    complete: number;
+    incomplete: number;
+    /** Stored observed quotes compared with their LBank minute's candle, and those outside it. */
+    quotesChecked: number;
+    quotesOutside: number;
+  };
   /** Partial start minutes whose candle reaches beyond the verified extremes (never drawn). */
   startMinuteCandlesBeyond: Array<{ observationId: string; symbol: string; stars: number }>;
   /** Events sharing a coin with another event whose window overlaps theirs. */
@@ -167,9 +185,63 @@ function spotProblems(v: PricePathView, o: Obs): { problems: string[]; pending: 
   return { problems: out, pending };
 }
 
+/** The minute-level range again, from the candle columns the chart is sent (docs § 13d). */
+function candleProblems(v: PricePathView): string[] {
+  const f = v.futures;
+  const mr = f.minuteRange;
+  const c = f.candles;
+  if (!mr || !c || !v.window) return [];
+  const out: string[] = [];
+  if (mr.priceType !== CANDLE_PRICE_TYPE) out.push(`candles of price type ${mr.priceType}`);
+  if (c.m0 !== mr.firstMinuteMs || c.kinds.length !== (mr.throughMs - mr.firstMinuteMs) / MIN)
+    out.push('candle columns do not span the minute range');
+  const bars: FuturesBar[] = [];
+  for (let k = 0, i = 0; k < c.kinds.length; k++) {
+    const kind = c.kinds[k]!;
+    if (kind === 'M') continue;
+    const close = new D(c.closes[i]!);
+    // The open is not sent; a bar's open is the previous close (LBank), only the carry rule reads it.
+    const prevClose = i > 0 && c.kinds[k - 1] !== 'M' ? new D(c.closes[i - 1]!) : null;
+    bars.push({
+      openMs: c.m0 + k * MIN,
+      open: prevClose ?? new D(c.highs[i]!).plus(1),
+      high: new D(c.highs[i]!),
+      low: new D(c.lows[i]!),
+      close,
+      qty: new D(kind === 'T' ? 1 : 0),
+      amount: new D(0),
+    });
+    i++;
+  }
+  const again = minuteRange({
+    window: { startMs: Date.parse(v.window.start), endMs: Date.parse(v.window.end) },
+    referencePrice: f.reference?.price ?? null,
+    bars,
+    throughMs: mr.throughMs,
+  });
+  // Without the opens only the bars after the first traded one can be recomputed exactly.
+  const after = (m: number | undefined) =>
+    m !== undefined && mr.firstTradedMinuteMs !== null && m > mr.firstTradedMinuteMs;
+  if (
+    after(again.highest?.minuteMs) &&
+    after(mr.highest?.minuteMs) &&
+    again.highest?.price !== mr.highest?.price
+  )
+    out.push(`minute-level highest ${mr.highest?.price} ≠ recomputed ${again.highest?.price}`);
+  if (
+    after(again.lowest?.minuteMs) &&
+    after(mr.lowest?.minuteMs) &&
+    again.lowest?.price !== mr.lowest?.price
+  )
+    out.push(`minute-level lowest ${mr.lowest?.price} ≠ recomputed ${again.lowest?.price}`);
+  if (again.missing !== mr.missing)
+    out.push(`${mr.missing} missing minutes ≠ recomputed ${again.missing}`);
+  return out;
+}
+
 function futuresProblems(v: PricePathView): string[] {
   const f = v.futures;
-  const out: string[] = [];
+  const out: string[] = candleProblems(v);
   if (!f.available || !v.window || !f.points) return out;
   const start = Date.parse(v.window.start);
   const end = Date.parse(v.window.end);
@@ -245,6 +317,17 @@ export async function pricePathAudit(
       pendingBeyond: 0,
     },
     futures: { withPath: 0, closed: 0, open: 0, observations: 0 },
+    candles: {
+      withRange: 0,
+      notReadYet: 0,
+      unsupported: 0,
+      minutesRead: 0,
+      minutesMissing: 0,
+      complete: 0,
+      incomplete: 0,
+      quotesChecked: 0,
+      quotesOutside: 0,
+    },
     startMinuteCandlesBeyond: [],
     overlappingEvents: 0,
     problems: [],
@@ -263,6 +346,30 @@ export async function pricePathAudit(
     const page = await read.list({ limit: 500, offset });
     for (const r of page.rows) listed.set(r.id, r);
     if (page.rows.length < 500) break;
+  }
+  // The price-type guard, once per contract: stored observed quotes vs their minute's candle.
+  const quoteChecks = (await db.query(
+    `SELECT s.contract, count(*)::int AS n,
+            count(*) FILTER (WHERE s.last_price < c.low OR s.last_price > c.high)::int AS outside
+       FROM lbank_futures_sample s
+       JOIN lbank_futures_candle c
+         ON c.contract = s.contract AND c.open_time = date_trunc('minute', s.server_at)
+      WHERE s.last_price > 0
+      GROUP BY s.contract`,
+  )) as Array<{ contract: string; n: number; outside: number }>;
+  for (const q of quoteChecks) {
+    a.candles.quotesChecked += q.n;
+    a.candles.quotesOutside += q.outside;
+    if (q.outside)
+      a.problems.push({
+        observationId: '-',
+        symbol: q.contract,
+        stars: 0,
+        venue: 'futures',
+        problems: [
+          `${q.outside} of ${q.n} stored observed quotes lie outside their LBank minute's traded-price candle (price type?)`,
+        ],
+      });
   }
   for (const o of rows) {
     const check = async (again: boolean) => {
@@ -317,6 +424,15 @@ export async function pricePathAudit(
       else a.futures.open++;
       a.futures.observations += v.futures.points?.t.length ?? 0;
     } else bump(a.futuresUnavailable, v.futures.reason);
+    const mr = v.futures.minuteRange;
+    if (mr) {
+      a.candles.withRange++;
+      a.candles.minutesRead += mr.expected;
+      a.candles.minutesMissing += mr.missing;
+      if (mr.status === 'COMPLETE') a.candles.complete++;
+      if (mr.status === 'INCOMPLETE') a.candles.incomplete++;
+    } else if (v.futures.candleReason === 'UNSUPPORTED') a.candles.unsupported++;
+    else if (v.futures.contract && fp) a.candles.notReadYet++;
     const add = (venue: 'spot' | 'futures', problems: string[]) => {
       if (problems.length)
         a.problems.push({
@@ -376,6 +492,7 @@ export function renderPricePathAudit(a: PricePathAudit): string {
     '',
     `Spot paths ${a.spot.withPath} (${a.spot.final} final, ${a.spot.provisional} not final): ${pts.verifiedTrade + pts.candleClose + pts.noTrade} minute points — ${pts.verifiedTrade} last verified trade, ${pts.candleClose} candle close, ${pts.noTrade} no trade (unchanged); ${a.spot.minutesWithoutCandle} minutes without a candle; points beyond a verified extreme while a check or gap is open: ${a.spot.pendingBeyond}`,
     `Futures paths ${a.futures.withPath} (${a.futures.closed} closed, ${a.futures.open} open); ${a.futures.observations} eligible observed quotes`,
+    `Futures 1-minute traded-price candles: ${a.candles.withRange} windows with a minute-level range (${a.candles.complete} complete, ${a.candles.incomplete} incomplete), ${a.candles.notReadYet} not read yet, ${a.candles.unsupported} contracts unknown to V3; ${a.candles.minutesRead} whole minutes read, ${a.candles.minutesMissing} without a bar; price-type guard: ${a.candles.quotesOutside} of ${a.candles.quotesChecked} stored observed quotes outside their minute's candle`,
     `Partial start minutes whose candle holds prices beyond the verified extremes (never drawn): ${a.startMinuteCandlesBeyond.length}${a.startMinuteCandlesBeyond.length ? ` — ${a.startMinuteCandlesBeyond.map((x) => `${x.symbol} ${x.stars}★`).join(', ')}` : ''}`,
     `Events sharing a coin with an overlapping window: ${a.overlappingEvents} (each read from its own start)`,
     '',

@@ -53,6 +53,13 @@ only from the records behind those values (a Spot point per minute: last verifie
 close; Futures observed quotes), with gaps and missing venues shown as such. Chart review only: no
 rule, cadence or stored result changes.
 
+Added 2026-12-01 (`docs/adr/0017-lbank-futures-candles.md`): Futures 1-minute candles of the
+contract's traded price from LBank's V3 API (verified to be traded-price, never mark or index), so
+both venues answer "how far did the market rise and fall after the signal, including moves inside a
+minute": Spot with verified trades (exact times), Futures with the highest high and lowest low of the
+window's whole minutes (minute-level, no exact second). The once-a-minute observed quotes stay as
+they were, with their source named.
+
 Changed 2026-11-24 (`docs/adr/0008-storage-scope.md`, D4): the Eligible, Needs review and Excluded
 pages and exports are gone. Every coin is still screened each hour and kept in the coin registry,
 but only what the strategy found (the Review Queue) is stored per coin; everything else is counted

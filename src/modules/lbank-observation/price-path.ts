@@ -80,6 +80,12 @@ export interface SpotLine {
   prices: string[];
   /** The last verified trade's time (UTC ms) of every V minute, in order. */
   tradeTimes: number[];
+  /**
+   * LBank's 1-minute candle high and low of every V, C and Q minute, in order (hover detail only;
+   * OPEN is the previous close, so they can be it; the start minute's include trades before t = 0).
+   */
+  highs: string[];
+  lows: string[];
 }
 
 export interface SpotGap {
@@ -107,6 +113,8 @@ export function spotLine(i: SpotLineInput): SpotLine {
   let kinds = '';
   const prices: string[] = [];
   const tradeTimes: number[] = [];
+  const highs: string[] = [];
+  const lows: string[] = [];
   let prev: string | null = null;
   for (let m = m0; m + MINUTE_MS <= until; m += MINUTE_MS) {
     const b = barAt.get(m);
@@ -135,9 +143,11 @@ export function spotLine(i: SpotLineInput): SpotLine {
       price = prev ?? b.close.toFixed();
     }
     prices.push(price);
+    highs.push(b.high.toFixed());
+    lows.push(b.low.toFixed());
     prev = price;
   }
-  return { m0, kinds, prices, tradeTimes };
+  return { m0, kinds, prices, tradeTimes, highs, lows };
 }
 
 /** Runs of minutes without a stored candle, labelled with the stored gap state covering them. */
@@ -216,6 +226,58 @@ export function quoteColumns(points: readonly QuotePoint[], startMs: number) {
   };
 }
 
+/**
+ * The Futures 1-minute candles (docs § 13d) of the window's whole minutes [m0, untilMs) as columns:
+ * one kind per minute (T: traded, Z: no trade, a flat bar; M: no stored bar), and the high, low and
+ * close of every T and Z minute, in order (exact digits). Hover detail and the minute-level markers.
+ */
+export interface CandleColumns {
+  m0: number;
+  kinds: string;
+  highs: string[];
+  lows: string[];
+  closes: string[];
+}
+
+export function candleColumns(
+  bars: ReadonlyArray<{
+    openMs: number;
+    high: { toFixed(): string };
+    low: { toFixed(): string };
+    close: { toFixed(): string };
+    qty: { gt(n: number): boolean };
+  }>,
+  m0: number,
+  untilMs: number,
+): CandleColumns {
+  const at = new Map(bars.map((b) => [b.openMs, b]));
+  const out: CandleColumns = { m0, kinds: '', highs: [], lows: [], closes: [] };
+  for (let m = m0; m < untilMs; m += MINUTE_MS) {
+    const b = at.get(m);
+    if (!b) {
+      out.kinds += 'M';
+      continue;
+    }
+    out.kinds += b.qty.gt(0) ? 'T' : 'Z';
+    out.highs.push(b.high.toFixed());
+    out.lows.push(b.low.toFixed());
+    out.closes.push(b.close.toFixed());
+  }
+  return out;
+}
+
+/** The candle columns after the first `minutes` minutes (what an open chart appends). */
+export function candleTail(c: CandleColumns, minutes: number): CandleColumns {
+  const n = count(c.kinds.slice(0, minutes), 'TZ');
+  return {
+    m0: c.m0,
+    kinds: c.kinds.slice(minutes),
+    highs: c.highs.slice(n),
+    lows: c.lows.slice(n),
+    closes: c.closes.slice(n),
+  };
+}
+
 /** A short, stable signature of the stored values a chart rests on (a refresh moves it). */
 export function pathSignature(values: unknown): string {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 20);
@@ -244,23 +306,55 @@ const count = (s: string, chars: string) => {
  * observations, exactly as a chart holding them computes it.
  */
 export function prefixHash(
-  line: Pick<SpotLine, 'kinds' | 'prices' | 'tradeTimes'> | null,
+  line: Pick<SpotLine, 'kinds' | 'prices' | 'tradeTimes' | 'highs' | 'lows'> | null,
   futures: { t: readonly number[]; p: readonly string[] } | null,
+  candles: CandleColumns | null,
   spotMinutes: number,
   futuresPoints: number,
+  candleMinutes: number,
 ): string {
   const kinds = line ? line.kinds.slice(0, spotMinutes) : '';
-  const prices = line ? line.prices.slice(0, count(kinds, 'VCQ')) : [];
+  const drawn = count(kinds, 'VCQ');
+  const prices = line ? line.prices.slice(0, drawn) : [];
   const trades = line ? line.tradeTimes.slice(0, count(kinds, 'V')) : [];
+  const highs = line ? line.highs.slice(0, drawn) : [];
+  const lows = line ? line.lows.slice(0, drawn) : [];
   const t = futures ? futures.t.slice(0, futuresPoints) : [];
   const p = futures ? futures.p.slice(0, futuresPoints) : [];
-  return fnv1a([kinds, prices.join(','), trades.join(','), t.join(','), p.join(',')].join('|'));
+  const ck = candles ? candles.kinds.slice(0, candleMinutes) : '';
+  const cn = count(ck, 'TZ');
+  const c = candles
+    ? [candles.highs.slice(0, cn), candles.lows.slice(0, cn), candles.closes.slice(0, cn)]
+    : [[], [], []];
+  return fnv1a(
+    [
+      kinds,
+      prices.join(','),
+      trades.join(','),
+      highs.join(','),
+      lows.join(','),
+      t.join(','),
+      p.join(','),
+      ck,
+      ...c.map((x) => x.join(',')),
+    ].join('|'),
+  );
 }
 
-/** What an open chart says it holds: `<spot minutes>.<futures points>.<prefix hash>`. */
+/**
+ * What an open chart says it holds: `<spot minutes>.<futures points>.<candle minutes>.<prefix hash>`.
+ * The older three-part form (a dashboard from before the candles) never matches: it gets everything.
+ */
 export function parseHave(have: string | undefined) {
-  const m = /^(\d{1,6})\.(\d{1,6})\.([0-9a-f]{8})$/.exec(have ?? '');
-  return m ? { spotMinutes: Number(m[1]), futuresPoints: Number(m[2]), hash: m[3]! } : null;
+  const m = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})\.([0-9a-f]{8})$/.exec(have ?? '');
+  return m
+    ? {
+        spotMinutes: Number(m[1]),
+        futuresPoints: Number(m[2]),
+        candleMinutes: Number(m[3]),
+        hash: m[4]!,
+      }
+    : null;
 }
 
 /** The parts of a line after the first `spotMinutes` minutes (what the chart appends). */
@@ -271,5 +365,7 @@ export function lineTail(line: SpotLine, spotMinutes: number): SpotLine {
     kinds: line.kinds.slice(spotMinutes),
     prices: line.prices.slice(count(head, 'VCQ')),
     tradeTimes: line.tradeTimes.slice(count(head, 'V')),
+    highs: line.highs.slice(count(head, 'VCQ')),
+    lows: line.lows.slice(count(head, 'VCQ')),
   };
 }

@@ -49,6 +49,17 @@ with the first bars, delisted pairs answered with error 10008, 200 requests / 10
 (`X-LBank-RateLimit-*`). LBank's public Futures API has no history. Details and numbers:
 [lbank-spot-observation.md § 3](lbank-spot-observation.md#3-data-source-report-b-feasibility-tested-2026-11-24-against-real-data).
 
+**LBank Futures 1-minute candles (assessed 2026-12-01, [§ 13d](lbank-spot-observation.md), ADR-0017).**
+LBank's V2 contract API (`lbkperp.lbank.com`) still has no history, but its V3 API (first edition
+2026-11-26, beta) serves `POST https://openapi.lbank.com/api/v3/market/kline` (`category: linear`,
+`interval: 1m`, ≤ 1000 bars ending at `startTime`, public with an `ex-timestamp` header in ns; 10
+requests / s per IP documented). Its `type` is `market`, `mark` or `index`; the docs say the default
+is mark, but the default bars are `market`, so the type is always sent. Verified on real contracts:
+`market` bars are the contract's traded price (highs, lows and closes are the minute's executions;
+every stored observed quote lies inside its minute's `market` bar, not so for `mark`), OPEN = previous
+close, a bar for every minute, closed bars unchanged on re-reads, months of history. Used for the
+minute-level Futures high and low only; mark and index bars are never used.
+
 What none of these routes supply: an LBank **trading status** (open / suspended / delisted), the
 date a pair was listed, or a **sub-hourly** High with its time — so a forward-test event whose
 detection hour's High came before detection, and was not reached later, can stay `INCOMPLETE_DAY0`

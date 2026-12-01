@@ -3,7 +3,14 @@
 // plotted point (a Spot minute close or a Futures observed quote), never a mix of the two: a Spot
 // extreme is one trade inside a minute, while the line plots the minute's close.
 
-export type MarkKind = 'ref' | 'high' | 'low';
+/**
+ * ref / high / low: a stored reference, highest, lowest (Spot: verified trades; Futures: observed
+ * quotes). mhigh / mlow: Futures minute-level highest high / lowest low of the 1-minute traded-price
+ * candles: only the minute is known, never the second, and they are never a plotted point.
+ */
+export type MarkKind = 'ref' | 'high' | 'low' | 'mhigh' | 'mlow';
+
+export const isMinuteMark = (k: MarkKind) => k === 'mhigh' || k === 'mlow';
 export type Venue = 'spot' | 'futures';
 
 /** A stored marker: its exact time (trade time / receipt time) and price. */
@@ -75,7 +82,12 @@ export function readoutOf(
     const same =
       tradeAt === null
         ? undefined
-        : marks.find((m) => m.kind !== 'ref' && m.t === tradeAt && decEq(m.price, sr.s[i]!));
+        : marks.find(
+            (m) =>
+              (m.kind === 'high' || m.kind === 'low') &&
+              m.t === tradeAt &&
+              decEq(m.price, sr.s[i]!),
+          );
     return {
       type: 'spot-minute',
       index: i,
@@ -87,8 +99,10 @@ export function readoutOf(
       isMark: same ? same.kind : null,
     };
   }
-  // The highest and lowest win over the reference when one observation is several of them.
-  const own = [...marks]
+  // The highest and lowest win over the reference when one observation is several of them; a
+  // minute-level mark is never an observation.
+  const own = marks
+    .filter((m) => !isMinuteMark(m.kind))
     .sort((a, b) => (a.kind === 'ref' ? 1 : 0) - (b.kind === 'ref' ? 1 : 0))
     .find((m) => m.t === t && decEq(m.price, sr.s[i]!));
   if (own) return { type: 'mark', kind: own.kind, index: i };
@@ -97,6 +111,7 @@ export function readoutOf(
 
 /** The plotted point that is this marker (Futures: the same observation), else null. */
 export function pointOf(venue: Venue, sr: PointColumns, m: MarkPoint): number | null {
+  if (isMinuteMark(m.kind)) return null;
   for (let i = 0; i < sr.t.length; i++) {
     if (!decEq(sr.s[i]!, m.price)) continue;
     if (venue === 'spot' ? sr.kind[i] === 'R' && sr.t[i] === m.t : sr.t[i] === m.t) return i;
@@ -129,9 +144,9 @@ export function decEq(a: string, b: string): boolean {
 const SCALE = 30;
 
 /**
- * 100 × (price / reference − 1) as exact decimal text, rounded half away from zero to the stored
- * percentages' 30 decimal places, so a plotted point at the same price as a stored extreme shows
- * the very same percentage. Null when either price is not plain decimal text or the reference is
+ * 100 × (price / reference − 1) as exact decimal text, rounded half-even to the stored percentages'
+ * 30 decimal places (as the server's `forStorage`), so a plotted point at the same price as a stored
+ * extreme shows the very same percentage. Null when either price is not plain decimal text or the reference is
  * not positive.
  */
 export function pctVsRef(price: string, reference: string): string | null {
@@ -144,7 +159,9 @@ export function pctVsRef(price: string, reference: string): string | null {
   const num = (pm - rm) * 100n * 10n ** BigInt(SCALE);
   let q = num / rm;
   const rem = num % rm;
-  if (2n * (rem < 0n ? -rem : rem) >= rm) q += num < 0n ? -1n : 1n;
+  // Half-even, as the server rounds stored returns (`forStorage`).
+  const twice = 2n * (rem < 0n ? -rem : rem);
+  if (twice > rm || (twice === rm && (q < 0n ? -q : q) % 2n === 1n)) q += num < 0n ? -1n : 1n;
   const neg = q < 0n;
   const digits = (neg ? -q : q).toString().padStart(SCALE + 1, '0');
   const text = `${digits.slice(0, -SCALE)}.${digits.slice(-SCALE)}`;

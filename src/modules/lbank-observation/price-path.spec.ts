@@ -10,6 +10,8 @@ import {
   type QuotePoint,
   type SpotLine,
   type SpotLineInput,
+  candleColumns,
+  candleTail,
   fnv1a,
   lineAnchor,
   lineTail,
@@ -114,6 +116,9 @@ describe('spotLine: one point per completed minute, at its end', () => {
       kinds: 'VCQV',
       prices: ['1.02', '1.05', '1.05', '0.98'],
       tradeTimes: [SM + 50_000, m(3) + 40_000],
+      // The candles' own high and low (hover detail): the start minute's include trades before t = 0.
+      highs: ['7', '1.05', '1', '0.98'],
+      lows: ['1.01', '1.05', '1', '0.98'],
     });
   });
 
@@ -142,7 +147,7 @@ describe('spotLine: one point per completed minute, at its end', () => {
 
   it('no anchor yet: every stored minute is B, nothing is drawn', () => {
     const l = line({ anchor: null, bars: [traded(SM, '7'), quiet(m(1))], dataThroughMs: m(2) });
-    expect(l).toEqual({ m0: SM, kinds: 'BB', prices: [], tradeTimes: [] });
+    expect(l).toEqual({ m0: SM, kinds: 'BB', prices: [], tradeTimes: [], highs: [], lows: [] });
   });
 
   it('the partial start minute has a point only when it is the anchor', () => {
@@ -167,6 +172,8 @@ describe('spotLine: one point per completed minute, at its end', () => {
       kinds: '',
       prices: [],
       tradeTimes: [],
+      highs: [],
+      lows: [],
     });
   });
 
@@ -192,7 +199,14 @@ describe('spotLine: one point per completed minute, at its end', () => {
 
 describe('spotGaps: runs of minutes without a candle', () => {
   it('merges equal states only; minutes outside every stored gap are NO_CANDLE', () => {
-    const l: SpotLine = { m0: SM, kinds: 'VMMMCMM', prices: ['1', '1'], tradeTimes: [SM + 1] };
+    const l: SpotLine = {
+      m0: SM,
+      kinds: 'VMMMCMM',
+      prices: ['1', '1'],
+      tradeTimes: [SM + 1],
+      highs: ['1', '1'],
+      lows: ['1', '1'],
+    };
     expect(
       spotGaps(l, [
         { from: m(1), to: m(3), state: 'NO_BAR' },
@@ -280,8 +294,17 @@ describe('live refresh: prefix hash, tail and signature', () => {
     kinds: 'BVCQMCV',
     prices: ['1.02', '1.05', '1.05', '1.1', '0.98'],
     tradeTimes: [m(1) + 50_000, m(6) + 20_000],
+    highs: ['1.03', '1.06', '1.05', '1.12', '1.01'],
+    lows: ['1.01', '1.04', '1.05', '1.09', '0.97'],
   };
   const fut = { t: [410, 60_700, 125_400, 185_400], p: ['1.02', '1.02', '1.03', '0.995'] };
+  const cdl = {
+    m0: m(1),
+    kinds: 'TZMT',
+    highs: ['1.04', '1.02', '1.05'],
+    lows: ['1.01', '1.02', '1.0'],
+    closes: ['1.02', '1.02', '1.03'],
+  };
 
   it('head + tail rebuild the line at every split', () => {
     for (let k = 0; k <= full.kinds.length; k++) {
@@ -293,47 +316,92 @@ describe('live refresh: prefix hash, tail and signature', () => {
       expect(headKinds + tail.kinds).toBe(full.kinds);
       expect([...full.prices.slice(0, nPrices), ...tail.prices]).toEqual(full.prices);
       expect([...full.tradeTimes.slice(0, nTrades), ...tail.tradeTimes]).toEqual(full.tradeTimes);
+      expect([...full.highs.slice(0, nPrices), ...tail.highs]).toEqual(full.highs);
+      expect([...full.lows.slice(0, nPrices), ...tail.lows]).toEqual(full.lows);
+    }
+    for (let k = 0; k <= cdl.kinds.length; k++) {
+      const tail = candleTail(cdl, k);
+      const n = [...cdl.kinds.slice(0, k)].filter((c) => c !== 'M').length;
+      expect(cdl.kinds.slice(0, k) + tail.kinds).toBe(cdl.kinds);
+      expect([...cdl.highs.slice(0, n), ...tail.highs]).toEqual(cdl.highs);
+      expect([...cdl.closes.slice(0, n), ...tail.closes]).toEqual(cdl.closes);
     }
   });
 
   it('the prefix hash depends on the prefix only, and on every part of it', () => {
-    const h = prefixHash(full, fut, 4, 2);
+    const h = prefixHash(full, fut, cdl, 4, 2, 2);
     // A chart holding exactly that prefix computes the same hash.
     const held = {
       kinds: full.kinds.slice(0, 4),
       prices: full.prices.slice(0, 3),
       tradeTimes: full.tradeTimes.slice(0, 1),
+      highs: full.highs.slice(0, 3),
+      lows: full.lows.slice(0, 3),
     };
-    expect(prefixHash(held, { t: fut.t.slice(0, 2), p: fut.p.slice(0, 2) }, 4, 2)).toBe(h);
+    const heldCandles = {
+      ...cdl,
+      kinds: 'TZ',
+      highs: ['1.04', '1.02'],
+      lows: ['1.01', '1.02'],
+      closes: ['1.02', '1.02'],
+    };
+    expect(
+      prefixHash(held, { t: fut.t.slice(0, 2), p: fut.p.slice(0, 2) }, heldCandles, 4, 2, 2),
+    ).toBe(h);
     // Changes after the prefix do not move it.
     expect(
-      prefixHash({ ...full, kinds: 'BVCQMMM' }, { ...fut, p: ['1.02', '1.02', '9', '9'] }, 4, 2),
+      prefixHash(
+        { ...full, kinds: 'BVCQMMM' },
+        { ...fut, p: ['1.02', '1.02', '9', '9'] },
+        { ...cdl, kinds: 'TZMM' },
+        4,
+        2,
+        2,
+      ),
     ).toBe(h);
     // Any change inside it does.
-    expect(prefixHash({ ...full, kinds: 'BVVQMCV' }, fut, 4, 2)).not.toBe(h);
+    expect(prefixHash({ ...full, kinds: 'BVVQMCV' }, fut, cdl, 4, 2, 2)).not.toBe(h);
     expect(
-      prefixHash({ ...full, prices: ['1.02', '1.06', '1.05', '1.1', '0.98'] }, fut, 4, 2),
+      prefixHash({ ...full, prices: ['1.02', '1.06', '1.05', '1.1', '0.98'] }, fut, cdl, 4, 2, 2),
     ).not.toBe(h);
-    expect(prefixHash({ ...full, tradeTimes: [m(1) + 50_001, m(6) + 20_000] }, fut, 4, 2)).not.toBe(
+    expect(
+      prefixHash({ ...full, tradeTimes: [m(1) + 50_001, m(6) + 20_000] }, fut, cdl, 4, 2, 2),
+    ).not.toBe(h);
+    expect(
+      prefixHash({ ...full, highs: ['1.03', '1.07', '1.05', '1.12', '1.01'] }, fut, cdl, 4, 2, 2),
+    ).not.toBe(h);
+    expect(
+      prefixHash({ ...full, lows: ['1.0', '1.04', '1.05', '1.09', '0.97'] }, fut, cdl, 4, 2, 2),
+    ).not.toBe(h);
+    expect(prefixHash(full, { ...fut, t: [411, 60_700, 125_400, 185_400] }, cdl, 4, 2, 2)).not.toBe(
       h,
     );
-    expect(prefixHash(full, { ...fut, t: [411, 60_700, 125_400, 185_400] }, 4, 2)).not.toBe(h);
-    expect(prefixHash(full, { ...fut, p: ['1.021', '1.02', '1.03', '0.995'] }, 4, 2)).not.toBe(h);
-    expect(prefixHash(full, fut, 5, 2)).not.toBe(h);
-    expect(prefixHash(full, fut, 4, 3)).not.toBe(h);
+    expect(
+      prefixHash(full, { ...fut, p: ['1.021', '1.02', '1.03', '0.995'] }, cdl, 4, 2, 2),
+    ).not.toBe(h);
+    expect(prefixHash(full, fut, { ...cdl, kinds: 'TTMT' }, 4, 2, 2)).not.toBe(h);
+    expect(prefixHash(full, fut, { ...cdl, highs: ['1.05', '1.02', '1.05'] }, 4, 2, 2)).not.toBe(h);
+    expect(prefixHash(full, fut, { ...cdl, closes: ['1.02', '1.03', '1.03'] }, 4, 2, 2)).not.toBe(
+      h,
+    );
+    expect(prefixHash(full, fut, cdl, 5, 2, 2)).not.toBe(h);
+    expect(prefixHash(full, fut, cdl, 4, 3, 2)).not.toBe(h);
+    expect(prefixHash(full, fut, cdl, 4, 2, 3)).not.toBe(h);
     // Nothing held: a fixed value, with or without data.
-    expect(prefixHash(null, null, 0, 0)).toBe(prefixHash(full, fut, 0, 0));
+    expect(prefixHash(null, null, null, 0, 0, 0)).toBe(prefixHash(full, fut, cdl, 0, 0, 0));
   });
 
-  it('parseHave accepts exactly `<spot minutes>.<futures points>.<8 hex digits>`', () => {
-    expect(parseHave('12.34.0123abcd')).toEqual({
+  it('parseHave accepts exactly `<spot minutes>.<futures points>.<candle minutes>.<8 hex digits>`', () => {
+    expect(parseHave('12.34.56.0123abcd')).toEqual({
       spotMinutes: 12,
       futuresPoints: 34,
+      candleMinutes: 56,
       hash: '0123abcd',
     });
-    expect(parseHave('0.0.00000000')).toEqual({
+    expect(parseHave('0.0.0.00000000')).toEqual({
       spotMinutes: 0,
       futuresPoints: 0,
+      candleMinutes: 0,
       hash: '00000000',
     });
     for (const bad of [
@@ -341,12 +409,41 @@ describe('live refresh: prefix hash, tail and signature', () => {
       '',
       '1.2',
       '1.2.3',
-      '1.2.0123ABCD',
-      '1.2.0123abc',
-      '1234567.1.00000000',
-      '-1.2.00000000',
+      // A dashboard from before the candles: never a match, so it gets everything.
+      '1.2.0123abcd',
+      '1.2.3.0123ABCD',
+      '1.2.3.0123abc',
+      '1234567.1.1.00000000',
+      '-1.2.3.00000000',
     ])
       expect(parseHave(bad)).toBeNull();
+  });
+
+  it('candle columns: one kind per minute, values of the stored minutes only', () => {
+    const b = (k: number, h: string, l: string, c: string, q: string) => ({
+      openMs: m(k),
+      high: new D(h),
+      low: new D(l),
+      close: new D(c),
+      qty: new D(q),
+    });
+    expect(
+      candleColumns(
+        [
+          b(1, '2', '1', '1.5', '3'),
+          b(2, '1.5', '1.5', '1.5', '0'),
+          b(4, '1.6', '1.4', '1.5', '1'),
+        ],
+        m(1),
+        m(5),
+      ),
+    ).toEqual({
+      m0: m(1),
+      kinds: 'TZMT',
+      highs: ['2', '1.5', '1.6'],
+      lows: ['1', '1.5', '1.4'],
+      closes: ['1.5', '1.5', '1.5'],
+    });
   });
 
   it('pathSignature: stable for equal values, moved by any change', () => {

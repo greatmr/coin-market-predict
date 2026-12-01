@@ -31,6 +31,8 @@ import {
   ObsDeletedKey,
 } from '../modules/lbank-observation/entities/cohort-deletion.entity.js';
 import { FuturesBook } from '../modules/lbank-observation/entities/futures-book.entity.js';
+import { FuturesCandleSync } from '../modules/lbank-observation/entities/futures-candle-sync.entity.js';
+import { FuturesCandle } from '../modules/lbank-observation/entities/futures-candle.entity.js';
 import { FuturesObservation } from '../modules/lbank-observation/entities/futures-observation.entity.js';
 import { FuturesPoll } from '../modules/lbank-observation/entities/futures-poll.entity.js';
 import { FuturesReference } from '../modules/lbank-observation/entities/futures-reference.entity.js';
@@ -119,6 +121,8 @@ export const ENTITIES = [
   FuturesObservation,
   FuturesPoll,
   FuturesSample,
+  FuturesCandle,
+  FuturesCandleSync,
   FuturesReference,
   FuturesBook,
   SpotPriceRequest,

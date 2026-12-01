@@ -29,6 +29,7 @@ import {
 import { ForwardRetirementService } from './modules/forward-test/forward-retirement.service.js';
 import { IngestionService } from './modules/ingestion/ingestion.service.js';
 import { cadenceReport, renderCadence } from './modules/lbank-observation/cadence-report.js';
+import { FuturesCandleService } from './modules/lbank-observation/futures-candle.service.js';
 import { FuturesSamplerService } from './modules/lbank-observation/futures-sampler.service.js';
 import {
   LBANK_MARKET_SOURCE,
@@ -110,6 +111,9 @@ const HELP = `Coins Predicts CLI — Two-Tier VMC strategy (docs/strategy-two-ti
                                data-through at that instant, from when its candles were stored
   observation:futures [--tick] Futures sampled observation: statuses, last snapshot; --tick reads
                                LBank's Futures marketData once and folds it (as the 1-minute job)
+  observation:candles [--tick] Futures 1-minute traded-price candles (V3 kline, type market): each
+                               contract's read range, bars, last request and error; --tick runs one
+                               collection (as the 5-minute job)
   observation:probe [--symbol btc_usdt]
                                Read-only check that this host reaches LBank: one 1-minute kline page
                                (closed bars, server time), one trades page, and the Spot pair and
@@ -554,6 +558,22 @@ async function main() {
           ),
           lastPolls: await db.query(
             `SELECT fetched_at, server_at, ok, contracts, stored, error FROM lbank_futures_poll ORDER BY fetched_at DESC LIMIT 3`,
+          ),
+        });
+        break;
+      }
+      case 'observation:candles': {
+        const tick = process.argv.includes('--tick')
+          ? await ctx.get(FuturesCandleService).tick()
+          : null;
+        const db = ctx.get(DataSource);
+        out({
+          tick,
+          contracts: await db.query(
+            `SELECT s.contract, s.from_minute, s.synced_until, s.last_fetch_at, s.last_stored_at,
+                    s.requests, s.bars, s.last_error, s.last_error_at,
+                    (SELECT count(*)::int FROM lbank_futures_candle c WHERE c.contract = s.contract) AS stored
+               FROM lbank_futures_candle_sync s ORDER BY s.synced_until, s.contract`,
           ),
         });
         break;

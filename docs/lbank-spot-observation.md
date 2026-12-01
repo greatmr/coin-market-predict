@@ -97,7 +97,8 @@ client (rate limit `LBANK_REQUESTS_PER_MINUTE`, monthly budget, circuit breaker)
 | Same millisecond                  | Several trades can share one ms (e.g. a sweep); LBank's order inside it is the same on every request.                                                                                                                                                                                                                                          |
 | Trades vs candle                  | Over 542 checked minutes (180 probe + 362 on the production copy) no trade lay outside its candle's [Low, High]; trade quantity equalled the candle volume in 167 of the 180 probe minutes and exceeded it (by one in-range trade the candle missed) in 13; never fewer.                                                                                          |
 | `/v2/currencyPairs.do`            | LBank's current Spot pairs (Spot evidence near the signal).                                                                                                                                                                                                                                                                                    |
-| `lbkperp.lbank.com/cfd/openApi/v1/pub/instrument`, `…/marketData` | LBank Futures contracts and one current snapshot per contract (last price, 24 h turnover / volume / high / low, `lastTime` in seconds). **No history**: no kline or trade route exists in the official contract API (tested 2026-11-27: guessed paths → 403); `lastTime` is the snapshot refresh time, not a trade time (§ 13). |
+| `lbkperp.lbank.com/cfd/openApi/v1/pub/instrument`, `…/marketData` | LBank Futures contracts and one current snapshot per contract (last price, 24 h turnover / volume / high / low, `lastTime` in seconds). No kline or trade route in this V2 contract API (tested 2026-11-27: guessed paths → 403); `lastTime` is the snapshot refresh time, not a trade time (§ 13). |
+| `openapi.lbank.com/api/v3/market/kline` (V3, `category: linear`) | Futures 1-minute candles (§ 13d, verified 2026-12-01): `type` `market` (the contract's **traded price**), `mark` or `index`; the documented default (mark) is not what the API sends (its default equals `market`), so `type: market` is always explicit. OPEN = previous close; a bar for every minute (flat, qty 0, without trades); `startTime` alone returns ≤ 1000 bars ending at it; months of history; header `ex-timestamp` (ns), no key. |
 | Rate limit, errors                | `X-LBank-RateLimit-Limit: 200` per 10 s; 10004 → treated as HTTP 429 (backoff), 10000 → 503 (retried).                                                                                                                                                                                                                                        |
 
 Not used: the WebSocket (collects only from connection time), TradingView (a chart widget), CMC
@@ -374,7 +375,7 @@ cycle, so the freshness bar updates without a reload. An open Details dialog rel
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Dashboard | **LBank Spot price observation** (`/lbank-spot`): filters (search, status, Spot / Futures class, coverage, flags, CMC crawl date from / to, stars) and the sortable table (coin, stars, points, CMC crawl, window start and its proof, pair, reference price + delay + _delayed_, highest and lowest (% · price · trade time), status with reasons, coverage with gaps and data freshness, Spot / Futures evidence, flags, _N overlapping_, _Chart_: the event's Spot and Futures price paths over its whole window (§ 8a), _Details_: every piece of evidence, gaps, flags with context, results and rules history, rules-v1 audit values). Sorting and filtering use the displayed v2 values. The summary (cutover, Final-only statistics with event and coin denominators, flagged counts, data freshness, the last update and whether it fetched data), CSV export and _Update now_ are on the **Data** page, which also shows the dashboard's and the API's build commit; the rules behind the page's **?** button. |
 | API       | `GET /api/observations` (filters `status`, `futures`, `eligibility`, `stars`, `coverage`, `flags`, `from`, `to`, `search`, `sort` incl. `futuresHighest` / `futuresLowest`, `dir`, `limit`, `offset`; each row carries `futuresSampled`), `GET /api/observations/version` (Spot and Futures change tokens, § 13b), the detail's `timeline` (crawl → publication → reference trade → verified → stored) and `futuresEvidence`, `GET /api/observations/summary`, `GET /api/observations/:id` (all evidence, result versions, rules changes, v1 audit, the displayed rules version), `GET /api/observations/:id/overlaps`, `GET /api/observations/:id/path` (the Chart view, § 8a), `GET /api/observations/runs`, `GET /api/observations/routing-check` (`health:read`), `GET /api/observations/export.csv` (`exports:read`; `rules_version` per row), `POST /api/observations/update` (`scan:operate`); legacy: `GET /api/forward/legacy`, `GET /api/forward/legacy/closures.csv`; `/healthz` names the build |
-| CLI       | `observation:cutover [--at ISO] [--note]`, `observation:status`, `observation:update`, `observation:futures [--tick]`, `observation:probe`, `observation:list`, `observation:check`, `observation:path (--id \| --latest) [--json]` and `observation:path-check [--json]` (§ 8a), `observation:time-to-high [--json]` (§ 5a: the same value on the table, Details, overlap list and CSV, resting on the earliest stored evidence of the highest inside its own window; lists the events where it cannot be established; exit 1 when a value is not reliable), `forward:legacy`                                                                                                                                                                                       |
+| CLI       | `observation:cutover [--at ISO] [--note]`, `observation:status`, `observation:update`, `observation:futures [--tick]`, `observation:candles [--tick]` (§ 13d), `observation:probe`, `observation:list`, `observation:check`, `observation:path (--id \| --latest) [--json]` and `observation:path-check [--json]` (§ 8a), `observation:time-to-high [--json]` (§ 5a: the same value on the table, Details, overlap list and CSV, resting on the earliest stored evidence of the highest inside its own window; lists the events where it cannot be established; exit 1 when a value is not reliable), `forward:legacy`                                                                                                                                                                                       |
 
 **Statistics**: FINAL observations of the current rules only; median, mean and 25th–75th percentile
 of the highest and lowest return, overall, per star count and per Spot / Futures class; denominators
@@ -405,8 +406,10 @@ nothing is collected for it.
   volume short of the trades, the last trade one tick off), hence V wherever trades are verified. A
   line joins consecutive points; it shows no price inside a minute and no order of trades.
 - **Markers are the stored values**, never recomputed: Spot reference, highest and lowest at their
-  trade times; Futures first observed quote, highest and lowest observed at our receipt times; the %
-  are the stored returns; time to high is § 5a's value, time to low the same measure for the lowest.
+  trade times; Futures first observed quote, highest and lowest observed at our receipt times, and
+  (§ 13d) the highest high and lowest low of the 1-minute traded-price candles as a bar across their
+  minute (the overall Futures ▲ ▼ when present; the observed-quote extremes then small, unlabelled
+  △ ▽); the % are the stored returns (the candle ones computed from the stored candles); time to high is § 5a's value, time to low the same measure for the lowest.
   The order is the stored Spot order (`SAME_MS` = unresolved) and, for Futures, the order of our
   observations (labelled "observed"; the market's order between two observations is not known).
   An extreme outside the visible time range is a small edge chip that brings it into view. Each
@@ -417,6 +420,8 @@ nothing is collected for it.
   plotted point**, "Hovered minute close" (Spot: the minute, then "last verified trade" with its
   time, "LBank candle close" or "no trade (previous close)") or "Hovered observed quote" (Futures:
   received and sent times, what sent the request), "Latest …" with no crosshair, each with its own
+  price, followed by the hovered minute's own 1-minute candle high and low (Spot: LBank's Spot candle;
+  Futures: the traded-price candle of § 13d; a band across that minute), each with its own
   price and its % against the venue's reference computed exactly as the stored returns (so a point at
   an extreme's price shows the extreme's %); **or a stored marker**: pointing at a marker, Tab-focusing
   it, clicking or tapping it (it stays selected until clicked again, Esc or a click elsewhere), its
@@ -741,3 +746,78 @@ identity and stored crawl time, never a window start, a reference time, a rules 
 - **Recovery.** The full dump taken right before, and a CSV export of exactly the deleted rows written
   inside the deletion transaction; both were restored in an isolated database before the deletion.
   The deleted rows exist only there, not in the active dataset.
+
+## 13d. Futures 1-minute candles of the traded price (rules `lbank-futures-candle-1`, 2026-12-01, ADR-0017, M023)
+
+Operator request 2026-12-01: one consistent answer for both venues to "after each signal, how far did
+the market rise and fall, including moves inside a minute?". Spot keeps its verified-trade extremes
+(§ 5, exact trade times). Futures keeps its immediate observed quote as the reference and the
+once-a-minute observed quotes for the line (§ 13a, unchanged, never rewritten) and adds LBank's
+1-minute candles of the contract's **traded price** for the highest high and lowest low reached
+between the quote samples, as **minute-level** observations.
+
+**Source, verified on real contracts before use (2026-12-01).** LBank's V3 API (first edition
+2026-11-26, marked beta): `POST https://openapi.lbank.com/api/v3/market/kline`, JSON body
+`{ category: "linear", symbol, interval: "1m", type: "market", startTime, limit ≤ 1000 }`, header
+`ex-timestamp` (nanoseconds; public market data, no key, no signature).
+
+- `type` accepts `market`, `mark` and `index` (the API's own error text: "invalid type, expected
+  market, mark or index"). The docs list only mark / index with "Defaults to mark", but the default
+  bars equal `market` and differ from `mark`: `type: market` is therefore always sent.
+- `market` bars are the contract's traded price. Over 28 minutes on BTC, KSM, CASHCAT, NIL and BLESS
+  USDT with complete trade records (V3 recent trades), every High and Low was one of the minute's
+  executions or the bar's OPEN (10 of 56), and every Close the minute's last execution (one inside a
+  same-millisecond group); every stored `marketData` lastPrice of 4 contracts over 16 h (1 822) lies
+  inside the `market` bar of its LBank minute, while 1 in 12 lies outside the `mark` bar (and every
+  markedPrice inside its `mark` bar). On the production copy all 296 445 stored observed quotes of
+  90 contracts lie inside their minute's stored `market` candle.
+- OPEN = the previous close (120 / 120); a bar for every minute (flat, qty 0, without trades; no
+  missing minute in 1 000-bar spans of the four thinnest contracts); closed bars never changed on
+  re-reads (120 / 120); at least six months of history; `startTime` alone returns `limit` bars
+  ending at it; an unknown contract answers code 404 ("symbol not found").
+- Not used: mark and index candles (never stored: `price_type` can only be `MARKET`), V3 recent
+  trades (the last 100 only), the WebSocket (no documented V3 URL; it only collects from connection).
+
+**Collection.** `FuturesCandleService` (own lease; `LBANK_FUTURES_CANDLE_CRON`, every 5 minutes at
+40 s) reads, for every contract with a mapped Futures window that has not ended more than two days
+ago, the closed minutes of its windows from each window's start minute (overlapping windows merged,
+minutes between windows never read): contracts with a window younger than 6 h every 5 minutes, the
+others every 15, a backlog (more than an hour behind) every run; ≤ 1000 minutes per request,
+≤ 200 requests per run, stalest first. Its own client (provider `lbank_v3`:
+`LBANK_V3_REQUESTS_PER_MINUTE`, `LBANK_V3_MONTHLY_REQUEST_BUDGET`, circuit, Retry-After), so the
+beta gateway never slows or trips the Spot and V2 Futures collection; ≈ 92 contracts → ≈ 300 000
+requests a month. Each closed bar is stored once per contract and minute (`lbank_futures_candle`,
+exact digits, values immutable by trigger, `price_type = 'MARKET'` enforced by a check);
+`lbank_futures_candle_sync` records how far each contract was read. A requested minute still without
+a bar 10 minutes after it closed is a gap, never filled.
+
+**Rule** (pure `futures-candle.ts`, applied when read; nothing but the candles is stored). Over the
+window's whole minutes — from the first whole minute after t = 0 to the last minute before the end
+(the start minute's bar holds trades from before t = 0, the end minute's after the end):
+
+```
+highest high / lowest low  = the highest HIGH and lowest LOW of those bars, each with the earliest
+                             minute reaching it; until the window's first bar with trades, flat bars
+                             are skipped, and in that bar a HIGH (LOW) equal to its OPEN (the last
+                             price before it, possibly before t = 0) is replaced by its CLOSE
+rise / drop %              = 100 × (price / the Futures reference − 1), the reference being § 13a's
+                             first observed quote; rounded as stored returns are
+order                      = HIGH_MINUTE_FIRST / LOW_MINUTE_FIRST by minute; SAME_MINUTE: unknown
+status                     = RUNNING (not yet read to the end), COMPLETE (every whole minute has a
+                             bar), INCOMPLETE (gaps: the values are "at least"), NO_DATA
+```
+
+Never an exact second, never an order inside one minute. The observed-quote values of § 13a stay as
+they are and are labelled as such wherever both appear.
+
+**Shown and checked.** Chart view (§ 8a): summary rows *Futures · 1-min candles* (highest and lowest
+with their minute as a span after t = 0, order by minute, read-through and status) and *Futures ·
+minute quotes* (§ 13a); on the Futures chart ▲ ▼ are a bar across the extreme's minute at its price
+(no dot: the second is not known) and the observed-quote extremes are small and unlabelled (△ ▽);
+hovering shows the minute under the crosshair with its own candle high and low (a band across that
+minute). API: `futures.candles`, `futures.minuteRange`, `futures.candleReason` on
+`GET /api/observations/:id/path`; the page's Futures change token moves when candles are stored.
+`observation:candles [--tick]` shows each contract's read range; `observation:path-check` recomputes
+each range from the candles the chart is sent and runs the price-type guard: every stored observed
+quote must lie inside its LBank minute's stored candle (a mark or index series would not hold them).
+

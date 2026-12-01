@@ -80,6 +80,13 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   crawl were deleted by an audited one-time script; `lbank_obs_deleted_batch` / `lbank_obs_deleted_key`
   keep them deleted (intake skips the batches; a deleted key stays taken). Never reinsert those rows
   or free those keys; recovery only from the backups into an isolated database.
+- **Futures 1-minute candles** (docs § 13d, ADR-0017, M023, rules `lbank-futures-candle-1`): LBank V3
+  kline, always `type: market` (the contract's traded price; the documented default "mark" is not what
+  V3 sends), own job (`LBANK_FUTURES_CANDLE_CRON`), lease and client (provider `lbank_v3`);
+  `lbank_futures_candle` stores MARKET bars only (immutable). The minute-level highest high / lowest
+  low of a window's whole minutes is computed when read (`futures-candle.ts`): never a second or an
+  order inside a minute, never the carried open from before t = 0. The observed-quote values stay
+  as they are; `observation:path-check` guards the price type.
 - **Chart view** (docs § 8a, ADR-0016): a Chart button beside Details opens one event's Spot and
   Futures price paths over its whole window (read-only `GET /api/observations/:id/path`,
   `PricePathService`, pure `price-path.ts`; `unless` / `have` for light live refreshes). Spot = one

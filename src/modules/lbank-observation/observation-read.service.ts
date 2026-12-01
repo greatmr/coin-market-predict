@@ -1699,8 +1699,8 @@ export class ObservationReadService {
    * created — not on the minute cycles' re-evaluations that change nothing (docs § 7a);
    * `futuresToken` moves only when a displayed Futures value changes (trigger-maintained
    * `values_changed_at`: reference, extremes, status, coverage, data-through), when a Futures quote,
-   * order book or indicative Spot quote is stored, or when a Futures row is created — not on the
-   * minute re-evaluations that change nothing.
+   * order book, indicative Spot quote or Futures 1-minute candle is stored, or when a Futures row is
+   * created — not on the minute re-evaluations that change nothing.
    */
   async version(): Promise<{
     lastRunId: string | null;
@@ -1714,6 +1714,8 @@ export class ObservationReadService {
       lastQuoteStoredAt: string | null;
       lastBookStoredAt: string | null;
       lastSpotQuoteStoredAt: string | null;
+      /** The last time Futures 1-minute candles were stored (docs § 13d). */
+      lastCandleStoredAt: string | null;
       oldestOpenObservedThrough: string | null;
       lastPoll: { fetchedAt: string; ok: boolean } | null;
     };
@@ -1755,6 +1757,7 @@ export class ObservationReadService {
               (SELECT max(stored_at) FROM lbank_futures_reference) AS f_quotes,
               (SELECT max(stored_at) FROM lbank_futures_book) AS f_books,
               (SELECT max(stored_at) FROM lbank_spot_indicative_quote) AS s_quotes,
+              (SELECT max(last_stored_at) FROM lbank_futures_candle_sync) AS f_candles,
               (SELECT min(sampled_through) FROM lbank_futures_observation
                 WHERE provider_id = $1 AND finalized_at IS NULL AND rules_version = $2 AND mapping_status = 'OK') AS f_oldest,
               (SELECT row_to_json(p) FROM (SELECT fetched_at, ok FROM lbank_futures_poll ORDER BY fetched_at DESC LIMIT 1) p) AS last_poll
@@ -1789,6 +1792,7 @@ export class ObservationReadService {
       f_quotes: Date | null;
       f_books: Date | null;
       s_quotes: Date | null;
+      f_candles: Date | null;
       f_oldest: Date | null;
       last_poll: { fetched_at: string; ok: boolean } | null;
     }>;
@@ -1804,6 +1808,7 @@ export class ObservationReadService {
         lastQuoteStoredAt: isoOf(r?.f_quotes),
         lastBookStoredAt: isoOf(r?.f_books),
         lastSpotQuoteStoredAt: isoOf(r?.s_quotes),
+        lastCandleStoredAt: isoOf(r?.f_candles),
         oldestOpenObservedThrough: isoOf(r?.f_oldest),
         lastPoll: r?.last_poll
           ? { fetchedAt: new Date(r.last_poll.fetched_at).toISOString(), ok: r.last_poll.ok }
@@ -1843,6 +1848,7 @@ export class ObservationReadService {
         v.futures.lastQuoteStoredAt,
         v.futures.lastBookStoredAt,
         v.futures.lastSpotQuoteStoredAt,
+        v.futures.lastCandleStoredAt,
       ].join('|'),
     };
   }

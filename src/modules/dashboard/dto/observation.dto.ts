@@ -55,10 +55,14 @@ export const ObservationPathQuerySchema = z.object({
     .string()
     .regex(/^[0-9a-f]{1,64}$/)
     .optional(),
-  /** `<spot minutes>.<futures points>.<hash>` the chart holds: only the tail is sent when it matches. */
+  /**
+   * `<spot minutes>.<futures points>.<candle minutes>.<hash>` the chart holds: only the tail is sent
+   * when it matches. The three-part form of a dashboard from before the candles is accepted (and
+   * answered with everything).
+   */
   have: z
     .string()
-    .regex(/^\d{1,6}\.\d{1,6}\.[0-9a-f]{8}$/)
+    .regex(/^\d{1,6}\.\d{1,6}(\.\d{1,6})?\.[0-9a-f]{8}$/)
     .optional(),
 });
 export type ObservationPathQueryDto = z.infer<typeof ObservationPathQuerySchema>;

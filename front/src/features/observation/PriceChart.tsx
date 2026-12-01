@@ -37,6 +37,7 @@ import {
 import { type MarkKind, type Readout, pctVsRef, readoutOf } from './readout';
 import type {
   FuturesPath,
+  MinuteRange,
   ObservationRow,
   PricePath,
   PricePathUnchanged,
@@ -143,21 +144,28 @@ function fnv1a(s: string): string {
   return h.toString(16).padStart(8, '0');
 }
 
-/** `<spot minutes>.<futures points>.<hash>` of everything the chart holds. */
+/** `<spot minutes>.<futures points>.<candle minutes>.<hash>` of everything the chart holds. */
 export function haveOf(p: PricePath): string {
   const line = p.spot.line;
   const pts = p.futures.points;
+  const c = p.futures.candles;
   const kinds = line?.kinds ?? '';
   const h = fnv1a(
     [
       kinds,
       (line?.prices ?? []).join(','),
       (line?.tradeTimes ?? []).join(','),
+      (line?.highs ?? []).join(','),
+      (line?.lows ?? []).join(','),
       (pts?.t ?? []).join(','),
       (pts?.p ?? []).join(','),
+      c?.kinds ?? '',
+      (c?.highs ?? []).join(','),
+      (c?.lows ?? []).join(','),
+      (c?.closes ?? []).join(','),
     ].join('|'),
   );
-  return `${kinds.length}.${pts?.t.length ?? 0}.${h}`;
+  return `${kinds.length}.${pts?.t.length ?? 0}.${c?.kinds.length ?? 0}.${h}`;
 }
 
 /** What the chart holds followed by the server's tail. */
@@ -166,6 +174,8 @@ function appendTail(held: PricePath, tail: PricePath): PricePath {
   const b = tail.spot.line;
   const pa = held.futures.points;
   const pb = tail.futures.points;
+  const ca = held.futures.candles;
+  const cb = tail.futures.candles;
   return {
     ...tail,
     delta: null,
@@ -178,6 +188,8 @@ function appendTail(held: PricePath, tail: PricePath): PricePath {
               kinds: a.kinds + b.kinds,
               prices: [...a.prices, ...b.prices],
               tradeTimes: [...a.tradeTimes, ...b.tradeTimes],
+              highs: [...a.highs, ...b.highs],
+              lows: [...a.lows, ...b.lows],
             }
           : b,
     },
@@ -192,6 +204,16 @@ function appendTail(held: PricePath, tail: PricePath): PricePath {
               src: pa.src + pb.src,
             }
           : pb,
+      candles:
+        ca && cb
+          ? {
+              m0: cb.m0,
+              kinds: ca.kinds + cb.kinds,
+              highs: [...ca.highs, ...cb.highs],
+              lows: [...ca.lows, ...cb.lows],
+              closes: [...ca.closes, ...cb.closes],
+            }
+          : cb,
     },
   };
 }
@@ -209,6 +231,9 @@ interface Series {
   kind: string;
   /** Spot V: the verified trade's time; Futures: the request's send time; else NaN. */
   extra: Float64Array;
+  /** Spot minute points: LBank's 1-minute candle high / low of that minute ('' otherwise). */
+  hi: string[];
+  lo: string[];
 }
 
 function spotSeries(p: PricePath): Series | null {
@@ -226,6 +251,8 @@ function spotSeries(p: PricePath): Series | null {
     brk: new Uint8Array(n),
     kind: '',
     extra: new Float64Array(n).fill(NaN),
+    hi: new Array<string>(n).fill(''),
+    lo: new Array<string>(n).fill(''),
   };
   let i = 0;
   if (ref) {
@@ -246,6 +273,8 @@ function spotSeries(p: PricePath): Series | null {
       if (!'VCQ'.includes(c)) continue;
       out.t[i] = L.m0 + (k + 1) * MIN;
       out.s[i] = L.prices[pi]!;
+      out.hi[i] = L.highs[pi] ?? '';
+      out.lo[i] = L.lows[pi] ?? '';
       out.y[i] = Number(L.prices[pi++]);
       out.brk[i] = i === 0 || gap ? 1 : 0;
       if (c === 'V') out.extra[i] = L.tradeTimes[vi++]!;
@@ -270,6 +299,8 @@ function futuresSeries(p: PricePath): Series | null {
     brk: new Uint8Array(n),
     kind: c.src,
     extra: new Float64Array(n),
+    hi: [],
+    lo: [],
   };
   for (let i = 0; i < n; i++) {
     out.t[i] = start + c.t[i]!;
@@ -278,6 +309,36 @@ function futuresSeries(p: PricePath): Series | null {
     // The sampler reads once a minute: a whole minute without an observation is a gap.
     out.brk[i] =
       i === 0 || Math.floor(out.t[i]! / MIN) - Math.floor(out.t[i - 1]! / MIN) >= 2 ? 1 : 0;
+  }
+  return out;
+}
+
+/** One minute of a 1-minute candle series: its high, low and close, and whether it traded. */
+interface CandleMinute {
+  fromMs: number;
+  high: string;
+  low: string;
+  close: string;
+  traded: boolean;
+}
+
+/** Futures candles by minute open time (docs § 13d): only the window's whole minutes, as read. */
+function candleIndex(p: PricePath): Map<number, CandleMinute> | null {
+  const c = p.futures.candles;
+  if (!c) return null;
+  const out = new Map<number, CandleMinute>();
+  for (let k = 0, i = 0; k < c.kinds.length; k++) {
+    const kind = c.kinds[k]!;
+    if (kind === 'M') continue;
+    const fromMs = c.m0 + k * MIN;
+    out.set(fromMs, {
+      fromMs,
+      high: c.highs[i]!,
+      low: c.lows[i]!,
+      close: c.closes[i]!,
+      traded: kind === 'T',
+    });
+    i++;
   }
   return out;
 }
@@ -378,6 +439,10 @@ interface Mark {
   fromStartMs: number;
   /** The short label: "ref", "+45.8%", "−13.0%". */
   label: string;
+  /** Minute-level (mhigh / mlow): the minute's open time; `t` is its middle. */
+  minuteMs: number | null;
+  /** Drawn small and unlabelled: the observed-quote extremes when the 1-minute candles' exist. */
+  secondary: boolean;
 }
 
 const markId = (venue: VenueKey, kind: MarkKind) => `${venue}:${kind}`;
@@ -397,6 +462,8 @@ function mark(
     pct,
     fromStartMs: x.fromStartMs,
     label: kind === 'ref' ? 'ref' : fmtPct(pct),
+    minuteMs: null,
+    secondary: false,
   };
 }
 
@@ -415,13 +482,48 @@ function spotMarks(s: SpotPath): Mark[] {
   return out;
 }
 
-function futuresMarks(f: FuturesPath): Mark[] {
+/**
+ * Futures: the minute-level highest high / lowest low of the 1-minute traded-price candles are the
+ * overall markers (docs § 13d); the observed-quote extremes stay, small and unlabelled (their values
+ * are in the summary and on hover). Without candles the observed-quote extremes are the markers.
+ */
+function futuresMarks(f: FuturesPath, startMs: number): Mark[] {
   const out: Mark[] = [];
   if (f.reference) out.push(mark('futures', 'ref', f.reference));
+  const mr = f.minuteRange;
+  const minute = (kind: 'mhigh' | 'mlow', x: NonNullable<typeof mr>['highest']) =>
+    x
+      ? {
+          id: markId('futures', kind),
+          venue: 'futures' as const,
+          kind,
+          t: x.minuteMs + MIN / 2,
+          price: x.price,
+          pct: x.pct,
+          fromStartMs: x.minuteMs - startMs,
+          label: fmtPct(x.pct),
+          minuteMs: x.minuteMs,
+          secondary: false,
+        }
+      : null;
+  const mh = minute('mhigh', mr?.highest ?? null);
+  const ml =
+    mr?.lowest &&
+    !(
+      mr.highest &&
+      mr.highest.minuteMs === mr.lowest.minuteMs &&
+      mr.highest.price === mr.lowest.price
+    )
+      ? minute('mlow', mr.lowest)
+      : null;
+  if (mh) out.push(mh);
+  if (ml) out.push(ml);
+  const secondary = !!(mh || ml);
   const isRef = (at: string) => at === f.reference?.at;
-  if (f.highest && !isRef(f.highest.at)) out.push(mark('futures', 'high', f.highest));
+  if (f.highest && !isRef(f.highest.at))
+    out.push({ ...mark('futures', 'high', f.highest), secondary });
   if (f.lowest && !isRef(f.lowest.at) && f.lowest.at !== f.highest?.at)
-    out.push(mark('futures', 'low', f.lowest));
+    out.push({ ...mark('futures', 'low', f.lowest), secondary });
   return out;
 }
 
@@ -534,6 +636,7 @@ function Stage({
   const start = Date.parse(path.window!.start);
   const end = Date.parse(path.window!.end);
   const narrow = w > 0 && w < 600;
+  const candleIdx = useMemo(() => candleIndex(path), [path]);
   const panels: Panel[] = [];
   for (const [key, series, venue] of [
     ['spot', spot, path.spot.available],
@@ -796,6 +899,7 @@ function Stage({
                 key={p.key}
                 path={path}
                 panel={p}
+                candles={p.key === 'futures' ? candleIdx : null}
                 fx={fx}
                 xTicks={xTicks}
                 hover={hover}
@@ -815,9 +919,22 @@ function Stage({
   );
 }
 
+/** The hovered minute's own 1-minute candle (hover detail; never a rule input). */
+interface MinuteDetail {
+  fromMs: number;
+  toMs: number;
+  high: string | null;
+  low: string | null;
+  traded: boolean;
+  /** Why there is no candle for it, or what to know about it. */
+  note: string | null;
+}
+
 interface PanelProps {
   path: PricePath;
   panel: Panel;
+  /** Futures 1-minute candles by minute (null for Spot or without candles). */
+  candles: Map<number, CandleMinute> | null;
   fx: XFrame;
   xTicks: number[];
   hover: Hover | null;
@@ -832,6 +949,7 @@ interface PanelProps {
 function PanelView({
   path,
   panel: p,
+  candles,
   fx,
   xTicks,
   hover,
@@ -892,12 +1010,51 @@ function PanelView({
     (readout.type === 'spot-minute' || readout.type === 'futures-quote') && !readout.latest
       ? readout.index
       : null;
+  // The minute under the crosshair: a Spot point's own minute (it ends at the point), a marker's
+  // minute, else the minute holding the crosshair; its candle high and low are the hover detail.
+  const activeMark =
+    readout.type === 'mark' ? p.marks.find((m) => m.kind === readout.kind) : undefined;
+  const minute: MinuteDetail | null = (() => {
+    if (cross === null) return null;
+    if (isSpot) {
+      let i: number | null = null;
+      if (readout.type === 'spot-minute' && !readout.latest) i = readout.index;
+      else if (activeMark && activeMark.kind !== 'ref' && sr) {
+        const k = lowerBound(sr.t, Math.floor(activeMark.t / MIN) * MIN + MIN);
+        if (sr.t[k] === Math.floor(activeMark.t / MIN) * MIN + MIN) i = k;
+      }
+      if (i === null || !sr || !sr.hi[i]) return null;
+      const toMs = sr.t[i]!;
+      const fromMs = toMs - MIN;
+      return {
+        fromMs,
+        toMs,
+        high: sr.hi[i]!,
+        low: sr.lo[i]!,
+        traded: sr.kind[i] !== 'Q',
+        note: fromMs < start ? 'its candle holds trades from before t = 0' : null,
+      };
+    }
+    const mr = path.futures.minuteRange;
+    const fromMs = activeMark?.minuteMs ?? Math.floor((activeMark?.t ?? cross) / MIN) * MIN;
+    const c = candles?.get(fromMs);
+    const base = { fromMs, toMs: fromMs + MIN, high: null, low: null, traded: false };
+    if (c) return { ...base, high: c.high, low: c.low, traded: c.traded, note: null };
+    if (!mr) return null;
+    if (fromMs < mr.firstMinuteMs)
+      return {
+        ...base,
+        note: 'the start minute: its candle holds trades from before t = 0, not used',
+      };
+    if (fromMs >= mr.throughMs) return { ...base, note: 'candle not read yet' };
+    return { ...base, note: 'no candle stored for this minute (a gap)' };
+  })();
   const hx = cross !== null ? xOf(fx, cross) : null;
   const plotRight = fx.w - fx.right;
   const clip = `pcclip-${p.key}`;
   const inX = (t: number) => t >= fx.from && t <= fx.to;
-  const offLeft = p.marks.filter((m) => m.t < fx.from);
-  const offRight = p.marks.filter((m) => m.t > fx.to);
+  const offLeft = p.marks.filter((m) => m.t < fx.from && !m.secondary);
+  const offRight = p.marks.filter((m) => m.t > fx.to && !m.secondary);
   return (
     <div className={`pc-panel ${p.key}`}>
       <Legend
@@ -906,6 +1063,7 @@ function PanelView({
         readout={readout}
         marks={p.marks}
         series={sr}
+        minute={minute}
         left={fx.left}
       >
         {[...offLeft, ...offRight].map((m) => {
@@ -976,6 +1134,15 @@ function PanelView({
               />
             ),
           )}
+          {minute?.high && minute.low ? (
+            <rect
+              className="pc-minute-band"
+              x={xOf(fx, minute.fromMs)}
+              y={fy(Number(minute.high))}
+              width={Math.max(2, xOf(fx, minute.toMs) - xOf(fx, minute.fromMs))}
+              height={Math.max(1, fy(Number(minute.low)) - fy(Number(minute.high)))}
+            />
+          ) : null}
           {refPrice !== null && refPrice >= p.lo && refPrice <= p.hi ? (
             <line
               className="pc-ref-line"
@@ -1034,12 +1201,15 @@ function PanelView({
         ) : null}
         {p.marks
           .filter((m) => inX(m.t))
+          // Secondary markers underneath: where they meet a primary one, the primary is pointed at.
+          .sort((a, b) => Number(b.secondary) - Number(a.secondary))
           .map((m) => (
             <MarkGlyph
               key={m.kind}
               m={m}
               x={xOf(fx, m.t)}
               y={fy(Number(m.price))}
+              span={m.minuteMs !== null ? [xOf(fx, m.minuteMs), xOf(fx, m.minuteMs + MIN)] : null}
               right={xOf(fx, m.t) > plotRight - 70}
               active={activeId === m.id}
               pinned={pinned === m.id}
@@ -1054,29 +1224,46 @@ function PanelView({
   );
 }
 
-const glyph = (k: MarkKind) => (k === 'ref' ? '●' : k === 'high' ? '▲' : '▼');
+/** ▲ ▼: the venue's overall high / low; △ ▽: the observed-quote extremes beside 1-minute ones. */
+const glyph = (k: MarkKind, secondary = false) =>
+  k === 'ref'
+    ? '●'
+    : k === 'high' || k === 'mhigh'
+      ? secondary
+        ? '△'
+        : '▲'
+      : secondary
+        ? '▽'
+        : '▼';
 const markName = (k: MarkKind, spot: boolean) =>
   k === 'ref'
     ? spot
       ? 'Reference trade'
       : 'First observed quote'
-    : k === 'high'
-      ? spot
-        ? 'Highest verified trade'
-        : 'Highest observed quote'
-      : spot
-        ? 'Lowest verified trade'
-        : 'Lowest observed quote';
+    : k === 'mhigh'
+      ? 'Highest 1-minute high'
+      : k === 'mlow'
+        ? 'Lowest 1-minute low'
+        : k === 'high'
+          ? spot
+            ? 'Highest verified trade'
+            : 'Highest observed quote'
+          : spot
+            ? 'Lowest verified trade'
+            : 'Lowest observed quote';
 
 /**
- * A stored marker: the dot is the exact time and price; ▲ / ▼ sit beside it (so they never cover
- * the line at the extreme) with the stored %. Pointing at it, focusing it or selecting it makes the
- * readout show these stored values.
+ * A stored marker. Trade / quote markers: the dot is the exact time and price, ▲ / ▼ beside it (so
+ * they never cover the line there) with the stored %; small hollow △ ▽ when 1-minute extremes are the
+ * overall markers. Minute-level markers (1-minute candles): a bar across their minute at the price,
+ * no dot (the second is not known). Pointing at a marker, focusing it or selecting it makes the
+ * readout show its stored values.
  */
 function MarkGlyph({
   m,
   x,
   y,
+  span,
   right,
   active,
   pinned,
@@ -1086,6 +1273,8 @@ function MarkGlyph({
   m: Mark;
   x: number;
   y: number;
+  /** Minute-level: the minute's x extent. */
+  span: [number, number] | null;
   right: boolean;
   active: boolean;
   pinned: boolean;
@@ -1093,21 +1282,24 @@ function MarkGlyph({
   onBlur: () => void;
 }) {
   const spot = m.venue === 'spot';
-  const shape =
-    m.kind === 'ref' ? (
-      <circle className="pc-mark ref" cx={x} cy={y} r={5} />
-    ) : m.kind === 'high' ? (
-      <path className="pc-mark" d={`M${x} ${y - 16} L${x + 5.5} ${y - 6} L${x - 5.5} ${y - 6} Z`} />
-    ) : (
-      <path className="pc-mark" d={`M${x} ${y + 16} L${x + 5.5} ${y + 6} L${x - 5.5} ${y + 6} Z`} />
-    );
-  const what = `${markName(m.kind, spot)} ${m.price}${m.pct !== null ? `, ${fmtPct(m.pct)}` : ''}, ${spot ? 'traded' : 'received'} ${clockExact(m.t, true)}, ${relExact(m.fromStartMs)} after t = 0`;
+  const up = m.kind === 'high' || m.kind === 'mhigh';
+  const tri = (size: number, gap: number) =>
+    up
+      ? `M${x} ${y - gap - size * 1.8} L${x + size} ${y - gap} L${x - size} ${y - gap} Z`
+      : `M${x} ${y + gap + size * 1.8} L${x + size} ${y + gap} L${x - size} ${y + gap} Z`;
+  const minuteLevel = span !== null;
+  const what = minuteLevel
+    ? `${markName(m.kind, spot)} ${m.price}${m.pct !== null ? `, ${fmtPct(m.pct)}` : ''}, in the minute ${fmtClock(iso(m.minuteMs!))}–${fmtClock(iso(m.minuteMs! + MIN))} (second not known)`
+    : `${markName(m.kind, spot)} ${m.price}${m.pct !== null ? `, ${fmtPct(m.pct)}` : ''}, ${spot ? 'traded' : 'received'} ${clockExact(m.t, true)}, ${relExact(m.fromStartMs)} after t = 0`;
+  const x0 = span ? span[0] : x;
+  const x1 = span ? Math.max(span[1], span[0] + 6) : x;
   return (
     <g
-      className={`pc-mark-g${active ? ' active' : ''}${pinned ? ' pinned' : ''}`}
+      className={`pc-mark-g${active ? ' active' : ''}${pinned ? ' pinned' : ''}${m.secondary ? ' secondary' : ''}`}
       data-mark={m.id}
       data-t={m.t}
       data-price={m.price}
+      data-minute={m.minuteMs ?? undefined}
       tabIndex={0}
       role="button"
       aria-pressed={pinned}
@@ -1115,23 +1307,58 @@ function MarkGlyph({
       onFocus={onFocus}
       onBlur={onBlur}
     >
-      <circle className="pc-mark-hit" cx={x} cy={y} r={12} />
+      {minuteLevel ? (
+        <rect
+          className="pc-mark-hit"
+          x={x0 - 6}
+          y={y - (up ? 16 : 8)}
+          width={x1 - x0 + 12}
+          height={24}
+        />
+      ) : (
+        <circle className="pc-mark-hit" cx={x} cy={y} r={m.secondary ? 8 : 12} />
+      )}
       {active || pinned ? (
-        <circle className="pc-mark-ring" cx={x} cy={y} r={m.kind === 'ref' ? 8.5 : 6.5} />
+        minuteLevel ? (
+          <rect
+            className="pc-mark-ring"
+            x={x0 - 3}
+            y={y - 4}
+            width={x1 - x0 + 6}
+            height={8}
+            rx={4}
+          />
+        ) : (
+          <circle className="pc-mark-ring" cx={x} cy={y} r={m.kind === 'ref' ? 8.5 : 6.5} />
+        )
       ) : null}
-      {shape}
-      {m.kind === 'ref' ? null : (
+      {m.kind === 'ref' ? (
+        <circle className="pc-mark ref" cx={x} cy={y} r={5} />
+      ) : minuteLevel ? (
         <>
-          <circle className="pc-mark-dot" cx={x} cy={y} r={2.6} />
-          <text
-            className="pc-mark-label"
-            x={x + (right ? -9 : 9)}
-            y={m.kind === 'high' ? y - 7 : y + 16}
-            textAnchor={right ? 'end' : 'start'}
-          >
-            {m.label}
-          </text>
+          <line className="pc-mark-minute" x1={x0} x2={x1} y1={y} y2={y} />
+          <path className="pc-mark" d={tri(5.5, 4)} />
         </>
+      ) : m.secondary ? (
+        <>
+          <path className="pc-mark hollow" d={tri(4, 4)} />
+          <circle className="pc-mark-dot" cx={x} cy={y} r={2} />
+        </>
+      ) : (
+        <>
+          <path className="pc-mark" d={tri(5.5, 6)} />
+          <circle className="pc-mark-dot" cx={x} cy={y} r={2.6} />
+        </>
+      )}
+      {m.kind === 'ref' || m.secondary ? null : (
+        <text
+          className="pc-mark-label"
+          x={(right ? x0 : x1) + (right ? -8 : 8)}
+          y={up ? y - 7 : y + 16}
+          textAnchor={right ? 'end' : 'start'}
+        >
+          {m.label}
+        </text>
       )}
     </g>
   );
@@ -1148,6 +1375,7 @@ function Legend({
   readout: r,
   marks,
   series: sr,
+  minute,
   left,
   children,
 }: {
@@ -1156,6 +1384,8 @@ function Legend({
   readout: Readout;
   marks: Mark[];
   series: Series | null;
+  /** The hovered minute's 1-minute candle (high / low), shown after the readout. */
+  minute: MinuteDetail | null;
   left: number;
   /** Chips for markers outside the visible time range (kept off the plot). */
   children?: ReactNode;
@@ -1171,11 +1401,13 @@ function Legend({
   if (r.type === 'mark') {
     const m = marks.find((x) => x.kind === r.kind);
     if (m) {
-      what = `${glyph(m.kind)} ${markName(m.kind, isSpot)}`;
+      what = `${glyph(m.kind, m.secondary)} ${markName(m.kind, isSpot)}`;
       value = m.price;
       pct = m.pct !== null ? fmtPct(m.pct) : '';
       const when = `${clockExact(m.t, false)} (t ${relExact(m.fromStartMs)})`;
-      if (isSpot) detail = `trade ${when}`;
+      if (m.minuteMs !== null)
+        detail = `1-minute candle, minute ${fmtClock(iso(m.minuteMs))}–${fmtClock(iso(m.minuteMs + MIN))} (t ${durText(m.fromStartMs)}–${durText(m.fromStartMs + MIN)}) · the second is not known`;
+      else if (isSpot) detail = `trade ${when}`;
       else {
         const sent =
           m.kind === 'ref' && path.futures.reference
@@ -1223,6 +1455,21 @@ function Legend({
       ) : (
         <span className="muted">no point in view</span>
       )}
+      {minute ? (
+        <span className="pc-legend-minute">
+          {`minute ${fmtClock(iso(minute.fromMs))}–${fmtClock(iso(minute.toMs))}`}
+          {minute.high && minute.low ? (
+            <>
+              {' · 1-min high '}
+              <span className="mono">{minute.high}</span>
+              {' · low '}
+              <span className="mono">{minute.low}</span>
+              {minute.traded ? '' : ' · no trade'}
+            </>
+          ) : null}
+          {minute.note ? ` · ${minute.note}` : ''}
+        </span>
+      ) : null}
       {children ? <span className="pc-offs">{children}</span> : null}
     </div>
   );
@@ -1353,6 +1600,39 @@ function futuresOrder(f: FuturesPath): { text: string; title: string } {
   };
 }
 
+/** A minute's span after t = 0: "1 h 08 m–1 h 09 m", "23 m 10 s–24 m 10 s". */
+const minuteSpanText = (fromOffsetMs: number) =>
+  `${durText(fromOffsetMs)}–${durText(fromOffsetMs + MIN)}`;
+
+function minuteOrder(mr: MinuteRange): { text: string; title: string } {
+  if (mr.order === 'HIGH_MINUTE_FIRST')
+    return { text: 'High minute first', title: 'by the minutes of the 1-minute high and low' };
+  if (mr.order === 'LOW_MINUTE_FIRST')
+    return { text: 'Low minute first', title: 'by the minutes of the 1-minute high and low' };
+  if (mr.order === 'SAME_MINUTE')
+    return {
+      text: 'Same minute',
+      title: 'the highest high and the lowest low are in one minute: their order is not known',
+    };
+  return { text: '—', title: 'no 1-minute high and low yet' };
+}
+
+function candlePill(mr: MinuteRange) {
+  if (mr.status === 'COMPLETE') return <span className="pc-state final">Complete</span>;
+  if (mr.status === 'INCOMPLETE') return <span className="pc-state gaps">With gaps</span>;
+  if (mr.status === 'NO_DATA') return <span className="pc-state live">No trade yet</span>;
+  return <span className="pc-state live">Provisional</span>;
+}
+
+const CANDLE_REASON_TEXT: Record<string, string> = {
+  NOT_READ_YET: '1-minute candles not read yet (read every 5–15 minutes)',
+  UNSUPPORTED: 'LBank’s V3 API does not know this contract: no 1-minute candles',
+};
+
+/**
+ * The essentials, one row per source: Spot verified trades; Futures 1-minute traded-price candles
+ * (minute-level high and low, no second, docs § 13d); Futures observed minute quotes (unchanged).
+ */
 function Summary({
   path,
   marks,
@@ -1364,10 +1644,7 @@ function Summary({
   pinned: string | null;
   pick: (id: string) => void;
 }) {
-  const rows: Array<{ key: VenueKey; label: string; v: SpotPath | FuturesPath }> = [
-    { key: 'spot', label: 'Spot', v: path.spot },
-    { key: 'futures', label: 'Futures', v: path.futures },
-  ];
+  const start = path.window ? Date.parse(path.window.start) : 0;
   /** A stored value that selects its marker on the chart (when one is drawn for it). */
   const onChart = (id: string, node: ReactNode) => {
     const m = marks.find((x) => x.id === id);
@@ -1377,81 +1654,190 @@ function Summary({
         type="button"
         className={`pc-pick${pinned === id ? ' on' : ''}`}
         aria-pressed={pinned === id}
-        title={`Show on the chart: ${markName(m.kind, m.venue === 'spot')} ${m.price} at ${fmtExact(iso(m.t))}`}
+        title={`Show on the chart: ${markName(m.kind, m.venue === 'spot')} ${m.price}${m.minuteMs !== null ? ` in the minute ${fmtClock(iso(m.minuteMs))}–${fmtClock(iso(m.minuteMs + MIN))}` : ` at ${fmtExact(iso(m.t))}`}`}
         onClick={() => pick(id)}
       >
         {node}
       </button>
     );
   };
+  const venue = (key: VenueKey, label: string, sub: string) => (
+    <span role="cell" className="pc-venue">
+      <span className={`pc-key ${key}`} aria-hidden="true" />
+      {label}
+      <span className="pc-venue-sub">{sub}</span>
+    </span>
+  );
+  const missing = (cells: ReactNode, key: string, text: string) => (
+    <div className="pc-sum-row" role="row" key={key}>
+      {cells}
+      <span role="cell" className="pc-sum-missing">
+        {text}
+      </span>
+    </div>
+  );
+  const s = path.spot;
+  const f = path.futures;
+  const mr = f.minuteRange;
+  const rows: ReactNode[] = [];
+
+  // Spot: the verified trades (exact times).
+  if (!s.available)
+    rows.push(
+      missing(
+        venue('spot', 'Spot', 'verified trades'),
+        'spot',
+        SPOT_PATH_TEXT[s.reason ?? ''] ?? humanize(s.reason ?? 'no data'),
+      ),
+    );
+  else {
+    const hi = toText(s.timeToHigh);
+    const lo = toText(s.timeToLow);
+    const order = spotOrder(s);
+    rows.push(
+      <div className="pc-sum-row" role="row" key="spot">
+        {venue('spot', 'Spot', 'verified trades')}
+        <span role="cell" className="mono" title={s.reference ? fmtExact(s.reference.at) : ''}>
+          {s.reference ? fmtPrice(s.reference.price) : 'pending'}
+        </span>
+        <span role="cell" title={hi.title}>
+          {s.highest ? (
+            <>
+              {onChart('spot:high', <b className="pc-up">{fmtPct(s.highest.pct)}</b>)} {hi.text}
+            </>
+          ) : (
+            '—'
+          )}
+        </span>
+        <span role="cell" title={lo.title}>
+          {s.lowest ? (
+            <>
+              {onChart('spot:low', <b className="pc-down">{fmtPct(s.lowest.pct)}</b>)} {lo.text}
+            </>
+          ) : (
+            '—'
+          )}
+        </span>
+        <span role="cell" title={order.title}>
+          {order.text}
+        </span>
+        <span role="cell" title={s.dataThrough ? fmtExact(s.dataThrough) : ''}>
+          {s.dataThrough ? fmtClock(s.dataThrough) : '—'} {statusPill('spot', path)}
+        </span>
+      </div>,
+    );
+  }
+
+  if (!f.available)
+    rows.push(
+      missing(
+        venue('futures', 'Futures', ''),
+        'futures',
+        FUTURES_PATH_TEXT[f.reason ?? ''] ?? humanize(f.reason ?? 'no data'),
+      ),
+    );
+  else {
+    // Futures: the 1-minute candles of the traded price (minute level).
+    const refCell = (
+      <span
+        role="cell"
+        className="mono"
+        title={f.reference ? `first observed quote, received ${fmtExact(f.reference.at)}` : ''}
+      >
+        {f.reference ? fmtPrice(f.reference.price) : 'pending'}
+      </span>
+    );
+    if (!mr)
+      rows.push(
+        missing(
+          venue('futures', 'Futures', '1-min candles'),
+          'candles',
+          CANDLE_REASON_TEXT[f.candleReason ?? ''] ?? '1-minute candles not available',
+        ),
+      );
+    else {
+      const order = minuteOrder(mr);
+      const ext = (x: MinuteRange['highest'], id: string, cls: string) =>
+        x ? (
+          <>
+            {onChart(id, <b className={cls}>{fmtPct(x.pct)}</b>)}{' '}
+            {minuteSpanText(x.minuteMs - start)}
+          </>
+        ) : (
+          '—'
+        );
+      const extTitle = (x: MinuteRange['highest'], what: string) =>
+        x
+          ? `${what} ${x.price}, traded in the minute ${fmtClock(iso(x.minuteMs))}–${fmtClock(iso(x.minuteMs + MIN))} (${fmtExact(iso(x.minuteMs))}); the second is not known`
+          : '';
+      rows.push(
+        <div className="pc-sum-row" role="row" key="candles">
+          {venue('futures', 'Futures', '1-min candles')}
+          {refCell}
+          <span role="cell" title={extTitle(mr.highest, 'Highest 1-minute high')}>
+            {ext(mr.highest, 'futures:mhigh', 'pc-up')}
+          </span>
+          <span role="cell" title={extTitle(mr.lowest, 'Lowest 1-minute low')}>
+            {ext(mr.lowest, 'futures:mlow', 'pc-down')}
+          </span>
+          <span role="cell" title={order.title}>
+            {order.text}
+          </span>
+          <span
+            role="cell"
+            title={`whole minutes from ${fmtExact(iso(mr.firstMinuteMs))} read through ${fmtExact(iso(mr.throughMs))}: ${mr.present} of ${mr.expected} stored${mr.missing ? `, ${mr.missing} without a bar` : ''}`}
+          >
+            {fmtClock(iso(mr.throughMs))} {candlePill(mr)}
+          </span>
+        </div>,
+      );
+    }
+    // Futures: the observed quotes (once a minute; unchanged, rules lbank-futures-quote-1).
+    const hi = toText(f.timeToHigh);
+    const lo = toText(f.timeToLow);
+    const order = futuresOrder(f);
+    rows.push(
+      <div className="pc-sum-row sub" role="row" key="quotes">
+        {venue('futures', mr ? '' : 'Futures', 'minute quotes')}
+        {mr ? <span role="cell" /> : refCell}
+        <span role="cell" title={hi.title}>
+          {f.highest ? (
+            <>
+              {onChart('futures:high', <b className="pc-up">{fmtPct(f.highest.pct)}</b>)} {hi.text}
+            </>
+          ) : (
+            '—'
+          )}
+        </span>
+        <span role="cell" title={lo.title}>
+          {f.lowest ? (
+            <>
+              {onChart('futures:low', <b className="pc-down">{fmtPct(f.lowest.pct)}</b>)} {lo.text}
+            </>
+          ) : (
+            '—'
+          )}
+        </span>
+        <span role="cell" title={order.title}>
+          {order.text}
+        </span>
+        <span role="cell" title={f.observedThrough ? fmtExact(f.observedThrough) : ''}>
+          {f.observedThrough ? fmtClock(f.observedThrough) : '—'} {statusPill('futures', path)}
+        </span>
+      </div>,
+    );
+  }
   return (
-    <div className="pc-summary" role="table" aria-label="Reference, high, low and order per venue">
+    <div className="pc-summary" role="table" aria-label="Reference, high, low and order per source">
       <div className="pc-sum-row head" role="row">
         <span role="columnheader" />
         <span role="columnheader">Reference</span>
-        <span role="columnheader">High · time</span>
-        <span role="columnheader">Low · time</span>
+        <span role="columnheader">High · when</span>
+        <span role="columnheader">Low · when</span>
         <span role="columnheader">Order</span>
         <span role="columnheader">Data through</span>
       </div>
-      {rows.map(({ key, label, v }) => {
-        const isSpot = key === 'spot';
-        const through = isSpot ? path.spot.dataThrough : path.futures.observedThrough;
-        if (!v.available)
-          return (
-            <div className="pc-sum-row" role="row" key={key}>
-              <span role="cell" className="pc-venue">
-                <span className={`pc-key ${key}`} aria-hidden="true" />
-                {label}
-              </span>
-              <span role="cell" className="pc-sum-missing">
-                {isSpot
-                  ? (SPOT_PATH_TEXT[v.reason ?? ''] ?? humanize(v.reason ?? 'no data'))
-                  : (FUTURES_PATH_TEXT[v.reason ?? ''] ?? humanize(v.reason ?? 'no data'))}
-              </span>
-            </div>
-          );
-        const hi = toText(v.timeToHigh);
-        const lo = toText(v.timeToLow);
-        const order = isSpot ? spotOrder(path.spot) : futuresOrder(path.futures);
-        return (
-          <div className="pc-sum-row" role="row" key={key}>
-            <span role="cell" className="pc-venue">
-              <span className={`pc-key ${key}`} aria-hidden="true" />
-              {label}
-            </span>
-            <span role="cell" className="mono" title={v.reference ? fmtExact(v.reference.at) : ''}>
-              {v.reference ? fmtPrice(v.reference.price) : 'pending'}
-            </span>
-            <span role="cell" title={hi.title}>
-              {v.highest ? (
-                <>
-                  {onChart(markId(key, 'high'), <b className="pc-up">{fmtPct(v.highest.pct)}</b>)}{' '}
-                  {hi.text}
-                </>
-              ) : (
-                '—'
-              )}
-            </span>
-            <span role="cell" title={lo.title}>
-              {v.lowest ? (
-                <>
-                  {onChart(markId(key, 'low'), <b className="pc-down">{fmtPct(v.lowest.pct)}</b>)}{' '}
-                  {lo.text}
-                </>
-              ) : (
-                '—'
-              )}
-            </span>
-            <span role="cell" title={order.title}>
-              {order.text}
-            </span>
-            <span role="cell" title={through ? fmtExact(through) : ''}>
-              {through ? fmtClock(through) : '—'} {statusPill(key, path)}
-            </span>
-          </div>
-        );
-      })}
+      {rows}
     </div>
   );
 }
@@ -1534,6 +1920,15 @@ function Methodology({
             <li>{`Futures lowest observed: received ${both(f.lowest.at)} at ${f.lowest.price} (${fmtPct(f.lowest.pct)})`}</li>
           ) : null}
           <li>{`Futures observed through (our latest response): ${both(f.observedThrough)}`}</li>
+          {f.minuteRange?.highest ? (
+            <li>{`Futures highest 1-minute high: ${f.minuteRange.highest.price} (${fmtPct(f.minuteRange.highest.pct)}) in the minute from ${both(iso(f.minuteRange.highest.minuteMs))}; the second is not known`}</li>
+          ) : null}
+          {f.minuteRange?.lowest ? (
+            <li>{`Futures lowest 1-minute low: ${f.minuteRange.lowest.price} (${fmtPct(f.minuteRange.lowest.pct)}) in the minute from ${both(iso(f.minuteRange.lowest.minuteMs))}; the second is not known`}</li>
+          ) : null}
+          {f.minuteRange ? (
+            <li>{`Futures 1-minute candles read through (exclusive): ${both(iso(f.minuteRange.throughMs))}`}</li>
+          ) : null}
         </ul>
         <h4>What is drawn</h4>
         <ul>
@@ -1560,13 +1955,28 @@ function Methodology({
             is the newest point. Pointing at a marker, Tab-focusing it, clicking or tapping it, or
             clicking a % in the summary reads the stored value instead (▲ / ▼ / ●, its price, the
             stored %, its exact time and its time after t = 0), which is what the summary shows.
+            After it comes the hovered minute’s own 1-minute candle high and low (a band across that
+            minute on the chart): detail only, never an extreme by itself.
           </li>
           <li>
             Futures: each eligible observed quote (LBank’s lastPrice in the response to a request
             sent at or after t = 0, at our receipt time), about one a minute; the dashed line only
             connects observations (prices between two observations are not known). ● is the first
-            observed quote after t = 0, ▲ ▼ the highest and lowest observed (rules{' '}
-            {f.rulesVersion ?? '—'}).
+            observed quote after t = 0, △ ▽ the highest and lowest observed (rules{' '}
+            {f.rulesVersion ?? '—'}; ▲ ▼ when there are no 1-minute candles yet).
+          </li>
+          <li>
+            Futures ▲ ▼ (a bar across one minute): the highest high and lowest low of LBank’s
+            1-minute candles of this contract’s traded price (V3 kline, type market; rules{' '}
+            {f.minuteRange?.rulesVersion ?? 'lbank-futures-candle-1'}), against the first observed
+            quote. Verified on 2026-12-01: their highs, lows and closes were the contract’s own
+            executions, and every stored observed quote lies inside its minute’s candle; mark and
+            index candles are never used. Only whole minutes inside the window count (the start
+            minute’s candle holds trades from before t = 0, the end minute’s trades after it). A
+            candle opens at the previous close, so in the window’s first traded minute a high or low
+            equal to that open is replaced by the minute’s close. Only the minute is known, never
+            the second; a high and low in one minute have no known order. A minute without a stored
+            candle is a gap and the values are then “at least” as far out.
           </li>
           <li>
             Red: no data (a minute without a candle; a whole minute without a Futures observation).
@@ -1581,6 +1991,11 @@ function Methodology({
         <ul>
           <li>{`Spot ${s.pair ?? '—'}: ${n('V') + n('C') + n('Q')} minute points (${n('V')} last verified trade, ${n('C')} candle close, ${n('Q')} no trade); ${n('M')} minutes without a candle${s.gaps.length ? `: ${s.gaps.map((g) => `${clockExact(g.from, true)}–${fmtClock(iso(g.to))} ${GAP_TEXT[g.state] ?? humanize(g.state)}`).join('; ')}` : ''}`}</li>
           <li>{`Futures ${f.contract ?? '—'}: ${f.points?.t.length ?? 0} observed quotes; ${f.gaps.length} span(s) with a whole minute without an observation${f.gaps.length ? `, longest ${durText(Math.max(...f.gaps.map((g) => g.to - g.from)))}` : ''}`}</li>
+          {f.minuteRange ? (
+            <li>{`Futures 1-minute candles: ${f.minuteRange.present} of ${f.minuteRange.expected} whole minutes stored (${f.minuteRange.traded} with trades)${f.minuteRange.missing ? `; ${f.minuteRange.missing} without a candle: ${f.minuteRange.gaps.map((g) => `${clockExact(g.from, true)}–${fmtClock(iso(g.to))}`).join('; ')}` : ''}`}</li>
+          ) : (
+            <li>{`Futures 1-minute candles: ${CANDLE_REASON_TEXT[f.candleReason ?? ''] ?? 'none'}`}</li>
+          )}
         </ul>
         <h4>{`Plotted values in view (${relTick(view.from - start)} → ${relTick(view.to - start)})`}</h4>
         {open ? (
@@ -1655,7 +2070,8 @@ function ChartView({ row }: { row: ObservationRow }) {
         const holds =
           cur &&
           res.delta.spotFrom === (cur.spot.line?.kinds.length ?? 0) &&
-          res.delta.futuresFrom === (cur.futures.points?.t.length ?? 0);
+          res.delta.futuresFrom === (cur.futures.points?.t.length ?? 0) &&
+          res.delta.candlesFrom === (cur.futures.candles?.kinds.length ?? 0);
         next = holds ? appendTail(cur, res) : await api<PricePath>(`observations/${row.id}/path`);
       }
       held.current = next;
@@ -1694,7 +2110,13 @@ function ChartView({ row }: { row: ObservationRow }) {
   const [hover, setHover] = useState<Hover | null>(null);
   const [pinned, setPinned] = useState<string | null>(null);
   const marks = useMemo(
-    () => (path ? [...spotMarks(path.spot), ...futuresMarks(path.futures)] : []),
+    () =>
+      path
+        ? [
+            ...spotMarks(path.spot),
+            ...futuresMarks(path.futures, path.window ? Date.parse(path.window.start) : 0),
+          ]
+        : [],
     [path],
   );
   // Following: the view's right edge is at the latest data, so new data scrolls it along.

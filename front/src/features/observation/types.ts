@@ -577,6 +577,7 @@ export interface ObservationVersion {
     lastQuoteStoredAt: string | null;
     lastBookStoredAt: string | null;
     lastSpotQuoteStoredAt: string | null;
+    lastCandleStoredAt?: string | null;
     oldestOpenObservedThrough: string | null;
     lastPoll: { fetchedAt: string; ok: boolean } | null;
   };
@@ -637,6 +638,12 @@ export interface SpotLine {
   kinds: string;
   prices: string[];
   tradeTimes: number[];
+  /**
+   * LBank's 1-minute candle high and low of every V, C and Q minute (hover detail; OPEN is the
+   * previous close, so they can be it; the start minute's include trades before t = 0).
+   */
+  highs: string[];
+  lows: string[];
 }
 
 export interface SpotPath {
@@ -660,6 +667,46 @@ export interface SpotPath {
   line: SpotLine | null;
   gaps: Array<{ from: number; to: number; state: string }>;
   coverage: { minutesPresent: number; minutesTraded: number; minutesMissing: number };
+}
+
+/**
+ * Futures 1-minute candles of the TRADED price (V3 kline `type: market`, docs § 13d) over the window's
+ * whole minutes: minute i opens at m0 + i min; kinds T (traded), Z (no trade, a flat bar), M (no
+ * stored bar); highs / lows / closes of every T and Z minute, in order.
+ */
+export interface CandleColumns {
+  m0: number;
+  kinds: string;
+  highs: string[];
+  lows: string[];
+  closes: string[];
+}
+
+/** A minute-level extreme: a candle's high or low; only its minute is known, never the second. */
+export interface MinuteExtreme {
+  price: string;
+  minuteMs: number;
+  pct: string | null;
+}
+
+/** The highest high / lowest low of a window's whole minutes (rules `lbank-futures-candle-1`). */
+export interface MinuteRange {
+  rulesVersion: string;
+  source: string;
+  priceType: string;
+  firstMinuteMs: number;
+  endMinuteMs: number;
+  throughMs: number;
+  expected: number;
+  present: number;
+  missing: number;
+  gaps: Array<{ from: number; to: number }>;
+  traded: number;
+  firstTradedMinuteMs: number | null;
+  highest: MinuteExtreme | null;
+  lowest: MinuteExtreme | null;
+  order: 'HIGH_MINUTE_FIRST' | 'LOW_MINUTE_FIRST' | 'SAME_MINUTE' | null;
+  status: 'NO_DATA' | 'RUNNING' | 'COMPLETE' | 'INCOMPLETE';
 }
 
 /** Observed quotes as columns: t = receipt − window start (ms), lag = receipt − sent, src P/R/T. */
@@ -686,6 +733,10 @@ export interface FuturesPath {
   timeToLow: TimeToHigh;
   points: FuturesPoints | null;
   gaps: Array<{ from: number; to: number; trailing: boolean }>;
+  candles: CandleColumns | null;
+  minuteRange: MinuteRange | null;
+  /** NOT_READ_YET, UNSUPPORTED (V3 does not know the contract), or null. */
+  candleReason: string | null;
 }
 
 /** GET /api/observations/:id/path: one event's whole-window price path (its Chart view). */
@@ -693,7 +744,7 @@ export interface PricePath {
   observationId: string;
   sig: string;
   /** Only the tail after what the chart holds (its first spotFrom minutes / futuresFrom points). */
-  delta: { spotFrom: number; futuresFrom: number } | null;
+  delta: { spotFrom: number; futuresFrom: number; candlesFrom: number } | null;
   now: string;
   window: { start: string; end: string } | null;
   windowOpen: boolean;

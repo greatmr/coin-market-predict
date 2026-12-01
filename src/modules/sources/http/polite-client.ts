@@ -168,7 +168,25 @@ export class PoliteHttpClient {
     hooks?: RequestHooks,
     opts: RequestOptions = {},
   ): Promise<string> {
-    return this.doGet(url, onResponse, hooks, opts.lane ?? 'routine');
+    return this.doRequest({ method: 'GET', url }, onResponse, hooks, opts.lane ?? 'routine');
+  }
+
+  /**
+   * POST with a JSON body (same queue, pacing, budget, circuit and retries as GET). `headers` is
+   * called when each attempt is sent (after the queue and the rate-limit wait), so a request
+   * timestamp it carries is fresh; no ETag cache.
+   */
+  postText(
+    url: string,
+    body: string,
+    opts: RequestOptions & { headers?: () => Record<string, string>; hooks?: RequestHooks } = {},
+  ): Promise<string> {
+    return this.doRequest(
+      { method: 'POST', url, body, headers: opts.headers },
+      undefined,
+      opts.hooks,
+      opts.lane ?? 'routine',
+    );
   }
 
   // ── Queue ───────────────────────────────────────────────────────────────────────────────
@@ -252,12 +270,19 @@ export class PoliteHttpClient {
     void this.pump();
   }
 
-  private async doGet(
-    url: string,
+  private async doRequest(
+    req: {
+      method: 'GET' | 'POST';
+      url: string;
+      body?: string;
+      headers?: () => Record<string, string>;
+    },
     onResponse: ((res: Response, body: string) => Promise<void>) | undefined,
     hooks: RequestHooks | undefined,
     lane: RequestLane,
   ): Promise<string> {
+    const url = req.url;
+    const get = req.method === 'GET';
     const seq = this.seq++;
     let attempt = 0;
     for (;;) {
@@ -278,14 +303,21 @@ export class PoliteHttpClient {
           accept: 'application/json',
           'user-agent': this.o.userAgent,
           ...this.o.headers,
+          ...(get ? {} : { 'content-type': 'application/json' }),
+          ...req.headers?.(),
         };
-        const cached = this.etagCache.get(url);
+        const cached = get ? this.etagCache.get(url) : undefined;
         if (cached) headers['if-none-match'] = cached.etag;
         sentAt = this.clock.now();
         sent = true;
         this.markSent();
         hooks?.onSend?.(attempt, sentAt);
-        res = await this.fetchImpl(url, { headers, signal: AbortSignal.timeout(this.o.timeoutMs) });
+        res = await this.fetchImpl(url, {
+          method: req.method,
+          headers,
+          body: get ? undefined : req.body,
+          signal: AbortSignal.timeout(this.o.timeoutMs),
+        });
         this.requestsMade++;
         body = await res.text();
       } catch (err) {
@@ -311,14 +343,14 @@ export class PoliteHttpClient {
       await onResponse?.(res, res.status === 304 ? (this.etagCache.get(url)?.body ?? body) : body);
       const status = this.o.responseStatus?.(res, body) ?? res.status;
 
-      if (status === 304) {
+      if (status === 304 && get) {
         const cached = this.etagCache.get(url);
         await this.recordSuccess(304);
         if (cached) return cached.body;
       }
 
       if (status >= 200 && status < 300) {
-        const etag = res.headers.get('etag');
+        const etag = get ? res.headers.get('etag') : null;
         if (etag) {
           if (this.etagCache.size >= 64) this.etagCache.delete(this.etagCache.keys().next().value!);
           this.etagCache.set(url, { etag, body });

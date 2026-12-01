@@ -57,6 +57,44 @@ describe('parseRetryAfter', () => {
 });
 
 describe('PoliteHttpClient', () => {
+  it('POSTs a JSON body, building its headers when each attempt is sent', async () => {
+    const c = fakeClock();
+    const seen: Array<{ method?: string; body?: unknown; headers: Record<string, string> }> = [];
+    let n = 0;
+    const http = new PoliteHttpClient({
+      providerId: 'test',
+      requestsPerMinute: 60,
+      monthlyBudget: 100,
+      store: new InMemorySourceHealthStore(),
+      clock: c.clock,
+      sleep: c.sleep,
+      fetchImpl: (async (_url: string, init: RequestInit) => {
+        seen.push({
+          method: init.method,
+          body: init.body,
+          headers: init.headers as Record<string, string>,
+        });
+        return n++ === 0 ? status(429, { 'retry-after': '5' })() : ok({ ok: true })();
+      }) as unknown as typeof fetch,
+    });
+    const body = JSON.stringify({ symbol: 'BTCUSDT' });
+    await expect(
+      http.postText('https://x.invalid/k', body, {
+        headers: () => ({ 'ex-timestamp': String(c.clock.now().getTime()) }),
+      }),
+    ).resolves.toBe('{"ok":true}');
+    expect(seen.map((x) => x.method)).toEqual(['POST', 'POST']);
+    expect(
+      seen.every((x) => x.body === body && x.headers['content-type'] === 'application/json'),
+    ).toBe(true);
+    // The retry after Retry-After carries a new timestamp, taken when it was sent.
+    expect(Number(seen[1]!.headers['ex-timestamp'])).toBeGreaterThanOrEqual(
+      Number(seen[0]!.headers['ex-timestamp']) + 5_000,
+    );
+    // No ETag revalidation for POST.
+    expect(seen.every((x) => !('if-none-match' in x.headers))).toBe(true);
+  });
+
   it('retries 429 honoring Retry-After, then succeeds', async () => {
     const { http, store } = client([status(429, { 'retry-after': '5' }), ok({ a: 1 })]);
     await expect(http.getJson('https://x.invalid/a')).resolves.toEqual({ a: 1 });

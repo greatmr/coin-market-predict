@@ -7,15 +7,25 @@ import { D } from '../../common/utils/decimal.js';
 import { APP_CONFIG, type AppConfig } from '../../config/index.js';
 
 import { CandleStoreService } from './candle-store.service.js';
+import {
+  CANDLE_PRICE_TYPE,
+  CANDLE_SOURCE,
+  type MinuteRange,
+  minuteRange,
+} from './futures-candle.js';
+import { FuturesCandleService } from './futures-candle.service.js';
 import { FUTURES_QUOTE_RULES_VERSION, type QuoteSource } from './futures-quote-rules.js';
 import { FUTURES_TERMINAL, type FuturesStatus } from './futures-rules.js';
 import { MINUTE_MS, type ObservationStatus } from './observation.constants.js';
 import {
+  type CandleColumns,
   type PathWindow,
   type QuoteGap,
   type QuotePoint,
   type SpotGap,
   type SpotLine,
+  candleColumns,
+  candleTail,
   lineAnchor,
   lineTail,
   mergeQuotes,
@@ -109,6 +119,18 @@ export interface FuturesPathView {
    */
   points: { t: number[]; lag: number[]; p: string[]; src: string } | null;
   gaps: QuoteGap[];
+  /**
+   * The contract's 1-minute candles of its TRADED price (V3 `market`, docs § 13d) over the window's
+   * whole minutes, as read so far; null without a mapped contract and window.
+   */
+  candles: CandleColumns | null;
+  /**
+   * The highest high and lowest low of those candles (rules `lbank-futures-candle-1`): minute-level
+   * observations, % against the Futures reference above; null without candles to read.
+   */
+  minuteRange: (MinuteRange & { source: string; priceType: string }) | null;
+  /** Why there are no candles: NOT_READ_YET, UNSUPPORTED (V3 does not know the contract), null. */
+  candleReason: string | null;
 }
 
 export interface PricePathView {
@@ -119,7 +141,7 @@ export interface PricePathView {
    * Set when only the tail is sent: the chart's first `spotFrom` minutes and `futuresFrom`
    * observations are unchanged (their hash matched) and the arrays here follow them.
    */
-  delta: { spotFrom: number; futuresFrom: number } | null;
+  delta: { spotFrom: number; futuresFrom: number; candlesFrom: number } | null;
   /** When this was read (UTC). */
   now: string;
   window: { start: string; end: string } | null;
@@ -185,6 +207,10 @@ interface PathRow {
   r_sent: Date | null;
   r_received: Date | null;
   r_price: string | null;
+  c_from: Date | null;
+  c_through: Date | null;
+  c_stored: Date | null;
+  c_error: string | null;
 }
 
 const ROW_SQL = `
@@ -204,11 +230,14 @@ const ROW_SQL = `
          f.lowest_observed_at AS f_lowest_at, f.lowest_return_pct::text AS f_lowest_pct,
          f.sampled_through AS f_through, f.samples_in_window AS f_samples,
          r.poll_id::text AS r_poll, r.source AS r_source, r.request_started_at AS r_sent,
-         r.response_received_at AS r_received, r.last_price::text AS r_price
+         r.response_received_at AS r_received, r.last_price::text AS r_price,
+         cs.from_minute AS c_from, cs.synced_until AS c_through, cs.last_stored_at AS c_stored,
+         cs.last_error AS c_error
     FROM lbank_observation o
     LEFT JOIN lbank_spot_pair p ON p.id = o.pair_id
     LEFT JOIN lbank_futures_observation f ON f.observation_id = o.id
     LEFT JOIN lbank_futures_reference r ON r.futures_observation_id = f.id AND r.kind = 'ENTRY'
+    LEFT JOIN lbank_futures_candle_sync cs ON cs.contract = f.contract
    WHERE o.id = $1 AND o.provider_id = $2`;
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
@@ -228,6 +257,7 @@ export class PricePathService {
     @InjectDataSource() private readonly db: DataSource,
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
     private readonly candles: CandleStoreService,
+    private readonly futuresCandles: FuturesCandleService,
   ) {}
 
   /**
@@ -267,14 +297,21 @@ export class PricePathService {
     const h = parseHave(have);
     const line = spot.line;
     const pts = futures.points;
+    const cdl = futures.candles;
     if (
       h &&
       h.spotMinutes <= (line?.kinds.length ?? 0) &&
       h.futuresPoints <= (pts?.t.length ?? 0) &&
-      prefixHash(line, pts, h.spotMinutes, h.futuresPoints) === h.hash
+      h.candleMinutes <= (cdl?.kinds.length ?? 0) &&
+      prefixHash(line, pts, cdl, h.spotMinutes, h.futuresPoints, h.candleMinutes) === h.hash
     ) {
-      delta = { spotFrom: h.spotMinutes, futuresFrom: h.futuresPoints };
+      delta = {
+        spotFrom: h.spotMinutes,
+        futuresFrom: h.futuresPoints,
+        candlesFrom: h.candleMinutes,
+      };
       if (line) spot.line = lineTail(line, h.spotMinutes);
+      if (cdl) futures.candles = candleTail(cdl, h.candleMinutes);
       if (pts)
         futures.points = {
           t: pts.t.slice(h.futuresPoints),
@@ -471,6 +508,9 @@ export class PricePathService {
       timeToLow: tth(r.f_lowest_at?.getTime() ?? null, r.f_lowest_price !== null),
       points: null,
       gaps: [],
+      candles: null,
+      minuteRange: null,
+      candleReason: null,
     };
     const R = FUTURES_PATH_REASON;
     if (!r.f_status) return { ...view, reason: R.noRow };
@@ -528,6 +568,38 @@ export class PricePathService {
       reason: available ? null : closed ? R.noObservation : R.noObservationYet,
       points: quoteColumns(points, w.startMs),
       gaps: quoteGaps(points, w.startMs, until),
+      ...(await this.candleView(r.f_contract, w, ref?.price ?? null, r)),
+    };
+  }
+
+  /**
+   * The window's whole minutes of the contract's traded-price candles, as read so far (the sync
+   * record), and their minute-level range against the Futures reference (docs § 13d).
+   */
+  private async candleView(
+    contract: string,
+    w: PathWindow,
+    referencePrice: string | null,
+    r: PathRow,
+  ): Promise<Pick<FuturesPathView, 'candles' | 'minuteRange' | 'candleReason'>> {
+    const through =
+      r.c_through && r.c_from && r.c_from.getTime() <= ceilMin(w.startMs)
+        ? r.c_through.getTime()
+        : null;
+    if (through === null)
+      return {
+        candles: null,
+        minuteRange: null,
+        candleReason: r.c_error === 'UNSUPPORTED' ? 'UNSUPPORTED' : 'NOT_READ_YET',
+      };
+    const first = ceilMin(w.startMs);
+    const until = Math.max(first, Math.min(floorMin(w.endMs), floorMin(through)));
+    const bars = await this.futuresCandles.load(contract, first, until);
+    const range = minuteRange({ window: w, referencePrice, bars, throughMs: through });
+    return {
+      candles: candleColumns(bars, range.firstMinuteMs, range.throughMs),
+      minuteRange: { ...range, source: CANDLE_SOURCE, priceType: CANDLE_PRICE_TYPE },
+      candleReason: r.c_error === 'UNSUPPORTED' ? 'UNSUPPORTED' : null,
     };
   }
 }

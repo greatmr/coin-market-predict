@@ -167,6 +167,18 @@ const schema = z
     LBANK_MAX_IN_FLIGHT: z.coerce.number().int().min(1).max(8).default(1),
     LBANK_MONTHLY_REQUEST_BUDGET: z.coerce.number().int().min(100).default(400_000),
     /**
+     * LBank Futures 1-minute candles of the traded price (docs § 13d, ADR-0017): LBank's V3 kline
+     * (`POST /api/v3/market/kline`, `type: market`, one request per contract), its own client, pace,
+     * budget and circuit (provider `lbank_v3`; LBank documents 10 requests / s per IP). The job reads
+     * the contracts of open Futures windows: those with a window younger than 6 h every 5 minutes,
+     * the others every 15 (≈ 92 contracts → ≈ 300 000 requests a month). Empty cron disables it.
+     */
+    LBANK_FUTURES_CANDLES_ENABLED: bool.default(true),
+    LBANK_FUTURES_CANDLE_CRON: z.string().default('40 */5 * * * *'),
+    LBANK_V3_API_BASE_URL: z.string().url().default('https://openapi.lbank.com'),
+    LBANK_V3_REQUESTS_PER_MINUTE: z.coerce.number().int().min(1).max(600).default(120),
+    LBANK_V3_MONTHLY_REQUEST_BUDGET: z.coerce.number().int().min(100).default(400_000),
+    /**
      * Shared raw 1-minute candles older than this many days, once no unfinished observation of their
      * pair needs them, are archived per pair and UTC day (gzip CSV + SHA-256, kept) and then deleted.
      * 0 keeps every raw candle (no archive needed).

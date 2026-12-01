@@ -22,6 +22,8 @@ import {
   ObsDeletedKey,
 } from './entities/cohort-deletion.entity.js';
 import { FuturesBook } from './entities/futures-book.entity.js';
+import { FuturesCandleSync } from './entities/futures-candle-sync.entity.js';
+import { FuturesCandle } from './entities/futures-candle.entity.js';
 import { FuturesObservation } from './entities/futures-observation.entity.js';
 import { FuturesPoll } from './entities/futures-poll.entity.js';
 import { FuturesReference } from './entities/futures-reference.entity.js';
@@ -39,6 +41,8 @@ import { SpotPair } from './entities/spot-pair.entity.js';
 import { SpotPriceRequest } from './entities/spot-price-request.entity.js';
 import { SpotTrade } from './entities/spot-trade.entity.js';
 import { TradeMinute } from './entities/trade-minute.entity.js';
+import { lbankV3ResponseStatus } from './futures-candle.js';
+import { FuturesCandleService } from './futures-candle.service.js';
 import { FuturesQuoteService } from './futures-quote.service.js';
 import { FuturesSamplerService } from './futures-sampler.service.js';
 import { lbankResponseStatus } from './kline.js';
@@ -46,6 +50,7 @@ import {
   FixtureLbankSource,
   LBANK_MARKET_SOURCE,
   LBANK_SPOT_PROVIDER_INFO,
+  LBANK_V3_PROVIDER_INFO,
   LbankApiSource,
   type LbankMarketSource,
 } from './lbank-market.source.js';
@@ -81,6 +86,22 @@ export function createLbankSource(
       return cached.market;
     });
   }
+  // LBank's V3 gateway (Futures 1-minute candles): its own pace, budget and circuit (docs § 13d).
+  const v3 = new PoliteHttpClient({
+    providerId: LBANK_V3_PROVIDER_INFO.id,
+    requestsPerMinute: cfg.LBANK_V3_REQUESTS_PER_MINUTE,
+    monthlyBudget: cfg.LBANK_V3_MONTHLY_REQUEST_BUDGET,
+    maxAttempts: 3,
+    userAgent: 'CoinsPredicts/0.1 (research; LBank public market data, read-only)',
+    responseStatus: (res, body) => lbankV3ResponseStatus(res.status, body),
+    store: {
+      load: (id) => health.load(id),
+      save: async (id, s) => {
+        await providers.ensureExists(LBANK_V3_PROVIDER_INFO);
+        await health.save(id, s);
+      },
+    },
+  });
   return new LbankApiSource(
     new PoliteHttpClient({
       providerId: LBANK_SPOT_PROVIDER_INFO.id,
@@ -100,6 +121,8 @@ export function createLbankSource(
     }),
     cfg.LBANK_API_BASE_URL.replace(/\/+$/, ''),
     cfg.LBANK_FUTURES_API_BASE_URL.replace(/\/+$/, ''),
+    undefined,
+    { http: v3, base: cfg.LBANK_V3_API_BASE_URL.replace(/\/+$/, '') },
   );
 }
 
@@ -128,6 +151,8 @@ export function createLbankSource(
       FuturesSample,
       FuturesReference,
       FuturesBook,
+      FuturesCandle,
+      FuturesCandleSync,
       SpotPriceRequest,
       SpotIndicativeQuote,
       ObsCohortDeletion,
@@ -155,11 +180,13 @@ export function createLbankSource(
     ObservationService,
     FuturesSamplerService,
     FuturesQuoteService,
+    FuturesCandleService,
     SpotQuoteService,
     PricePathService,
   ],
   exports: [
     FuturesSamplerService,
+    FuturesCandleService,
     FuturesQuoteService,
     ObservationIntakeService,
     ObservationReadService,

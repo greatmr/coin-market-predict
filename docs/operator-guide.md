@@ -350,6 +350,16 @@ evidence around the signal. Rules, evidence and statuses: [lbank-spot-observatio
   `LBANK_CANDLE_RETENTION_DAYS` (7: raw candles; older days are archived first, archives and
   trades are kept), `LBANK_API_BASE_URL` (`https://api.lbkex.com`), `LBANK_REQUESTS_PER_MINUTE`
   (60), `LBANK_OBSERVATION_ENABLED` (pause the job; events are still recorded).
+- **Futures 1-minute candles** ([lbank-spot-observation.md § 13d](lbank-spot-observation.md), ADR-0017):
+  LBank's V3 kline of each contract's traded price (`type: market`), read every 5 minutes for
+  windows younger than 6 h and every 15 for the rest; the Chart view shows their minute-level high
+  and low next to the observed quotes. `observation:candles` lists each contract's read range, bars
+  and last error (`--tick` runs one collection now). Settings: `LBANK_FUTURES_CANDLES_ENABLED`,
+  `LBANK_FUTURES_CANDLE_CRON` (`40 */5 * * * *`; empty disables it), `LBANK_V3_API_BASE_URL`,
+  `LBANK_V3_REQUESTS_PER_MINUTE` (120), `LBANK_V3_MONTHLY_REQUEST_BUDGET` (400 000; ≈ 300 000 used
+  at ≈ 92 contracts). Its own circuit (provider `lbank_v3`): a V3 failure never pauses Spot or the
+  Futures quotes. `observation:path-check` also reports whether every stored observed quote lies
+  inside its minute's candle (the price-type guard).
 
 ## 6. Command reference
 

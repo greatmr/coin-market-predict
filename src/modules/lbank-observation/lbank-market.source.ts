@@ -9,6 +9,12 @@ import type { ProviderInfo } from '../sources/source.types.js';
 import { LBANK } from '../strategy/index.js';
 
 import {
+  type FuturesKlineResponse,
+  V3_KLINE_MAX,
+  V3_KLINE_TYPE,
+  parseFuturesKlineResponse,
+} from './futures-candle.js';
+import {
   type BookLevel,
   type FuturesContract,
   type FuturesMarketRow,
@@ -66,6 +72,12 @@ export interface LbankMarketSource {
   /** `GET /cfd/openApi/v1/pub/marketOrder?symbol&depth`: one contract's current book (context only). */
   futuresOrderBook(symbol: string, depth: number, opts?: RequestOptions): Promise<FuturesBookFetch>;
   /**
+   * V3 `POST /api/v3/market/kline` (`category: linear`, `interval: 1m`, `type: market`, docs § 13d):
+   * up to `limit` (≤ 1000) 1-minute bars of one contract's TRADED price, ENDING at the minute
+   * `startTimeMs` (V3's own parameter name). Never mark or index bars. Null when no V3 client is set.
+   */
+  futuresCandles(contract: string, startTimeMs: number, limit: number): Promise<FuturesCandleFetch>;
+  /**
    * `GET /v2/supplement/ticker/price.do`: every Spot pair's latest price in one request (no trade
    * time). Indicative context at publication only: never the Spot reference or a Spot return input.
    */
@@ -109,6 +121,13 @@ export type FuturesBookFetch = RequestTiming &
     | { ok: true; bids: BookLevel[]; asks: BookLevel[]; sha256: string }
     | { ok: false; error: string }
   );
+
+/** One V3 kline request: its request body, timing, and the parsed response (null on failure). */
+export type FuturesCandleFetch = RequestTiming & {
+  body: string;
+  response: FuturesKlineResponse | null;
+  error: string | null;
+};
 
 export type SpotPriceFetch = RequestTiming &
   (
@@ -173,7 +192,33 @@ export const LBANK_SPOT_PROVIDER_INFO: ProviderInfo = {
   attribution: 'Data: LBank',
 };
 
+/**
+ * LBank's V3 API (Futures 1-minute candles, docs § 13d): its own client, pacing, budget and circuit
+ * (a beta gateway never trips the Spot and V2 Futures collection).
+ */
+export const LBANK_V3_PROVIDER_INFO: ProviderInfo = {
+  id: 'lbank_v3',
+  name: 'LBank V3 public market data (Futures 1-minute traded-price candles)',
+  accessMethod: 'official_api',
+  isLive: true,
+  baseUrl: 'https://openapi.lbank.com',
+  termsUrl: 'https://www.lbank.com/apidocs',
+  attribution: 'Data: LBank',
+};
+
 const digest = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+
+/** The V3 kline request body (always `type: market`: the documented default is not what V3 sends). */
+export function futuresKlineBody(contract: string, startTimeMs: number, limit: number): string {
+  return JSON.stringify({
+    category: 'linear',
+    symbol: contract,
+    interval: '1m',
+    type: V3_KLINE_TYPE,
+    startTime: startTimeMs,
+    limit: Math.min(V3_KLINE_MAX, Math.max(1, Math.floor(limit))),
+  });
+}
 
 /** The official LBank public REST API through the polite client (budget, rate limit, circuit). */
 export class LbankApiSource implements LbankMarketSource {
@@ -185,7 +230,65 @@ export class LbankApiSource implements LbankMarketSource {
     private readonly spotBase: string,
     private readonly futuresBase: string,
     private readonly clock: Clock = systemClock,
+    private readonly v3: { http: PoliteHttpClient; base: string } | null = null,
   ) {}
+
+  async futuresCandles(
+    contract: string,
+    startTimeMs: number,
+    limit: number,
+  ): Promise<FuturesCandleFetch> {
+    const url = `${this.v3?.base ?? ''}/api/v3/market/kline`;
+    const body = futuresKlineBody(contract, startTimeMs, limit);
+    let requestStartedAt: Date | null = null;
+    const failedAttempts: FailedAttempt[] = [];
+    if (!this.v3)
+      return {
+        url,
+        body,
+        requestStartedAt,
+        fetchedAt: this.clock.now(),
+        failedAttempts,
+        response: null,
+        error: 'no LBank V3 client configured',
+      };
+    try {
+      const text = await this.v3.http.postText(url, body, {
+        // V3's gateway wants the send time in nanoseconds, also on public routes.
+        headers: () => ({
+          'ex-timestamp': (BigInt(this.clock.now().getTime()) * 1_000_000n).toString(),
+        }),
+        hooks: {
+          onSend: (_attempt, at) => {
+            requestStartedAt = at;
+          },
+          onAttemptError: (_attempt, sentAt, at, message) => {
+            failedAttempts.push({ sentAt, failedAt: at, message });
+          },
+        },
+      });
+      const fetchedAt = this.clock.now();
+      return {
+        url,
+        body,
+        requestStartedAt,
+        fetchedAt,
+        failedAttempts,
+        response: parseFuturesKlineResponse(text, fetchedAt.getTime()),
+        error: null,
+      };
+    } catch (err) {
+      return {
+        url,
+        body,
+        requestStartedAt,
+        fetchedAt: this.clock.now(),
+        failedAttempts,
+        response: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
 
   async klines(symbol: string, fromMs: number, size: number): Promise<KlineFetch> {
     const params = new URLSearchParams({
@@ -625,10 +728,8 @@ export class FixtureLbankSource implements LbankMarketSource {
     const nowMs = fetchedAt.getTime();
     const minute = Math.floor(nowMs / MINUTE_MS);
     const rows: FuturesMarketRow[] = list.items.map((c) => {
-      let h = 0;
-      for (const ch of c.symbol) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-      const base = 1 + (h % 1000) / 100;
-      const price = new D(base).times(1 + Math.sin(minute / 7 + (h % 13)) / 20).toDecimalPlaces(6);
+      const h = contractHash(c.symbol);
+      const price = futuresFixturePrice(c.symbol, minute);
       const turnover = new D(Math.ceil(minute / 2)).times(1000).plus(h % 97);
       return {
         symbol: c.symbol,
@@ -677,6 +778,44 @@ export class FixtureLbankSource implements LbankMarketSource {
     };
   }
 
+  /**
+   * Synthetic V3 `market` 1-minute bars (labelled fixture) following LBank's conventions: OPEN is the
+   * previous close, every fifth minute has no trade (a flat bar, qty 0), the high and low reach a
+   * little beyond open and close inside the minute, the minute in progress is partial; `limit` bars
+   * end at `startTimeMs`. An unknown contract answers code 404, as V3 does.
+   */
+  async futuresCandles(
+    contract: string,
+    startTimeMs: number,
+    limit: number,
+  ): Promise<FuturesCandleFetch> {
+    const fetchedAt = this.clock.now();
+    const body = futuresKlineBody(contract, startTimeMs, limit);
+    const url = 'fixture://lbank/api/v3/market/kline';
+    const timing = { url, body, requestStartedAt: fetchedAt, fetchedAt, failedAttempts: [] };
+    const list = await this.futuresContracts();
+    const known = list.ok && list.items.some((c) => c.symbol === contract);
+    const nowMinute = Math.floor(fetchedAt.getTime() / MINUTE_MS);
+    const last = Math.min(nowMinute, Math.floor(startTimeMs / MINUTE_MS));
+    const n = Math.min(V3_KLINE_MAX, Math.max(1, Math.floor(limit)));
+    const rows = known
+      ? Array.from({ length: n }, (_, k) => last - n + 1 + k).map((m) =>
+          futuresFixtureBar(contract, m, fetchedAt.getTime()),
+        )
+      : [];
+    const text = JSON.stringify({
+      code: known ? 200 : 404,
+      message: known ? 'Success (fixture)' : `symbol not found: ${contract}`,
+      data: { list: rows },
+      extras: null,
+    });
+    return {
+      ...timing,
+      response: parseFuturesKlineResponse(text, fetchedAt.getTime()),
+      error: null,
+    };
+  }
+
   async futuresOrderBook(symbol: string, depth: number): Promise<FuturesBookFetch> {
     const fetchedAt = this.clock.now();
     const level = (price: string): BookLevel => ({ price, volume: '1000', orders: '1' });
@@ -691,4 +830,59 @@ export class FixtureLbankSource implements LbankMarketSource {
       sha256: digest(symbol),
     };
   }
+}
+
+// ── Synthetic Futures prices (fixture) ──────────────────────────────────────────────────────
+
+function contractHash(symbol: string): number {
+  let h = 0;
+  for (const ch of symbol) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return h;
+}
+
+/** The fixture contract's synthetic traded price in a minute (the marketData snapshot follows it). */
+function futuresFixturePrice(symbol: string, minute: number) {
+  const h = contractHash(symbol);
+  const base = 1 + (h % 1000) / 100;
+  return new D(base).times(1 + Math.sin(minute / 7 + (h % 13)) / 20).toDecimalPlaces(6);
+}
+
+const fixtureTraded = (minute: number) => minute % 5 !== 0;
+
+/** The last synthetic traded price at or before `minute`. */
+function fixtureLastTraded(symbol: string, minute: number) {
+  let m = minute;
+  while (!fixtureTraded(m)) m--;
+  return futuresFixturePrice(symbol, m);
+}
+
+/** One synthetic V3 `market` bar of `minute` as V3 sends it (the minute in progress is partial). */
+function futuresFixtureBar(symbol: string, minute: number, nowMs: number) {
+  const open = fixtureLastTraded(symbol, minute - 1);
+  const ts = String(minute * MINUTE_MS);
+  if (!fixtureTraded(minute)) {
+    const o = open.toFixed();
+    return { timestamp: ts, open: o, high: o, low: o, close: o, qty: '0', amount: '0' };
+  }
+  const progress = Math.min(1, Math.max(0.05, (nowMs - minute * MINUTE_MS) / MINUTE_MS));
+  const close = open
+    .plus(futuresFixturePrice(symbol, minute).minus(open).times(progress))
+    .toDecimalPlaces(6);
+  const u = unit(`fh:${symbol}:${minute}`);
+  const high = D.max(open, close)
+    .times(1 + 0.004 * u * progress)
+    .toDecimalPlaces(6, D.ROUND_UP);
+  const low = D.min(open, close)
+    .times(1 - 0.004 * unit(`fl:${symbol}:${minute}`) * progress)
+    .toDecimalPlaces(6, D.ROUND_DOWN);
+  const qty = new D(1 + Math.floor(999 * unit(`fq:${symbol}:${minute}`) * progress));
+  return {
+    timestamp: ts,
+    open: open.toFixed(),
+    high: high.toFixed(),
+    low: low.toFixed(),
+    close: close.toFixed(),
+    qty: qty.toFixed(),
+    amount: qty.times(close).toFixed(),
+  };
 }

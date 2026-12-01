@@ -31,11 +31,18 @@ describe('pctVsRef: the stored percentages’ arithmetic', () => {
     expect(pctVsRef('0.04423', '0.04643')).toBe('-4.738315744130949816928709885850');
   });
 
-  it('rounds half away from zero at 30 places, and is exact at a display boundary', () => {
+  it('rounds half-even at 30 places (as stored), and is exact at a display boundary', () => {
     expect(pctVsRef('2.0001', '2')).toBe('0.005000000000000000000000000000');
     expect(pctVsRef('1.9999', '2')).toBe('-0.005000000000000000000000000000');
     expect(pctVsRef('1', '3')).toBe('-66.666666666666666666666666666667');
     expect(pctVsRef('2', '3')).toBe('-33.333333333333333333333333333333');
+    // A tie at the 31st place rounds to the even digit: 1e-31 % = 0.5 units of the last place.
+    expect(pctVsRef('1.000000000000000000000000000000005', '1')).toBe(
+      '0.000000000000000000000000000000',
+    );
+    expect(pctVsRef('1.000000000000000000000000000000015', '1')).toBe(
+      '0.000000000000000000000000000002',
+    );
   });
 
   it('is null without a positive reference or plain decimal text', () => {

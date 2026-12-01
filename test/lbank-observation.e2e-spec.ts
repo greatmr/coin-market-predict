@@ -29,6 +29,8 @@ import { ObsRulesChange } from '../src/modules/lbank-observation/entities/rules-
 import { SpotCandle } from '../src/modules/lbank-observation/entities/spot-candle.entity.js';
 import { SpotPair } from '../src/modules/lbank-observation/entities/spot-pair.entity.js';
 import { SpotTrade } from '../src/modules/lbank-observation/entities/spot-trade.entity.js';
+import { parseFuturesKlineResponse } from '../src/modules/lbank-observation/futures-candle.js';
+import { FuturesCandleService } from '../src/modules/lbank-observation/futures-candle.service.js';
 import { FuturesQuoteService } from '../src/modules/lbank-observation/futures-quote.service.js';
 import { emptyFold } from '../src/modules/lbank-observation/futures-rules.js';
 import { FuturesSamplerService } from '../src/modules/lbank-observation/futures-sampler.service.js';
@@ -40,6 +42,7 @@ import {
 } from '../src/modules/lbank-observation/kline.js';
 import {
   type FuturesBookFetch,
+  type FuturesCandleFetch,
   type FuturesMarketFetch,
   type KlineFetch,
   LBANK_MARKET_SOURCE,
@@ -47,6 +50,7 @@ import {
   type ListFetch,
   type SpotPriceFetch,
   type TradesFetch,
+  futuresKlineBody,
 } from '../src/modules/lbank-observation/lbank-market.source.js';
 import { ObservationIntakeService } from '../src/modules/lbank-observation/observation-intake.service.js';
 import { ObservationReadService } from '../src/modules/lbank-observation/observation-read.service.js';
@@ -312,6 +316,49 @@ class FakeLbank implements LbankMarketSource {
         error_code: 0,
         msg: 'Success',
       }),
+    };
+  }
+
+  /** contract → minute → [open, high, low, close, qty]: its V3 `market` bar (default 1 / qty 1). */
+  candleBars = new Map<string, Map<number, [string, string, string, string, string]>>();
+  /** contract → minute ranges [from, to) V3 serves no bar for. */
+  candleGaps = new Map<string, Array<[number, number]>>();
+  candlesDown = new Set<string>();
+  candleUnknown = new Set<string>();
+  candleRequests: Array<{ contract: string; startTimeMs: number; limit: number }> = [];
+
+  /** V3 kline as verified on 2026-12-01: `limit` bars ending at `startTime`, the current minute partial. */
+  async futuresCandles(
+    contract: string,
+    startTimeMs: number,
+    limit: number,
+  ): Promise<FuturesCandleFetch> {
+    this.candleRequests.push({ contract, startTimeMs, limit });
+    const at = new Date(this.nowMs);
+    const base = {
+      url: 'fake://v3/kline',
+      body: futuresKlineBody(contract, startTimeMs, limit),
+      requestStartedAt: at,
+      fetchedAt: at,
+      failedAttempts: [],
+    };
+    if (this.candlesDown.has(contract))
+      return { ...base, response: null, error: 'HTTP 503 after 3 attempts (simulated)' };
+    const last = Math.min(Math.floor(startTimeMs / MIN), Math.floor(this.nowMs / MIN)) * MIN;
+    const list = [];
+    if (!this.candleUnknown.has(contract))
+      for (let m = last - (limit - 1) * MIN; m <= last; m += MIN) {
+        if (this.inRanges(this.candleGaps, contract, m)) continue;
+        const [o, h, l, c, q] = this.candleBars.get(contract)?.get(m) ?? ['1', '1', '1', '1', '1'];
+        list.push({ timestamp: String(m), open: o, high: h, low: l, close: c, qty: q, amount: q });
+      }
+    const body = this.candleUnknown.has(contract)
+      ? { code: 404, message: `symbol not found: ${contract}`, data: { list: [] } }
+      : { code: 200, message: 'Success', data: { list } };
+    return {
+      ...base,
+      response: parseFuturesKlineResponse(JSON.stringify(body), this.nowMs),
+      error: null,
     };
   }
 
@@ -3053,11 +3100,12 @@ describe('price path for the Chart view (docs § 8a)', () => {
       if (x.k === 'Q') expect(Number(b!.volume)).toBe(0);
     }
   }
-  /** What an open chart holding `v` sends: `<spot minutes>.<futures points>.<prefix hash>`. */
+  /** What an open chart holding `v` sends: `<spot minutes>.<futures points>.<candle minutes>.<hash>`. */
   const haveOf = (v: PricePathView) => {
     const k = v.spot.line?.kinds.length ?? 0;
     const n = v.futures.points?.t.length ?? 0;
-    return `${k}.${n}.${prefixHash(v.spot.line, v.futures.points, k, n)}`;
+    const c = v.futures.candles?.kinds.length ?? 0;
+    return `${k}.${n}.${c}.${prefixHash(v.spot.line, v.futures.points, v.futures.candles, k, n, c)}`;
   };
   /** A held view with a delta appended, as the chart merges it. */
   const merged = (held: PricePathView, d: PricePathView): PricePathView => {
@@ -3073,6 +3121,8 @@ describe('price path for the Chart view (docs § 8a)', () => {
           kinds: a.kinds + b.kinds,
           prices: [...a.prices, ...b.prices],
           tradeTimes: [...a.tradeTimes, ...b.tradeTimes],
+          highs: [...a.highs, ...b.highs],
+          lows: [...a.lows, ...b.lows],
         },
       },
       futures: {
@@ -3083,6 +3133,16 @@ describe('price path for the Chart view (docs § 8a)', () => {
           p: [...fa.p, ...fb.p],
           src: fa.src + fb.src,
         },
+        candles:
+          held.futures.candles && d.futures.candles
+            ? {
+                m0: d.futures.candles.m0,
+                kinds: held.futures.candles.kinds + d.futures.candles.kinds,
+                highs: [...held.futures.candles.highs, ...d.futures.candles.highs],
+                lows: [...held.futures.candles.lows, ...d.futures.candles.lows],
+                closes: [...held.futures.candles.closes, ...d.futures.candles.closes],
+              }
+            : d.futures.candles,
       },
     };
   };
@@ -3262,6 +3322,10 @@ describe('price path for the Chart view (docs § 8a)', () => {
       kinds: 'V',
       prices: ['1.02'],
       tradeTimes: [sm + 50_000],
+      // The candle's own high / low (hover detail): the start minute's high is the trade before
+      // t = 0 (7), so the dashboard says so for this minute.
+      highs: ['7'],
+      lows: ['1.01'],
     });
     const [stored] = await db.query(
       `SELECT c.close::text AS close FROM lbank_spot_candle c WHERE c.open_time = $1`,
@@ -3795,6 +3859,7 @@ describe('price path for the Chart view (docs § 8a)', () => {
     expect(d2.delta).toEqual({
       spotFrom: v1.spot.line!.kinds.length,
       futuresFrom: v1.futures.points!.t.length,
+      candlesFrom: 0,
     });
     expect(d2.spot.line!.kinds).toHaveLength(
       full2.spot.line!.kinds.length - v1.spot.line!.kinds.length,
@@ -3808,9 +3873,16 @@ describe('price path for the Chart view (docs § 8a)', () => {
     // A hash that does not match what the server holds (tampered, or claiming more than exists):
     // the whole path, never a splice onto a wrong head.
     const [k, n] = [v1.spot.line!.kinds.length, v1.futures.points!.t.length];
-    const real = prefixHash(v1.spot.line, v1.futures.points, k, n);
+    const real = prefixHash(v1.spot.line, v1.futures.points, null, k, n, 0);
     const wrong = real === '00000000' ? '00000001' : '00000000';
-    for (const have of [`${k}.${n}.${wrong}`, `${k + 100}.${n}.${real}`, `${k}.${n + 100}.${real}`])
+    for (const have of [
+      `${k}.${n}.0.${wrong}`,
+      `${k + 100}.${n}.0.${real}`,
+      `${k}.${n + 100}.0.${real}`,
+      `${k}.${n}.5.${real}`,
+      // A dashboard from before the candles (three parts): never a splice.
+      `${k}.${n}.${real}`,
+    ])
       expect(await paths().path(id, new Date(T2), v1.sig, have)).toEqual(full2);
 
     // A minute LBank first answers without a candle, filled by a later re-request: the held head
@@ -3837,5 +3909,179 @@ describe('price path for the Chart view (docs § 8a)', () => {
     const d5 = (await paths().path(id, new Date(T5), full4.sig, haveOf(full4))) as PricePathView;
     expect(d5.delta).not.toBeNull();
     expect(merged(full4, d5)).toEqual(await pathOf(id, T5));
+  });
+
+  it('Futures 1-minute candles: traded-price bars of each window’s whole minutes, a high inside a minute, never the start minute, gaps, an overlapping event, the change token and the price-type guard', async () => {
+    const collector = () => app.get(FuturesCandleService);
+    const runCandles = async (msAt: number) => {
+      at(msAt);
+      collector().clock = { now: () => new Date(lbank.nowMs) };
+      return collector().tick();
+    };
+    const pct = (p: string, ref: string) => forStorage(pctChange(new D(p), new D(ref)));
+    await setCutover();
+    await futuresList('2030-01-01T20:00:00Z');
+    const S = t('2030-01-02T00:15:32.457Z').getTime();
+    const sm = floorMin(S);
+    lbank.futuresPath.set('ABCUSDT', [
+      { atMs: S - 1, price: '1.02', turnover: '5' },
+      { atMs: S + 2 * MIN, price: '1.0', turnover: '6' },
+    ]);
+    minute('abc_usdt', sm, [[40_000, '1.01']]);
+    // V3 `market` bars [open, high, low, close, qty]: the start minute traded at 9 and 0.5 before
+    // t = 0; 00:16 traded up to 1.08 inside the minute (closed at 1.03); 00:17 down to 0.97;
+    // 00:18 is not served; 00:19 up to 1.1; 00:20 without a trade (a flat bar).
+    lbank.candleBars.set(
+      'ABCUSDT',
+      new Map<number, [string, string, string, string, string]>([
+        [sm, ['1.0', '9', '0.5', '1.02', '7']],
+        [sm + MIN, ['1.02', '1.08', '1.01', '1.03', '5']],
+        [sm + 2 * MIN, ['1.03', '1.03', '0.97', '0.99', '4']],
+        [sm + 4 * MIN, ['0.99', '1.1', '0.99', '1.0', '3']],
+        [sm + 5 * MIN, ['1.0', '1.0', '1.0', '1.0', '0']],
+      ]),
+    );
+    lbank.candleGaps.set('ABCUSDT', [[sm + 3 * MIN, sm + 4 * MIN]]);
+    await intake(row(1, 'abc', 2, '2030-01-02T00:07:00.078Z'), {
+      scanCommitAt: '2030-01-02T00:15:32.457Z',
+    });
+    const id = (await obsOf(1, 2)).id;
+    await publish(S + 10, 1, 2);
+    expect((await pathOf(id, S + 1_000)).futures).toMatchObject({
+      available: true,
+      candles: null,
+      minuteRange: null,
+      candleReason: 'NOT_READ_YET',
+    });
+
+    // One request per contract: [start minute, last closed minute], ending at 00:20.
+    const token0 = (await read().version()).futuresToken;
+    const r1 = await runCandles(sm + 6 * MIN + 40_000);
+    expect(r1).toMatchObject({ contracts: 1, requests: 1, ok: 1, failed: 0, barsStored: 5 });
+    expect(lbank.candleRequests.at(-1)).toEqual({
+      contract: 'ABCUSDT',
+      startTimeMs: sm + 5 * MIN,
+      limit: 6,
+    });
+    expect(JSON.parse(futuresKlineBody('ABCUSDT', sm + 5 * MIN, 6))).toMatchObject({
+      category: 'linear',
+      interval: '1m',
+      type: 'market',
+    });
+    expect((await read().version()).futuresToken).not.toBe(token0);
+    expect(
+      await db.query(`SELECT price_type, count(*)::int AS n FROM lbank_futures_candle GROUP BY 1`),
+    ).toEqual([{ price_type: 'MARKET', n: 5 }]);
+    // Not due again five seconds later.
+    expect(await runCandles(sm + 6 * MIN + 45_000)).toMatchObject({ requests: 0 });
+
+    const v = await pathOf(id, sm + 6 * MIN + 45_000);
+    expect(v.futures.reference?.price).toBe('1.02');
+    expect(v.futures.candles).toEqual({
+      m0: sm + MIN,
+      kinds: 'TTMTZ',
+      highs: ['1.08', '1.03', '1.1', '1'],
+      lows: ['1.01', '0.97', '0.99', '1'],
+      closes: ['1.03', '0.99', '1', '1'],
+    });
+    expect(v.futures.minuteRange).toMatchObject({
+      rulesVersion: 'lbank-futures-candle-1',
+      source: 'LBANK_V3_KLINE_1M_MARKET',
+      priceType: 'MARKET',
+      firstMinuteMs: sm + MIN,
+      throughMs: sm + 6 * MIN,
+      expected: 5,
+      present: 4,
+      missing: 1,
+      gaps: [{ from: sm + 3 * MIN, to: sm + 4 * MIN }],
+      traded: 3,
+      firstTradedMinuteMs: sm + MIN,
+      highest: { price: '1.1', minuteMs: sm + 4 * MIN, pct: pct('1.1', '1.02') },
+      lowest: { price: '0.97', minuteMs: sm + 2 * MIN, pct: pct('0.97', '1.02') },
+      order: 'LOW_MINUTE_FIRST',
+      status: 'RUNNING',
+    });
+    // The quote-based values are unchanged and stay their own (1.02 → 1.0, observed quotes).
+    expect([v.futures.highest?.price, v.futures.lowest?.price]).toEqual(['1.02', '1.02']);
+
+    // An overlapping event on the same coin, from 00:17:30: its own whole minutes (from 00:18) and
+    // reference. 00:19 is its first traded bar: its low equals its open (00:18's close, before its
+    // t = 0), so that bar's close stands in for it.
+    await intake(row(1, 'abc', 3, '2030-01-02T00:17:00Z'), {
+      scanCommitAt: '2030-01-02T00:17:30.000Z',
+    });
+    const id2 = (await obsOf(1, 3)).id;
+    await publish(t('2030-01-02T00:17:40Z').getTime(), 1, 3);
+    const v2 = await pathOf(id2, sm + 6 * MIN + 50_000);
+    expect(v2.futures.reference?.price).toBe('1');
+    expect(v2.futures.minuteRange).toMatchObject({
+      firstMinuteMs: sm + 3 * MIN,
+      expected: 3,
+      missing: 1,
+      highest: { price: '1.1', minuteMs: sm + 4 * MIN, pct: '10' },
+      lowest: { price: '1', minuteMs: sm + 4 * MIN, pct: '0' },
+      order: 'SAME_MINUTE',
+    });
+    expect((await pathOf(id, sm + 6 * MIN + 50_000)).futures.minuteRange).toEqual(
+      v.futures.minuteRange,
+    );
+
+    // Later minutes append; the minute not served stays a gap, never filled.
+    expect(await runCandles(sm + 11 * MIN + 40_000)).toMatchObject({ requests: 1, barsStored: 5 });
+    const v3 = await pathOf(id, sm + 11 * MIN + 45_000);
+    expect(v3.futures.candles!.kinds).toBe('TTMTZTTTTT');
+    expect(v3.futures.minuteRange).toMatchObject({ expected: 10, missing: 1, status: 'RUNNING' });
+    const d3 = (await paths().path(
+      id,
+      new Date(sm + 11 * MIN + 45_000),
+      v.sig,
+      haveOf(v),
+    )) as PricePathView;
+    expect(d3.delta?.candlesFrom).toBe(5);
+    expect(d3.futures.candles!.kinds).toBe('TTTTT');
+
+    // Stored bars never change; only MARKET bars can be stored.
+    await expect(
+      db.query(`UPDATE lbank_futures_candle SET high = 99 WHERE contract = 'ABCUSDT'`),
+    ).rejects.toThrow(/immutable/);
+    await expect(
+      db.query(
+        `INSERT INTO lbank_futures_candle (contract, open_time, price_type, open, high, low, close, qty, amount, fetched_at)
+         VALUES ('ABCUSDT', '2030-01-02T01:00:00Z', 'MARK', 1, 1, 1, 1, 1, 1, now())`,
+      ),
+    ).rejects.toThrow(/lbank_futures_candle_type/);
+
+    // An unknown contract and an outage: recorded, retried later, nothing stored.
+    lbank.candleUnknown.add('ABCUSDT');
+    expect(await runCandles(sm + 17 * MIN + 40_000)).toMatchObject({ requests: 1, unsupported: 1 });
+    expect((await pathOf(id, sm + 17 * MIN + 45_000)).futures.candleReason).toBe('UNSUPPORTED');
+    expect(await runCandles(sm + 23 * MIN + 40_000)).toMatchObject({ requests: 0 });
+    lbank.candleUnknown.delete('ABCUSDT');
+    lbank.candlesDown.add('ABCUSDT');
+    expect(await runCandles(sm + 78 * MIN + 40_000)).toMatchObject({ requests: 1, failed: 1 });
+    lbank.candlesDown.delete('ABCUSDT');
+
+    // The audit: candles consistent; the price-type guard compares every stored observed quote with
+    // its LBank minute's candle (the publication quotes of 00:15 and 00:17 lie inside theirs).
+    const now = sm + 78 * MIN + 50_000;
+    const ok = await pricePathAudit(db, paths(), read(), P, () => new Date(now));
+    expect(ok.problems).toEqual([]);
+    expect(ok.candles).toMatchObject({ withRange: 2, quotesChecked: 2, quotesOutside: 0 });
+    // A bar that cannot hold a stored quote (as a mark or index bar would not): reported.
+    await db.query(
+      `DELETE FROM lbank_futures_candle WHERE contract = 'ABCUSDT' AND open_time = $1`,
+      [new Date(sm + 2 * MIN)],
+    );
+    await db.query(
+      `INSERT INTO lbank_futures_candle (contract, open_time, price_type, open, high, low, close, qty, amount, fetched_at)
+       VALUES ('ABCUSDT', $1, 'MARKET', 5, 6, 5, 5, 1, 1, now())`,
+      [new Date(sm + 2 * MIN)],
+    );
+    const bad = await pricePathAudit(db, paths(), read(), P, () => new Date(now));
+    expect(bad.ok).toBe(false);
+    expect(bad.candles.quotesOutside).toBe(1);
+    expect(bad.problems.map((x) => x.problems.join(' '))).toContainEqual(
+      expect.stringMatching(/outside their LBank minute's traded-price candle/),
+    );
   });
 });
