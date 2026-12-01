@@ -278,6 +278,7 @@ describe('planCandleFetches', () => {
     oldEveryMs: 15 * MIN,
     backlogMs: 60 * MIN,
     unsupportedEveryMs: 60 * MIN,
+    dueSlackMs: MIN,
     maxRequests: 50,
   };
   const need = (over: Partial<CandleNeed>): CandleNeed => ({
@@ -377,6 +378,23 @@ describe('planCandleFetches', () => {
         opts,
       ),
     ).toHaveLength(1);
+  });
+
+  it('a contract read late in the previous run is still due one interval later', () => {
+    // Read 12 s after the previous run started (it waited behind other requests): 4 min 48 s later.
+    const late = {
+      syncFromMs: T('2026-12-01T14:00:00Z'),
+      syncedUntilMs: T('2026-12-01T14:55:00Z'),
+      lastFetchMs: T('2026-12-01T14:55:32Z'),
+    };
+    expect(planCandleFetches([need(late)], now, opts)).toHaveLength(1);
+    const old = { ...late, newestStartMs: T('2026-11-30T09:00:00Z') };
+    expect(
+      planCandleFetches([need({ ...old, lastFetchMs: T('2026-12-01T14:45:32Z') })], now, opts),
+    ).toHaveLength(1);
+    expect(
+      planCandleFetches([need({ ...old, lastFetchMs: T('2026-12-01T14:50:32Z') })], now, opts),
+    ).toEqual([]);
   });
 
   it('nothing past the window end; a window before the stored range restarts there', () => {

@@ -48,6 +48,7 @@ export const CANDLE_PLAN: CandlePlanOptions = {
   oldEveryMs: 15 * MINUTE_MS,
   backlogMs: 60 * MINUTE_MS,
   unsupportedEveryMs: 60 * MINUTE_MS,
+  dueSlackMs: MINUTE_MS,
   maxRequests: 200,
 };
 

@@ -353,6 +353,11 @@ export interface CandlePlanOptions {
   backlogMs: number;
   /** An unsupported contract is asked again after this. */
   unsupportedEveryMs: number;
+  /**
+   * A contract read late in one run (its request waits behind the others) is due this much early, so
+   * the run one interval later still reads it (else 5 minutes became 10).
+   */
+  dueSlackMs: number;
   maxRequests: number;
 }
 
@@ -396,7 +401,7 @@ export function planCandleFetches(
     const isDue =
       !synced ||
       n.lastFetchMs === null ||
-      nowMs - n.lastFetchMs >= every ||
+      nowMs - n.lastFetchMs >= every - o.dueSlackMs ||
       closedTo - from > o.backlogMs;
     if (isDue) due.push({ need: n, from });
   }
