@@ -428,7 +428,7 @@ function Detail({ id }: { id: string }) {
       live = false;
     };
   }, [id, reloads]);
-  // The page behind this dialog checks for new values every 30 s; when Spot or Futures values
+  // The page behind this dialog checks for new values every 15 s; when Spot or Futures values
   // changed it reloads its rows and this dialog reloads the observation (sections stay as opened).
   useEffect(() => onObservationChange(() => setReloads((n) => n + 1)), []);
   if (error) return <p className="form-error">{error}</p>;

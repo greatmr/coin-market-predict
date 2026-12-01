@@ -1653,8 +1653,10 @@ export class ObservationReadService {
   }
 
   /**
-   * Cheap change tokens for the page's refresh (polled every 30 s per open page; a few indexed max /
-   * count reads). `spotToken` moves with every Spot job run and every stored Spot change;
+   * Cheap change tokens for the page's refresh (polled every 15 s per open page; a few indexed max /
+   * count reads). `spotToken` moves only when a displayed Spot value changes (trigger-maintained
+   * `values_changed_at`, M022: status, reference, extremes, coverage, gaps, data-through) or a row is
+   * created — not on the minute cycles' re-evaluations that change nothing (docs § 7a);
    * `futuresToken` moves only when a displayed Futures value changes (trigger-maintained
    * `values_changed_at`: reference, extremes, status, coverage, data-through), when a Futures quote,
    * order book or indicative Spot quote is stored, or when a Futures row is created — not on the
@@ -1675,13 +1677,39 @@ export class ObservationReadService {
       oldestOpenObservedThrough: string | null;
       lastPoll: { fetchedAt: string; ok: boolean } | null;
     };
+    spot: {
+      lastValuesChangeAt: string | null;
+      /** Exclusive end of the fetched closed minutes: the oldest and newest open window. */
+      oldestOpenDataThrough: string | null;
+      newestOpenDataThrough: string | null;
+      /** The last Spot run's cadence record (minute cycle or sweep). */
+      lastCycle: {
+        trigger: string;
+        startedAt: string;
+        finishedAt: string | null;
+        closedThrough: string | null;
+        pairsActive: number | null;
+        pairsDue: number | null;
+        pairsDeferred: number | null;
+        requestsUsed: number | null;
+        allowance: number | null;
+        limitedBy: string | null;
+        queueWaitMsMax: number | null;
+        finishedInMs: number | null;
+      } | null;
+    };
     spotToken: string;
     futuresToken: string;
   }> {
     const [r] = (await this.db.query(
       `SELECT (SELECT max(updated_at) FROM lbank_observation WHERE provider_id = $1) AS changed,
+              (SELECT max(values_changed_at) FROM lbank_observation WHERE provider_id = $1) AS s_changed,
               (SELECT count(*)::int FROM lbank_observation WHERE provider_id = $1) AS n,
-              x.id, x.status, x.finished_at,
+              (SELECT min(data_through) FROM lbank_observation
+                WHERE provider_id = $1 AND status = 'ACTIVE' AND observation_end > now()) AS s_oldest,
+              (SELECT max(data_through) FROM lbank_observation
+                WHERE provider_id = $1 AND status = 'ACTIVE' AND observation_end > now()) AS s_newest,
+              x.id, x.status, x.finished_at, x.trigger, x.started_at, x.cadence,
               (SELECT max(values_changed_at) FROM lbank_futures_observation WHERE provider_id = $1) AS f_changed,
               (SELECT count(*)::int FROM lbank_futures_observation WHERE provider_id = $1) AS f_rows,
               (SELECT max(stored_at) FROM lbank_futures_reference) AS f_quotes,
@@ -1691,15 +1719,31 @@ export class ObservationReadService {
                 WHERE provider_id = $1 AND finalized_at IS NULL AND rules_version = $2 AND mapping_status = 'OK') AS f_oldest,
               (SELECT row_to_json(p) FROM (SELECT fetched_at, ok FROM lbank_futures_poll ORDER BY fetched_at DESC LIMIT 1) p) AS last_poll
          FROM (SELECT 1) one
-         LEFT JOIN LATERAL (SELECT id, status, finished_at FROM lbank_obs_run WHERE provider_id = $1
+         LEFT JOIN LATERAL (SELECT id, status, finished_at, trigger, started_at, counts->'cadence' AS cadence
+                              FROM lbank_obs_run WHERE provider_id = $1
                              ORDER BY started_at DESC LIMIT 1) x ON true`,
       [this.providerId, FUTURES_QUOTE_RULES_VERSION],
     )) as Array<{
       changed: Date | null;
+      s_changed: Date | null;
       n: number;
+      s_oldest: Date | null;
+      s_newest: Date | null;
       id: string | null;
       status: string | null;
       finished_at: Date | null;
+      trigger: string | null;
+      started_at: Date | null;
+      cadence: {
+        closedThrough?: string;
+        pairsActive?: number;
+        pairsDue?: number;
+        pairsDeferred?: number;
+        requestsUsed?: number;
+        allowance?: { requests?: number; limitedBy?: string } | null;
+        requests?: { queueWaitMsMax?: number } | null;
+        finishedInMs?: number;
+      } | null;
       f_changed: Date | null;
       f_rows: number;
       f_quotes: Date | null;
@@ -1726,9 +1770,33 @@ export class ObservationReadService {
           : null,
       },
     };
+    const cad = r?.cadence ?? null;
+    const spot = {
+      lastValuesChangeAt: isoOf(r?.s_changed),
+      oldestOpenDataThrough: isoOf(r?.s_oldest),
+      newestOpenDataThrough: isoOf(r?.s_newest),
+      lastCycle:
+        r?.id && r.started_at
+          ? {
+              trigger: r.trigger ?? '',
+              startedAt: new Date(r.started_at).toISOString(),
+              finishedAt: isoOf(r.finished_at),
+              closedThrough: cad?.closedThrough ?? null,
+              pairsActive: cad?.pairsActive ?? null,
+              pairsDue: cad?.pairsDue ?? null,
+              pairsDeferred: cad?.pairsDeferred ?? null,
+              requestsUsed: cad?.requestsUsed ?? null,
+              allowance: cad?.allowance?.requests ?? null,
+              limitedBy: cad?.allowance?.limitedBy ?? null,
+              queueWaitMsMax: cad?.requests?.queueWaitMsMax ?? null,
+              finishedInMs: cad?.finishedInMs ?? null,
+            }
+          : null,
+    };
     return {
       ...v,
-      spotToken: [v.lastRunId, v.lastRunFinishedAt, v.lastChangeAt, v.observations].join('|'),
+      spot,
+      spotToken: [spot.lastValuesChangeAt, v.observations].join('|'),
       futuresToken: [
         v.futures.lastValuesChangeAt,
         v.futures.rows,

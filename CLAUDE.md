@@ -72,6 +72,10 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   our receipt, `lbankSnapshotThrough` = LBank `lastTime`; never converted). The page's change tokens
   split Spot / Futures; `values_changed_at` (trigger) marks real Futures value changes. Futures
   evidence classes are read-time only; only `IMMEDIATE_QUOTE` is an immediate entry.
+- **Spot minute cadence** (docs § 7a, ADR-0015, M022): a minute cycle (`LBANK_SPOT_MINUTE_CRON`)
+  fetches only newly closed minutes, stalest pair first, within an allowance (rate share and the
+  monthly budget spread per minute); the 15-minute sweep keeps gap retries and full recomputes. The
+  Spot change token reads `lbank_observation.values_changed_at` (trigger). Never a rule change.
 - **Deleted observation cohort** (docs § 13c, ADR-0014, M021): batches through the 2026-11-27 11:07 UTC
   crawl were deleted by an audited one-time script; `lbank_obs_deleted_batch` / `lbank_obs_deleted_key`
   keep them deleted (intake skips the batches; a deleted key stays taken). Never reinsert those rows

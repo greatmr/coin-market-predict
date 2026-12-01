@@ -197,6 +197,7 @@ export class TradeStoreService {
         candleVolume: bar.volume,
         attempts: 1,
         error,
+        checkedAtMs: checkedAt.getTime(),
       },
       requests,
       outsideCandle,
@@ -230,9 +231,11 @@ export class TradeStoreService {
       candle_volume: string | null;
       attempts: number;
       error: string | null;
+      checked_at: Date | null;
     }> = await this.db.query(
       `SELECT (extract(epoch FROM minute_at) * 1000)::bigint::text AS ms, status, trade_count,
-              qty_sum::text AS qty_sum, candle_volume::text AS candle_volume, attempts, error
+              qty_sum::text AS qty_sum, candle_volume::text AS candle_volume, attempts, error,
+              checked_at
          FROM lbank_spot_trade_minute
         WHERE pair_id = $1 AND minute_at >= $2 AND minute_at < $3`,
       [pairId, new Date(fromMs), new Date(toMs)],
@@ -247,6 +250,7 @@ export class TradeStoreService {
         candleVolume: r.candle_volume === null ? null : new D(r.candle_volume),
         attempts: r.attempts,
         error: r.error,
+        checkedAtMs: r.checked_at ? new Date(r.checked_at).getTime() : null,
       });
     const verified = [...out.values()].filter((c) => c.status === 'VERIFIED');
     if (!verified.length) return out;

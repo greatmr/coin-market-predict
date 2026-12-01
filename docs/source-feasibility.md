@@ -127,7 +127,7 @@ agreement details, Binance main terms, CoinCap free tier.
 | Daily rows | ~1 per screen candidate per UTC day (ELIGIBLE coins since `vmc-tier1-2`, roughly 250–300), plus retries after `TIER1_DAILY_RETRY_HOURS` for coins whose latest day was not yet published |
 | Signal-day hourly Highs (forward test) | ~1 per coin and signal date whose daily High came before detection and was not reached later (a share of each day's new events), retried within `MISSING_DATA_RETRY_DAYS` only while no capture matches |
 | Venue rows | ≤ `TIER1_VENUE_MAX_ASSETS_PER_RUN` per run, each candidate at most every `TIER1_VENUE_REFRESH_HOURS` |
-| LBank Spot candles (not CMC: LBank's own API, its own budget) | ~1 per active pair per hour (≈ 225 / h at today's event volume), ≤ 6 for a new window, plus 2–3 list requests per job run with new events |
+| LBank Spot candles (not CMC: LBank's own API, its own budget) | up to 1 per active pair per minute (minute cycle since 2026-12-01; before: ~1 per pair per hour, ≈ 225 / h), bounded by the cycle allowance (rate share and the monthly budget spread per minute), ≤ 6 for a new window, plus 2–3 list requests per run with new events |
 | LBank Futures + Bithumb lists | ~4 per refresh (perpetual: 2 pages, futures: 1, Bithumb: 1), every `EXCHANGE_LISTS_REFRESH_HOURS` (24) plus `exchange-lists:refresh`; a failed attempt is retried after at most 6 h; skipped when the request reserve is reached |
 
 At 30 requests/minute, 1,000 daily-history requests take about 33 minutes, so the first run

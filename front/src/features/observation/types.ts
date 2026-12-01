@@ -543,7 +543,7 @@ export interface ObservationDeletion {
   reason: string;
 }
 
-/** GET /api/observations/version: cheap change tokens, polled every 30 s. */
+/** GET /api/observations/version: cheap change tokens, polled every 15 s. */
 export interface ObservationVersion {
   lastRunId: string | null;
   lastRunStatus: string | null;
@@ -559,7 +559,29 @@ export interface ObservationVersion {
     oldestOpenObservedThrough: string | null;
     lastPoll: { fetchedAt: string; ok: boolean } | null;
   };
-  /** Moves with Spot job runs and stored Spot changes (reload list and summary). */
+  spot: {
+    lastValuesChangeAt: string | null;
+    /** Exclusive end of the fetched, closed one-minute candles (oldest / newest open window). */
+    oldestOpenDataThrough: string | null;
+    newestOpenDataThrough: string | null;
+    /** The last Spot run (minute cycle or sweep) and what it did. */
+    lastCycle: {
+      trigger: string;
+      startedAt: string;
+      finishedAt: string | null;
+      /** Newest minute closed on the server's clock at the cycle's start (exclusive end). */
+      closedThrough: string | null;
+      pairsActive: number | null;
+      pairsDue: number | null;
+      pairsDeferred: number | null;
+      requestsUsed: number | null;
+      allowance: number | null;
+      limitedBy: string | null;
+      queueWaitMsMax: number | null;
+      finishedInMs: number | null;
+    } | null;
+  };
+  /** Moves only when a displayed Spot value changes or a row is created (reload list and summary). */
   spotToken: string;
   /** Moves only when a displayed Futures value or a publication quote changes (reload the rows). */
   futuresToken: string;

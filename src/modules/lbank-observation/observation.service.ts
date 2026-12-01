@@ -26,6 +26,7 @@ import { CLOSED_BAR_MARGIN_MS, MINUTE_MS } from './observation.constants.js';
 export const OBSERVATION_LEASE = 'lbank-observation';
 const LEASE_TTL_MS = 15 * 60_000;
 const CRON_NAME = 'lbank-observation';
+const MINUTE_CRON_NAME = 'lbank-spot-minute';
 /**
  * Follow-up runs (processing latency, not a rule): a new observation's reference can be verified as
  * soon as its start minute has closed (candle final + CLOSED_BAR_MARGIN_MS), so the job runs then
@@ -37,7 +38,11 @@ export const FOLLOW_UP_MS = 60_000;
 export const FOLLOW_UP_HORIZON_MS = 60 * 60_000;
 const FOLLOW_UP_SLACK_MS = 1_000;
 
-export type ObsRunTrigger = 'schedule' | 'manual' | 'cli' | 'follow-up';
+/**
+ * `schedule` (the LBANK_OBSERVATION_CRON full sweep), `manual`, `cli`: full runs; `minute` (the
+ * LBANK_SPOT_MINUTE_CRON cycle) and `follow-up`: minute cycles (docs § 7a).
+ */
+export type ObsRunTrigger = 'schedule' | 'manual' | 'cli' | 'follow-up' | 'minute';
 
 /**
  * Entry point of the observation job for the scheduler, the CLI and the dashboard: one run at a
@@ -51,6 +56,8 @@ export class ObservationService implements OnApplicationBootstrap, OnApplication
   private running = false;
   private followTimer: NodeJS.Timeout | null = null;
   private followAt: number | null = null;
+  /** A full sweep came due while another run held the lease: it runs right after that run. */
+  private fullPending = false;
 
   constructor(
     @InjectDataSource() private readonly db: DataSource,
@@ -75,12 +82,22 @@ export class ObservationService implements OnApplicationBootstrap, OnApplication
     });
     this.registry.addCronJob(CRON_NAME, job);
     this.log.log(
-      `LBank observation job "${this.cfg.LBANK_OBSERVATION_CRON}" UTC, next ${job.nextDate().toISO()}`,
+      `LBank observation full sweep "${this.cfg.LBANK_OBSERVATION_CRON}" UTC, next ${job.nextDate().toISO()}`,
     );
+    if (!this.cfg.LBANK_SPOT_MINUTE_CRON.trim()) return;
+    const minute = CronJob.from({
+      cronTime: this.cfg.LBANK_SPOT_MINUTE_CRON,
+      timeZone: 'UTC',
+      onTick: () => void this.minuteTick(),
+      start: true,
+    });
+    this.registry.addCronJob(MINUTE_CRON_NAME, minute);
+    this.log.log(`LBank Spot minute cycle "${this.cfg.LBANK_SPOT_MINUTE_CRON}" UTC`);
   }
 
   onApplicationShutdown() {
-    if (this.registry.doesExist('cron', CRON_NAME)) void this.registry.getCronJob(CRON_NAME).stop();
+    for (const name of [CRON_NAME, MINUTE_CRON_NAME])
+      if (this.registry.doesExist('cron', name)) void this.registry.getCronJob(name).stop();
     if (this.followTimer) clearTimeout(this.followTimer);
     this.followTimer = null;
     this.followAt = null;
@@ -151,9 +168,23 @@ export class ObservationService implements OnApplicationBootstrap, OnApplication
       // Nothing can be observed before a cutover exists: no run row every 15 minutes until then.
       if (!(await this.cutover.get(this.providerId))) return;
       const r = await this.runNow('schedule');
-      if ('skipped' in r) this.log.log(`LBank observation run skipped: ${r.skipped}`);
+      if ('skipped' in r) {
+        // Usually a minute cycle holds the lease: the sweep follows it instead of waiting 15 min.
+        this.fullPending = true;
+        this.log.log(`LBank observation full sweep deferred: ${r.skipped}`);
+      }
     } catch (err) {
       this.log.error(`LBank observation run failed: ${redact(err)}`);
+    }
+  }
+
+  /** One Spot minute cycle; skipped quietly while another run (a sweep, a follow-up) is going. */
+  private async minuteTick() {
+    try {
+      if (!(await this.cutover.get(this.providerId))) return;
+      await this.runNow('minute');
+    } catch (err) {
+      this.log.error(`LBank Spot minute cycle failed: ${redact(err)}`);
     }
   }
 
@@ -176,6 +207,10 @@ export class ObservationService implements OnApplicationBootstrap, OnApplication
       this.running = false;
       await this.leases.release(OBSERVATION_LEASE, holder).catch(() => undefined);
       if (trigger !== 'cli') await this.nudge().catch(() => undefined);
+      if (this.fullPending && trigger !== 'schedule') {
+        this.fullPending = false;
+        setTimeout(() => void this.tick(), 0).unref?.();
+      } else if (trigger === 'schedule') this.fullPending = false;
     }
   }
 

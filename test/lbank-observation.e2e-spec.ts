@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { D, forStorage } from '../src/common/utils/decimal.js';
 import { slotOf } from '../src/common/utils/time.js';
+import { APP_CONFIG, type AppConfig } from '../src/config/index.js';
 import { ForwardEvent } from '../src/modules/forward-test/entities/forward-event.entity.js';
 import { ForwardLegacyClosure } from '../src/modules/forward-test/entities/forward-legacy-closure.entity.js';
 import { ForwardOutcome } from '../src/modules/forward-test/entities/forward-outcome.entity.js';
@@ -21,6 +22,7 @@ import { FuturesObservation } from '../src/modules/lbank-observation/entities/fu
 import { FuturesPoll } from '../src/modules/lbank-observation/entities/futures-poll.entity.js';
 import { ObsEvent } from '../src/modules/lbank-observation/entities/obs-event.entity.js';
 import { ObsIntakeRun } from '../src/modules/lbank-observation/entities/obs-intake-run.entity.js';
+import { ObsRun } from '../src/modules/lbank-observation/entities/obs-run.entity.js';
 import { ObservationResult } from '../src/modules/lbank-observation/entities/observation-result.entity.js';
 import { Observation } from '../src/modules/lbank-observation/entities/observation.entity.js';
 import { ObsRulesChange } from '../src/modules/lbank-observation/entities/rules-change.entity.js';
@@ -55,6 +57,10 @@ import {
   OBSERVATION_RULES_VERSION,
 } from '../src/modules/lbank-observation/observation.constants.js';
 import { ObservationService } from '../src/modules/lbank-observation/observation.service.js';
+import {
+  BUDGET_RESERVE_PER_MINUTE,
+  cycleAllowance,
+} from '../src/modules/lbank-observation/spot-cadence.js';
 import { SpotQuoteService } from '../src/modules/lbank-observation/spot-quote.service.js';
 import { TradeStoreService } from '../src/modules/lbank-observation/trade-store.service.js';
 import { PipelineRun } from '../src/modules/pipeline/entities/pipeline-run.entity.js';
@@ -565,6 +571,12 @@ async function intake(r: TriggerRow, opts: { scanCommitAt?: string } = {}) {
 async function runJob(atIso: string) {
   lbank.nowMs = t(atIso).getTime();
   return app.get(ObservationUpdateService).run(P, { now: t(atIso), trigger: 'cli' });
+}
+
+/** One Spot minute cycle (as LBANK_SPOT_MINUTE_CRON runs it) at `atIso`. */
+async function minuteCycle(atIso: string) {
+  lbank.nowMs = t(atIso).getTime();
+  return app.get(ObservationUpdateService).run(P, { now: t(atIso), trigger: 'minute' });
 }
 
 const obsOf = async (cmcId: number, stars?: number) => {
@@ -2201,6 +2213,265 @@ describe('LBank Futures observed quote (lbank-futures-quote-1)', () => {
 function row2(crawl: string): TriggerRow {
   return row(2, 'def', 1, crawl);
 }
+
+describe('Spot minute cadence (docs § 7a)', () => {
+  const cfg = () => app.get<AppConfig>(APP_CONFIG);
+  let budget = 0;
+  beforeAll(() => {
+    budget = cfg().LBANK_MONTHLY_REQUEST_BUDGET;
+  });
+  beforeEach(() => {
+    // A budget large enough that the rate share decides, unless a test narrows it.
+    cfg().LBANK_MONTHLY_REQUEST_BUDGET = 1e12;
+  });
+  afterAll(() => {
+    cfg().LBANK_MONTHLY_REQUEST_BUDGET = budget;
+  });
+  const klinesOf = (symbol: string) =>
+    lbank.requests.filter((r) => r.symbol === symbol && r.fromMs !== 1000);
+  const runRows = async () => db.getRepository(ObsRun).count();
+
+  it('each cycle fetches only the newly closed minute, once per pair, for new, existing and overlapping events', async () => {
+    await setCutover();
+    // An existing active event, caught up by the sweep.
+    await intake(row(1, 'abc', 1, '2030-01-02T00:07:00Z'), {
+      scanCommitAt: '2030-01-02T00:07:05.000Z',
+    });
+    await runJob('2030-01-02T06:00:00Z');
+    expect((await obsOf(1, 1)).dataThrough!.toISOString()).toBe('2030-01-02T05:59:00.000Z');
+    // Newly published: one on another pair, one overlapping on the same pair.
+    await intake(row(2, 'def', 1, '2030-01-02T06:07:00Z'), {
+      scanCommitAt: '2030-01-02T06:07:04.500Z',
+    });
+    await intake(row(1, 'abc', 2, '2030-01-02T06:07:00Z'), {
+      scanCommitAt: '2030-01-02T06:07:04.500Z',
+    });
+    // A silent minute on the shared pair: a zero-volume candle, no trade request.
+    lbank.quiet.set('abc_usdt', [
+      [t('2030-01-02T06:08:00Z').getTime(), t('2030-01-02T06:09:00Z').getTime()],
+    ]);
+    lbank.requests = [];
+    lbank.tradeRequests = [];
+
+    // 06:08:07: minute 06:07 closed at 06:08:00 (+5 s margin). abc catches up 05:59 … 06:07 in one
+    // request shared by both of its events; def's first request starts one hour before its start.
+    const c1 = await minuteCycle('2030-01-02T06:08:07Z');
+    expect(c1.mode).toBe('minute');
+    expect(c1.cadence.closedThrough).toBe('2030-01-02T06:08:00.000Z');
+    expect(klinesOf('abc_usdt').map((r) => new Date(r.fromMs).toISOString())).toEqual([
+      '2030-01-02T05:59:00.000Z',
+    ]);
+    expect(klinesOf('def_usdt').map((r) => new Date(r.fromMs).toISOString())).toEqual([
+      '2030-01-02T05:07:00.000Z',
+    ]);
+    for (const [id, stars] of [
+      [1, 1],
+      [1, 2],
+      [2, 1],
+    ] as const)
+      expect((await obsOf(id, stars)).dataThrough!.toISOString()).toBe('2030-01-02T06:08:00.000Z');
+    // Both new events: the reference is the first verified trade after the start (06:07:30).
+    for (const [id, stars] of [
+      [1, 2],
+      [2, 1],
+    ] as const) {
+      const o = await obsOf(id, stars);
+      expect(o.referenceStatus).toBe('VERIFIED');
+      expect(o.referenceAt!.toISOString()).toBe('2030-01-02T06:07:30.000Z');
+      expect(o.status).toBe('ACTIVE');
+    }
+    expect(c1.cadence.spotThroughOldest).toBe('2030-01-02T06:08:00.000Z');
+
+    // 06:09:07: exactly the one new minute per pair (06:08, from what LBank answered).
+    lbank.requests = [];
+    lbank.tradeRequests = [];
+    const c2 = await minuteCycle('2030-01-02T06:09:07Z');
+    expect(klinesOf('abc_usdt').map((r) => [new Date(r.fromMs).toISOString(), r.size])).toEqual([
+      ['2030-01-02T06:08:00.000Z', 2],
+    ]);
+    expect(klinesOf('def_usdt')).toHaveLength(1);
+    expect(c2.cadence.pairsDue).toBe(2);
+    expect(c2.cadence.pairsDeferred).toBe(0);
+    // The silent minute is a present, zero-volume minute: covered, and no trades were read for it.
+    expect(lbank.tradeRequests.filter((r) => r.symbol === 'abc_usdt')).toEqual([]);
+    const a2 = await obsOf(1, 2);
+    expect(a2.dataThrough!.toISOString()).toBe('2030-01-02T06:09:00.000Z');
+    expect(a2.minutesPresent).toBe(2); // 06:07 (start minute) and 06:08 (silent), through 06:09
+    expect(a2.gaps).toEqual([]);
+    const ex = await obsOf(1, 1);
+    expect(ex.dataThrough!.toISOString()).toBe('2030-01-02T06:09:00.000Z');
+    expect(ex.referenceAt!.toISOString()).toBe('2030-01-02T00:07:30.000Z');
+
+    // 06:09:40: no minute closed since: no request, nothing re-saved, no run row.
+    lbank.requests = [];
+    const before = await runRows();
+    const c3 = await minuteCycle('2030-01-02T06:09:40Z');
+    expect(lbank.requests).toEqual([]);
+    expect(c3.cadence.pairsDue).toBe(0);
+    expect(c3.cadence.pairsEvaluated).toBe(0);
+    expect(await runRows()).toBe(before);
+  });
+
+  it('a failed candle or trade request is retried: candles in the next cycle, a trade check after its backoff', async () => {
+    await setCutover();
+    await intake(row(2, 'def', 1, '2030-01-02T06:07:00Z'), {
+      scanCommitAt: '2030-01-02T06:07:04.500Z',
+    });
+    await minuteCycle('2030-01-02T06:09:07Z');
+    expect((await obsOf(2)).dataThrough!.toISOString()).toBe('2030-01-02T06:09:00.000Z');
+
+    // Candle outage: data-through stays; the minute is not invented, the error is shown.
+    lbank.klinesDown.add('def_usdt');
+    const c = await minuteCycle('2030-01-02T06:10:07Z');
+    expect(c.status).toBe('partial');
+    let o = await obsOf(2);
+    expect(o.dataThrough!.toISOString()).toBe('2030-01-02T06:09:00.000Z');
+    expect(o.lastFetchError).toMatch(/ECONNREFUSED/);
+    expect(o.status).toBe('ACTIVE');
+
+    // Back: one request catches up both missed minutes. Minute 06:10 holds a new high and low,
+    // so its trades are needed — and that request fails.
+    lbank.klinesDown.clear();
+    lbank.shape.set('def_usdt', new Map([[t('2030-01-02T06:10:00Z').getTime(), ['2', '0.5']]]));
+    lbank.tradesDown.add('def_usdt');
+    lbank.requests = [];
+    await minuteCycle('2030-01-02T06:11:07Z');
+    expect(klinesOf('def_usdt').map((r) => new Date(r.fromMs).toISOString())).toEqual([
+      '2030-01-02T06:09:00.000Z',
+    ]);
+    o = await obsOf(2);
+    expect(o.dataThrough!.toISOString()).toBe('2030-01-02T06:11:00.000Z');
+    // The candle's High alone is never the highest: unproven until its trades are verified.
+    expect(o.highestPrice!.toFixed()).toBe('1');
+    expect(o.extremesProven).toBe(false);
+    expect(o.gaps).toContainEqual(
+      expect.objectContaining({ from: '2030-01-02T06:10:00.000Z', state: 'TRADES_UNVERIFIED' }),
+    );
+
+    // LBank answers again; the failed check is due one minute after it was made.
+    lbank.tradesDown.clear();
+    lbank.tradeRequests = [];
+    await minuteCycle('2030-01-02T06:12:07Z');
+    expect(lbank.tradeRequests.length).toBeGreaterThan(0);
+    o = await obsOf(2);
+    expect(o.highestPrice!.toFixed()).toBe('2');
+    expect(o.highestAt!.toISOString()).toBe('2030-01-02T06:10:10.000Z');
+    expect(o.lowestPrice!.toFixed()).toBe('0.5');
+    expect(o.gaps).toEqual([]);
+    const [m] = (await db.query(
+      `SELECT status::text AS status, attempts FROM lbank_spot_trade_minute WHERE minute_at = $1`,
+      [t('2030-01-02T06:10:00Z')],
+    )) as Array<{ status: string; attempts: number }>;
+    expect(m).toEqual({ status: 'VERIFIED', attempts: 2 });
+  });
+
+  it('the last minute: the window ends exclusively; FINAL in the first cycle after it; nothing fetched past it', async () => {
+    await setCutover();
+    const S = t('2030-01-02T00:15:32.457Z').getTime();
+    const end = S + 168 * H;
+    const em = Math.floor(end / MIN) * MIN;
+    minute('abc_usdt', Math.floor(S / MIN) * MIN, [[40_123, '1.01', '3']]);
+    minute('abc_usdt', em, [
+      [32_000, '0.7'],
+      [32_457, '0.1'], // exactly at the end: outside [start, end)
+      [50_000, '9'],
+    ]);
+    await intake(row(1, 'abc', 3, '2030-01-02T00:07:00.078Z'), {
+      scanCommitAt: '2030-01-02T00:15:32.457Z',
+    });
+    await runJob('2030-01-02T00:20:00Z');
+    await runJob(new Date(em - 2 * MIN).toISOString()); // the sweep catches up the week
+    // em − 1 min + 7 s: the minute before the last has closed; the last is still open.
+    await minuteCycle(new Date(em + 7_000).toISOString());
+    let o = await obsOf(1);
+    expect(o.status).toBe('ACTIVE');
+    expect(o.dataThrough!.getTime()).toBe(em);
+    // The last (partial) minute closed: verified, the window final.
+    const c = await minuteCycle(new Date(em + MIN + 7_000).toISOString());
+    expect(c.finalized).toBe(1);
+    o = await obsOf(1);
+    expect(o.status).toBe('FINAL');
+    expect(o.dataThrough!.getTime()).toBe(em + MIN);
+    expect(o.minutesExpected).toBe(10_081);
+    expect(o.minutesPresent).toBe(10_081);
+    expect(o.lowestPrice!.toFixed()).toBe('0.7');
+    expect(o.lowestAt!.getTime()).toBe(em + 32_000);
+    expect(o.highestPrice!.toFixed()).toBe('1.01');
+    expect(o.referencePrice!.toFixed()).toBe('1.01');
+    // Afterwards the pair has no open window: no request, no re-save.
+    lbank.requests = [];
+    const after = await minuteCycle(new Date(em + 2 * MIN + 7_000).toISOString());
+    expect(lbank.requests).toEqual([]);
+    expect(after.cadence.pairsEvaluated).toBe(0);
+  });
+
+  it('a busy cycle stays inside its allowance: the stalest pairs go first, the rest lead the next cycle', async () => {
+    await setCutover();
+    for (const [id, sym] of [
+      [1, 'abc'],
+      [2, 'def'],
+      [3, 'thin'],
+      [4, 'mno'],
+    ] as const)
+      await intake(row(id, sym, 1, '2030-01-02T06:07:00Z'), {
+        scanCommitAt: '2030-01-02T06:07:04.500Z',
+      });
+    await runJob('2030-01-02T06:30:00Z');
+    // Narrow the monthly budget so each cycle may send exactly 2 requests.
+    const now = t('2030-01-02T06:33:07Z').getTime();
+    const left = cycleAllowance({
+      requestsPerMinute: 60,
+      monthlyBudget: 0,
+      budgetUsed: 0,
+      nowMs: now,
+    }).minutesLeftInMonth;
+    cfg().LBANK_MONTHLY_REQUEST_BUDGET = left * (BUDGET_RESERVE_PER_MINUTE + 2);
+    const c1 = await minuteCycle('2030-01-02T06:33:07Z');
+    expect(c1.cadence.allowance).toMatchObject({ requests: 2, limitedBy: 'budget' });
+    expect(c1.cadence.pairsDue).toBe(4);
+    expect(c1.cadence.pairsSynced).toBe(2);
+    expect(c1.cadence.pairsDeferred).toBe(2);
+    expect(c1.cadence.requestsUsed).toBe(2);
+    expect(c1.notes.join(' ')).toMatch(/cycle bound reached/);
+    const through = async () =>
+      (
+        (await db.query(
+          `SELECT p.symbol, p.synced_until FROM lbank_spot_pair p ORDER BY p.symbol`,
+        )) as Array<{ symbol: string; synced_until: Date }>
+      ).map((r) => [r.symbol, r.synced_until.toISOString().slice(11, 16)]);
+    const t1 = await through();
+    expect(t1.filter(([, x]) => x === '06:33')).toHaveLength(2);
+    expect(t1.filter(([, x]) => x === '06:29')).toHaveLength(2);
+    // Next cycle: the two deferred pairs (stalest) are served; nobody is left more than 2 min behind.
+    const c2 = await minuteCycle('2030-01-02T06:34:07Z');
+    expect(c2.cadence.pairsSynced).toBe(2);
+    const t2 = await through();
+    expect(t2.filter(([, x]) => x === '06:34')).toHaveLength(2);
+    expect(t2.every(([, x]) => x === '06:33' || x === '06:34')).toBe(true);
+  });
+
+  it('change token: a re-evaluation that changes nothing keeps it; a new closed minute moves it', async () => {
+    await setCutover();
+    await intake(row(2, 'def', 1, '2030-01-02T06:07:00Z'), {
+      scanCommitAt: '2030-01-02T06:07:04.500Z',
+    });
+    await runJob('2030-01-02T06:20:00Z');
+    const read = app.get(ObservationReadService);
+    const v1 = await read.version();
+    const changed1 = (await obsOf(2)).valuesChangedAt!.toISOString();
+    // The same instant again: every row re-saved with the same values.
+    await runJob('2030-01-02T06:20:00Z');
+    const v2 = await read.version();
+    expect(v2.spotToken).toBe(v1.spotToken);
+    expect((await obsOf(2)).valuesChangedAt!.toISOString()).toBe(changed1);
+    expect(v2.lastRunId).not.toBe(v1.lastRunId); // the run itself is still recorded
+    await minuteCycle('2030-01-02T06:21:07Z');
+    const v3 = await read.version();
+    expect(v3.spotToken).not.toBe(v2.spotToken);
+    expect(v3.spot.oldestOpenDataThrough).toBe('2030-01-02T06:21:00.000Z');
+    expect(v3.spot.lastCycle).toMatchObject({ trigger: 'minute', pairsDue: 1, pairsDeferred: 0 });
+  });
+});
 
 describe('reference latency (follow-up runs, timeline, change token)', () => {
   it('a follow-up is due when the start minute closes, and stops once the reference is verified', async () => {

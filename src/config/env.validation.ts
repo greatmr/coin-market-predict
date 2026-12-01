@@ -132,9 +132,19 @@ const schema = z
      */
     LBANK_OBSERVATION_ENABLED: bool.default(true),
     LBANK_OBSERVATION_SOURCE: z.enum(['auto', 'api', 'fixture']).default('auto'),
-    /** The observation job's schedule (UTC); each pair is fetched at most every LBANK_SYNC_INTERVAL_MINUTES. */
+    /**
+     * The full sweep's schedule (UTC): every observation re-evaluated, known gaps re-requested, old
+     * candles archived. Between sweeps the minute cycle (LBANK_SPOT_MINUTE_CRON) advances the pairs.
+     */
     LBANK_OBSERVATION_CRON: z.string().default('*/15 * * * *'),
-    LBANK_SYNC_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
+    /**
+     * The Spot minute cycle (UTC, with seconds): 7 s past each minute, after the closed-bar margin (5 s)
+     * of the minute that just closed. Each cycle fetches only newly closed minutes, stalest pair first,
+     * within its request allowance (docs § 7a). Empty disables it (the full sweep still runs).
+     */
+    LBANK_SPOT_MINUTE_CRON: z.string().default('7 * * * * *'),
+    /** A pair's candles are requested at most this often (1: every closed minute). */
+    LBANK_SYNC_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(1),
     /** Time bound of one run's candle requests (the rest continue next run). */
     LBANK_OBSERVATION_MAX_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
     /** Official public REST hosts (LBank "API Update" notice, 2023-08-07: api.lbkex.com). */

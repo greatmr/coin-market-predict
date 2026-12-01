@@ -49,6 +49,12 @@ export interface LbankMarketSource {
   trades(symbol: string, afterMs: number, size: number): Promise<TradesFetch>;
   /** `GET /v2/currencyPairs.do`. */
   spotPairs(): Promise<ListFetch<string>>;
+  /**
+   * Timing of the Spot candle and trade requests since the last call (then reset): how long they
+   * waited in the shared client's queue before being sent, and when the first was sent and the last
+   * answered. One Spot run at a time (lease), so the counts belong to the run that takes them.
+   */
+  takeSpotStats?(): SpotRequestStats;
   /** Futures contract list joined with 24 h volume (`/cfd/openApi/v1/pub/instrument` + `marketData`). */
   futuresContracts(): Promise<ListFetch<FuturesContract>>;
   /**
@@ -118,6 +124,25 @@ export type SpotPriceFetch = RequestTiming &
     | { ok: false; error: string }
   );
 
+export interface SpotRequestStats {
+  requests: number;
+  failed: number;
+  /** Queue wait (asked → first attempt sent), the longest and the sum (ms). */
+  queueWaitMsMax: number;
+  queueWaitMsSum: number;
+  firstSentAt: string | null;
+  lastReceivedAt: string | null;
+}
+
+const emptySpotStats = (): SpotRequestStats => ({
+  requests: 0,
+  failed: 0,
+  queueWaitMsMax: 0,
+  queueWaitMsSum: 0,
+  firstSentAt: null,
+  lastReceivedAt: null,
+});
+
 export interface KlineFetch {
   url: string;
   requestedAt: Date;
@@ -172,7 +197,7 @@ export class LbankApiSource implements LbankMarketSource {
     const url = `${this.spotBase}/v2/kline.do?${params.toString()}`;
     const requestedAt = this.clock.now();
     const started = Date.now();
-    const body = await this.http.getText(url);
+    const body = await this.spotGet(url, requestedAt);
     return {
       url,
       requestedAt,
@@ -190,13 +215,45 @@ export class LbankApiSource implements LbankMarketSource {
     const url = `${this.spotBase}/v2/supplement/trades.do?${params.toString()}`;
     const requestedAt = this.clock.now();
     const started = Date.now();
-    const body = await this.http.getText(url);
+    const body = await this.spotGet(url, requestedAt);
     return {
       url,
       requestedAt,
       durationMs: Date.now() - started,
       response: parseTradesResponse(body),
     };
+  }
+
+  private spotStats = emptySpotStats();
+
+  takeSpotStats(): SpotRequestStats {
+    const s = this.spotStats;
+    this.spotStats = emptySpotStats();
+    return s;
+  }
+
+  /** A routine-lane Spot GET, its queue wait and receipt counted for the running Spot job. */
+  private async spotGet(url: string, requestedAt: Date): Promise<string> {
+    const s = this.spotStats;
+    let sent = false;
+    s.requests++;
+    try {
+      return await this.http.getText(url, undefined, {
+        onSend: (_attempt, at) => {
+          if (sent) return;
+          sent = true;
+          const wait = Math.max(0, at.getTime() - requestedAt.getTime());
+          s.queueWaitMsMax = Math.max(s.queueWaitMsMax, wait);
+          s.queueWaitMsSum += wait;
+          s.firstSentAt ??= at.toISOString();
+        },
+      });
+    } catch (err) {
+      s.failed++;
+      throw err;
+    } finally {
+      s.lastReceivedAt = this.clock.now().toISOString();
+    }
   }
 
   async spotPairs(): Promise<ListFetch<string>> {
@@ -353,6 +410,14 @@ export class FixtureLbankSource implements LbankMarketSource {
     private readonly clock: Clock = systemClock,
   ) {}
 
+  private spotRequests = 0;
+
+  takeSpotStats(): SpotRequestStats {
+    const s = { ...emptySpotStats(), requests: this.spotRequests };
+    this.spotRequests = 0;
+    return s;
+  }
+
   /** LBank symbol → the fixture coin's synthetic CMC price, which the synthetic LBank pair follows. */
   private refs = new Map<string, number>();
 
@@ -442,6 +507,7 @@ export class FixtureLbankSource implements LbankMarketSource {
 
   async klines(symbol: string, fromMs: number, size: number): Promise<KlineFetch> {
     await this.loadRefs();
+    this.spotRequests++;
     const now = this.clock.now();
     const url = `fixture://lbank/v2/kline.do?symbol=${symbol}&size=${size}&type=minute1&time=${Math.floor(fromMs / 1000)}`;
     const pairs = await this.spotPairs();
@@ -467,6 +533,7 @@ export class FixtureLbankSource implements LbankMarketSource {
 
   async trades(symbol: string, afterMs: number, size: number): Promise<TradesFetch> {
     await this.loadRefs();
+    this.spotRequests++;
     const now = this.clock.now();
     const url = `fixture://lbank/v2/supplement/trades.do?symbol=${symbol}&size=${size}&time=${Math.floor(afterMs)}`;
     const pairs = await this.spotPairs();

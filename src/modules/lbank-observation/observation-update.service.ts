@@ -8,6 +8,7 @@ import { type DValue, forStorage } from '../../common/utils/decimal.js';
 import { APP_CONFIG, type AppConfig } from '../../config/index.js';
 
 import { ProviderService } from '../sources/provider.service.js';
+import { SourceHealthService } from '../sources/source-health.service.js';
 
 import { CandleStoreService, type SyncReport } from './candle-store.service.js';
 import { ObsEvent } from './entities/obs-event.entity.js';
@@ -20,6 +21,7 @@ import {
   LBANK_MARKET_SOURCE,
   LBANK_SPOT_PROVIDER_INFO,
   type LbankMarketSource,
+  type SpotRequestStats,
 } from './lbank-market.source.js';
 import {
   type FetchedLists,
@@ -56,11 +58,48 @@ import {
   type ReferenceStatus,
   SPOT_LOOKBACK_MS,
 } from './observation.constants.js';
+import {
+  type Allowance,
+  SPOT_CYCLE_MAX_MS,
+  TRADE_MINUTES_PER_PAIR_PER_CYCLE,
+  checkRetryDue,
+  cycleAllowance,
+  minutesBehind,
+  orderPairs,
+} from './spot-cadence.js';
 import { TradeStoreService } from './trade-store.service.js';
+
+export type ObsRunMode = 'full' | 'minute';
+export type ObsUpdateTrigger = 'schedule' | 'manual' | 'cli' | 'follow-up' | 'minute';
+
+/** What one run did for the Spot cadence (docs § 7a): timings, allowance and lag after it. */
+export interface CadenceReport {
+  /** Exclusive end of the newest minute closed on our clock at the run's start (now − 5 s, floored). */
+  closedThrough: string;
+  allowance: Allowance | null;
+  /** LBank requests the run sent for candles, trade pages and gap re-requests. */
+  requestsUsed: number;
+  pairsActive: number;
+  /** Pairs with a newly closed minute to fetch. */
+  pairsDue: number;
+  pairsSynced: number;
+  /** Due pairs left for the next cycle (allowance or time bound reached): stalest first next time. */
+  pairsDeferred: number;
+  pairsEvaluated: number;
+  /** Spot data-through (exclusive end of fetched closed minutes) over open windows after the run. */
+  spotThroughOldest: string | null;
+  spotThroughNewest: string | null;
+  /** Latest Futures observed-through (our receipt) of open rows when the run ended (context). */
+  futuresObservedThrough: string | null;
+  requests: SpotRequestStats | null;
+  finishedInMs: number;
+}
 
 export interface ObsRunReport {
   runId: string;
   trigger: string;
+  mode: ObsRunMode;
+  cadence: CadenceReport;
   status: 'succeeded' | 'partial' | 'failed';
   observations: number;
   finalized: number;
@@ -151,33 +190,69 @@ export class ObservationUpdateService {
     private readonly trades: TradeStoreService,
     private readonly evidence: ListingEvidenceService,
     private readonly providers: ProviderService,
+    private readonly health: SourceHealthService,
   ) {}
 
+  /**
+   * One run. `full` (the 15-minute sweep, manual, CLI): every unfinished observation recomputed,
+   * known candle gaps re-requested, old candles archived. `minute` (the minute cycle, follow-ups):
+   * only newly closed minutes are fetched, stalest pair first, within the cycle's request allowance,
+   * and only pairs whose stored data changed or whose observations have a time-driven step (a pending
+   * reference, an ended window) are recomputed; a cycle that did nothing writes no run row.
+   */
   async run(
     providerId: string,
-    opts: { now: Date; trigger: 'schedule' | 'manual' | 'cli' | 'follow-up' },
+    opts: { now: Date; trigger: ObsUpdateTrigger },
   ): Promise<ObsRunReport> {
     const { now } = opts;
+    const startedMs = Date.now();
+    const mode: ObsRunMode =
+      opts.trigger === 'minute' || opts.trigger === 'follow-up' ? 'minute' : 'full';
+    // Scheduled work (sweep, minute cycle, follow-up) is bounded to one minute's share so it never
+    // holds the lease past the next cycle; an operator's run keeps LBANK_OBSERVATION_MAX_MINUTES.
+    const bounded = opts.trigger !== 'manual' && opts.trigger !== 'cli';
     if (this.source.isLive) await this.providers.ensureExists(LBANK_SPOT_PROVIDER_INFO);
+    this.source.takeSpotStats?.();
     const runs = this.db.getRepository(ObsRun);
-    await runs.update(
-      { providerId, status: 'running' },
-      { status: 'failed', finishedAt: now, error: 'interrupted before it finished' },
-    );
-    const run = await runs.save(
-      runs.create({
-        providerId,
-        trigger: opts.trigger,
-        startedAt: now,
-        status: 'running',
-        counts: null,
-        notes: [],
-        error: null,
-      }),
-    );
+    let run: ObsRun | null = null;
+    if (mode === 'full') {
+      await runs.update(
+        { providerId, status: 'running' },
+        { status: 'failed', finishedAt: now, error: 'interrupted before it finished' },
+      );
+      run = await runs.save(
+        runs.create({
+          providerId,
+          trigger: opts.trigger,
+          startedAt: now,
+          status: 'running',
+          counts: null,
+          notes: [],
+          error: null,
+        }),
+      );
+    }
+    const closedNowMs = Math.floor((now.getTime() - CLOSED_BAR_MARGIN_MS) / MINUTE_MS) * MINUTE_MS;
+    const allowance = bounded ? await this.allowance(now) : null;
     const report: ObsRunReport = {
-      runId: run.id,
+      runId: run?.id ?? '',
       trigger: opts.trigger,
+      mode,
+      cadence: {
+        closedThrough: iso(closedNowMs),
+        allowance,
+        requestsUsed: 0,
+        pairsActive: 0,
+        pairsDue: 0,
+        pairsSynced: 0,
+        pairsDeferred: 0,
+        pairsEvaluated: 0,
+        spotThroughOldest: null,
+        spotThroughNewest: null,
+        futuresObservedThrough: null,
+        requests: null,
+        finishedInMs: 0,
+      },
       status: 'succeeded',
       observations: 0,
       finalized: 0,
@@ -195,7 +270,10 @@ export class ObservationUpdateService {
       failed: 0,
       notes: [],
     };
-    const deadline = Date.now() + this.cfg.LBANK_OBSERVATION_MAX_MINUTES * 60_000;
+    const deadline =
+      startedMs + (bounded ? SPOT_CYCLE_MAX_MS : this.cfg.LBANK_OBSERVATION_MAX_MINUTES * 60_000);
+    const used = () => report.pairs.requests + report.trades.requests + report.gaps.retried;
+    const canRequest = () => Date.now() < deadline && (!allowance || used() < allowance.requests);
     try {
       report.reconciled = await this.reconcile(providerId, now);
       report.rulesChanged = await this.upgradeRules(providerId, now);
@@ -225,53 +303,185 @@ export class ObservationUpdateService {
             )
           : [],
       );
-      for (const [pairId, list] of byPair) {
+      const order = orderPairs(
+        [...byPair.keys()].map((id) => ({
+          id,
+          syncedUntilMs: pairs.get(id)!.syncedUntil?.getTime() ?? null,
+          referencePending: byPair
+            .get(id)!
+            .some((o) => o.observationStart && o.referenceStatus === 'PENDING'),
+        })),
+      );
+      const cad = report.cadence;
+      for (const { id: pairId } of order) {
         const pair = pairs.get(pairId)!;
-        const inTime = Date.now() < deadline;
-        if (inTime) await this.syncPair(pair, list, now, report);
-        else if (!report.notes.some((n) => n.startsWith('time bound')))
-          report.notes.push(
-            `time bound of ${this.cfg.LBANK_OBSERVATION_MAX_MINUTES} min reached: the remaining pairs are fetched next run`,
-          );
-        await this.evaluatePair(pair, list, events, snapshots, now, report, inTime ? deadline : 0);
+        const list = byPair.get(pairId)!;
+        const open = list.filter((o) => o.observationStart);
+        if (open.length) cad.pairsActive++;
+        const endMs = Math.max(
+          0,
+          ...open.map((o) => observationWindow(o.observationStart!).endMinuteExclusiveMs),
+        );
+        const fresh =
+          open.length > 0 &&
+          minutesBehind(pair.syncedUntil?.getTime() ?? null, closedNowMs, endMs) > 0 &&
+          this.pairDue(pair, list, now);
+        if (fresh) cad.pairsDue++;
+        // A step that depends on the clock, not on new data: a reference still searched, a window
+        // that ended and awaits its last minutes or its retry deadline, a row never evaluated.
+        const timed = list.some(
+          (o) =>
+            !o.lastUpdateAt ||
+            (o.observationStart && o.referenceStatus === 'PENDING') ||
+            (o.observationEnd && o.observationEnd.getTime() <= now.getTime()),
+        );
+        if (mode === 'minute' && !fresh && !timed) continue;
+        const inTime = canRequest();
+        if (inTime && (fresh || mode === 'full')) {
+          // The sweep also re-requests known gaps (inside syncPair) when no new minute is due.
+          await this.syncPair(pair, list, now, report, mode);
+          if (fresh) cad.pairsSynced++;
+        } else if (fresh) {
+          cad.pairsDeferred++;
+          if (!report.notes.some((n) => n.startsWith('cycle bound')))
+            report.notes.push(
+              `cycle bound reached (${allowance ? `${used()}/${allowance.requests} requests, ${allowance.limitedBy}` : `${this.cfg.LBANK_OBSERVATION_MAX_MINUTES} min`}): the remaining pairs are fetched next cycle, stalest first`,
+            );
+          if (mode === 'minute' && !timed) continue;
+        }
+        await this.evaluatePair(pair, list, events, snapshots, now, report, {
+          canRequest: inTime ? canRequest : () => false,
+          maxMinutes:
+            mode === 'minute'
+              ? TRADE_MINUTES_PER_PAIR_PER_CYCLE
+              : MAX_TRADE_MINUTES_PER_PAIR_PER_RUN,
+          // The clock a check's `checked_at` is written with (trade-store: max(wall, run clock)).
+          retryDue:
+            mode === 'minute' ? (c) => checkRetryDue(c, Math.max(Date.now(), now.getTime())) : null,
+        });
+        cad.pairsEvaluated++;
       }
       // Observations without a pair (mapping ambiguous / none) are evaluated on their own.
       const unpaired = obs.filter((o) => o.pairId === null);
-      if (unpaired.length)
-        await this.evaluatePair(null, unpaired, events, snapshots, now, report, 0);
-
-      const pruned = await this.candles
-        .prune(now, this.cfg.LBANK_CANDLE_RETENTION_DAYS)
-        .catch((err: unknown) => {
-          report.notes.push(`candle retention failed: ${redact(err).slice(0, 200)}`);
-          return { deleted: 0, archivedDays: 0 };
+      if (unpaired.length && (mode === 'full' || unpaired.some((o) => !o.lastUpdateAt)))
+        await this.evaluatePair(null, unpaired, events, snapshots, now, report, {
+          canRequest: () => false,
+          maxMinutes: 0,
+          retryDue: null,
         });
-      report.pruned = pruned.deleted;
-      report.archivedDays = pruned.archivedDays;
+
+      if (mode === 'full') {
+        const pruned = await this.candles
+          .prune(now, this.cfg.LBANK_CANDLE_RETENTION_DAYS)
+          .catch((err: unknown) => {
+            report.notes.push(`candle retention failed: ${redact(err).slice(0, 200)}`);
+            return { deleted: 0, archivedDays: 0 };
+          });
+        report.pruned = pruned.deleted;
+        report.archivedDays = pruned.archivedDays;
+      }
+      await this.cadenceAfter(providerId, report, startedMs);
       report.fetchedNewData = report.pairs.stored > 0 || report.trades.minutesChecked > 0;
       report.status =
         report.failed || report.pairs.errors || report.trades.failed ? 'partial' : 'succeeded';
+      const c = report.cadence;
+      report.notes.push(
+        `${mode} cycle: Spot closed through ${c.closedThrough}; ${c.pairsDue} of ${c.pairsActive} pairs due, ${c.pairsSynced} fetched, ${c.pairsDeferred} deferred, ${c.pairsEvaluated} evaluated; ${c.requestsUsed} requests${c.allowance ? ` of ${c.allowance.requests} allowed (${c.allowance.limitedBy})` : ''}; open windows through ${c.spotThroughOldest ?? '—'} … ${c.spotThroughNewest ?? '—'}; queue wait max ${c.requests?.queueWaitMsMax ?? 0} ms; ${c.finishedInMs} ms`,
+      );
       report.notes.push(
         `${report.observations} observations: ${report.finalized} finalized; ${report.fetchedNewData ? 'new LBank data fetched' : 'no new LBank data: recomputed only'}; pairs due ${report.pairs.due}, ${report.pairs.requests} candle requests, ${report.pairs.stored} candles stored, ${report.pairs.unsupported} unsupported, ${report.pairs.errors} errors; ${report.trades.minutesChecked} minutes of trades checked (${report.trades.verified} verified, ${report.trades.failed} not, ${report.trades.requests} requests); gaps retried ${report.gaps.retried} (+${report.gaps.recovered} candles); ${report.archivedDays} days archived, ${report.pruned} old candles pruned`,
       );
-      await runs.update(
-        { id: run.id },
-        {
-          status: report.status,
-          finishedAt: new Date(),
-          counts: JSON.parse(JSON.stringify({ ...report, notes: undefined })) as never,
-          notes: report.notes,
-        },
-      );
-      this.log.log(
-        `LBank observation run (${opts.trigger}): ${report.status}; ${report.notes.at(-1)}`,
-      );
+      const counts = JSON.parse(JSON.stringify({ ...report, notes: undefined })) as never;
+      if (run)
+        await runs.update(
+          { id: run.id },
+          { status: report.status, finishedAt: new Date(), counts, notes: report.notes },
+        );
+      else if (this.didSomething(report)) {
+        // A minute cycle is recorded once, finished (no 'running' row a minute).
+        const saved = await runs.save(
+          runs.create({
+            providerId,
+            trigger: opts.trigger,
+            startedAt: now,
+            finishedAt: new Date(),
+            status: report.status,
+            counts,
+            notes: report.notes,
+            error: null,
+          }),
+        );
+        report.runId = saved.id;
+      }
+      if (mode === 'full' || report.cadence.pairsDeferred || report.status !== 'succeeded')
+        this.log.log(
+          `LBank observation run (${opts.trigger}): ${report.status}; ${report.notes.slice(-2).join(' | ')}`,
+        );
       return report;
     } catch (err) {
       const error = redact(err).slice(0, 2000);
-      await runs.update({ id: run.id }, { status: 'failed', finishedAt: new Date(), error });
+      if (run)
+        await runs.update({ id: run.id }, { status: 'failed', finishedAt: new Date(), error });
+      else
+        await runs
+          .save(
+            runs.create({
+              providerId,
+              trigger: opts.trigger,
+              startedAt: now,
+              finishedAt: new Date(),
+              status: 'failed',
+              counts: null,
+              notes: report.notes,
+              error,
+            }),
+          )
+          .catch(() => undefined);
       throw err;
     }
+  }
+
+  private didSomething(r: ObsRunReport): boolean {
+    return (
+      r.cadence.pairsDue > 0 ||
+      r.cadence.pairsEvaluated > 0 ||
+      r.reconciled > 0 ||
+      r.rulesChanged > 0 ||
+      r.timingAssigned > 0 ||
+      r.evidence.checked > 0 ||
+      r.failed > 0
+    );
+  }
+
+  /** The cycle's request allowance from the shared client's rate and this month's budget use. */
+  private async allowance(now: Date): Promise<Allowance> {
+    const h = await this.health.load(LBANK_SPOT_PROVIDER_INFO.id).catch(() => null);
+    const period = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+    return cycleAllowance({
+      requestsPerMinute: this.cfg.LBANK_REQUESTS_PER_MINUTE,
+      monthlyBudget: this.cfg.LBANK_MONTHLY_REQUEST_BUDGET,
+      budgetUsed: h?.budgetPeriodStart?.getTime() === period ? h.budgetUsed : 0,
+      nowMs: now.getTime(),
+    });
+  }
+
+  /** Lag after the run: Spot data-through over open windows, and Futures observed-through. */
+  private async cadenceAfter(providerId: string, r: ObsRunReport, startedMs: number) {
+    const c = r.cadence;
+    c.requestsUsed = r.pairs.requests + r.trades.requests + r.gaps.retried;
+    c.requests = this.source.takeSpotStats?.() ?? null;
+    const [row] = (await this.db.query(
+      `SELECT min(data_through) AS oldest, max(data_through) AS newest,
+              (SELECT max(sampled_through) FROM lbank_futures_observation
+                WHERE provider_id = $1 AND finalized_at IS NULL) AS futures
+         FROM lbank_observation
+        WHERE provider_id = $1 AND finalized_at IS NULL AND observation_end > $2`,
+      [providerId, new Date()],
+    )) as Array<{ oldest: Date | null; newest: Date | null; futures: Date | null }>;
+    c.spotThroughOldest = row?.oldest ? new Date(row.oldest).toISOString() : null;
+    c.spotThroughNewest = row?.newest ? new Date(row.newest).toISOString() : null;
+    c.futuresObservedThrough = row?.futures ? new Date(row.futures).toISOString() : null;
+    c.finishedInMs = Date.now() - startedMs;
   }
 
   /**
@@ -569,6 +779,7 @@ export class ObservationUpdateService {
     list: Observation[],
     now: Date,
     report: ObsRunReport,
+    mode: ObsRunMode,
   ): Promise<void> {
     const windows = list
       .filter((o) => o.observationStart)
@@ -611,7 +822,9 @@ export class ObservationUpdateService {
         );
     }
     // Known gaps (minutes answered without a candle) are asked for again, oldest first, two per
-    // pair per run — the first minutes of a window like any other — until the retries are over.
+    // pair per sweep — the first minutes of a window like any other — until the retries are over.
+    // Minute cycles fetch only new minutes, so a gap costs no request every minute.
+    if (mode !== 'full') return;
     let retried = 0;
     for (const o of list)
       for (const g of o.gaps ?? []) {
@@ -640,7 +853,14 @@ export class ObservationUpdateService {
     snapshots: Map<string, Date | null>,
     now: Date,
     report: ObsRunReport,
-    deadline: number,
+    limits: {
+      /** Whether another LBank request may be sent now (allowance, time bound). */
+      canRequest: () => boolean;
+      /** Trade-check minutes this pair may use in this run. */
+      maxMinutes: number;
+      /** Minute cycles: whether a failed check is asked again yet (null: always, as the sweep). */
+      retryDue: ((c: MinuteCheck | undefined) => boolean) | null;
+    },
   ): Promise<void> {
     const windows = list
       .filter((o) => o.observationStart)
@@ -689,10 +909,10 @@ export class ObservationUpdateService {
       });
     };
 
-    if (pair && deadline) {
+    if (pair && limits.maxMinutes > 0 && limits.canRequest()) {
       const attempted = new Set<number>();
-      let budget = MAX_TRADE_MINUTES_PER_PAIR_PER_RUN;
-      for (let round = 0; round < 16 && budget > 0 && Date.now() < deadline; round++) {
+      let budget = limits.maxMinutes;
+      for (let round = 0; round < 16 && budget > 0 && limits.canRequest(); round++) {
         const needs = new Set<number>();
         for (const o of list) {
           let a: Assessment | null;
@@ -707,14 +927,15 @@ export class ObservationUpdateService {
               !attempted.has(m) &&
               bar?.volume.gt(0) &&
               m + MINUTE_MS <= sync.closedNowMs &&
-              checks.get(m)?.status !== 'VERIFIED'
+              checks.get(m)?.status !== 'VERIFIED' &&
+              (!limits.retryDue || limits.retryDue(checks.get(m)))
             )
               needs.add(m);
           }
         }
         if (!needs.size) break;
         for (const m of needs) {
-          if (budget <= 0 || Date.now() >= deadline) break;
+          if (budget <= 0 || !limits.canRequest()) break;
           budget--;
           attempted.add(m);
           checks.set(m, await this.checkMinute(pair, barsByMinute.get(m)!, now, report));
@@ -729,7 +950,7 @@ export class ObservationUpdateService {
       try {
         const a = evaluate(o)!;
         const flagsEvidence = pair
-          ? await this.flagContext(pair, o, a, barsByMinute, checks, now, report)
+          ? await this.flagContext(pair, o, a, barsByMinute, checks, now, report, limits.canRequest)
           : a.flagsEvidence;
         await this.save(o, a, flagsEvidence, pair, snapshots.get(o.eventId) ?? null, now);
         report.byStatus[a.status.status]++;
@@ -783,6 +1004,7 @@ export class ObservationUpdateService {
     checks: Map<number, MinuteCheck>,
     now: Date,
     report: ObsRunReport,
+    canRequest: () => boolean,
   ): Promise<Record<string, unknown>> {
     const out = { ...a.flagsEvidence };
     const prior = (o.flagsEvidence ?? {}) as Record<string, { tradeId?: string } | undefined>;
@@ -797,6 +1019,8 @@ export class ObservationUpdateService {
         out[key] = { ...ev, previousTrade: kept.previousTrade, nextTrade: kept.nextTrade };
         continue;
       }
+      // Context is fetched once per extreme trade; out of allowance it waits for a later run.
+      if (!canRequest()) continue;
       // The previous trade: the last trade of the nearest earlier traded minute (checked).
       let previous: unknown = null;
       for (

@@ -67,6 +67,8 @@ export interface MinuteCheck {
   candleVolume: DValue | null;
   attempts: number;
   error: string | null;
+  /** When the check was last made (scheduling of retries only; never a rule input). */
+  checkedAtMs?: number | null;
 }
 
 /** What the candle series of the pair is known through (shared by its observations). */

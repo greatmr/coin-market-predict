@@ -439,6 +439,17 @@ export class Observation {
   @Column({ name: 'finalized_at', type: 'timestamptz', nullable: true })
   finalizedAt!: Date | null;
 
+  /** Set by a trigger when a displayed Spot value changes (M022); never written by the application. */
+  @Index('ix_lbank_observation_changed')
+  @Column({
+    name: 'values_changed_at',
+    type: 'timestamptz',
+    nullable: true,
+    insert: false,
+    update: false,
+  })
+  valuesChangedAt!: Date | null;
+
   @CreatedAtColumn()
   createdAt!: Date;
 

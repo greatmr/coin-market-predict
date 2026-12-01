@@ -28,6 +28,7 @@ import {
 } from './modules/forward-test/forward-read.service.js';
 import { ForwardRetirementService } from './modules/forward-test/forward-retirement.service.js';
 import { IngestionService } from './modules/ingestion/ingestion.service.js';
+import { cadenceReport, renderCadence } from './modules/lbank-observation/cadence-report.js';
 import { FuturesSamplerService } from './modules/lbank-observation/futures-sampler.service.js';
 import {
   LBANK_MARKET_SOURCE,
@@ -93,6 +94,10 @@ const HELP = `Coins Predicts CLI — Two-Tier VMC strategy (docs/strategy-two-ti
                                observation only; the legacy forward test takes none
   observation:status [--json]  Cutover, last run, final-only statistics, routing check
   observation:update           Run the observation job now (evidence, LBank candles, results)
+  observation:cadence [--from ISO] [--to ISO] [--at ISO] [--json]
+                               Read-only: Spot runs (minute cycles, sweeps) and Futures polls in a
+                               period (default the last hour), and with --at each open window's Spot
+                               data-through at that instant, from when its candles were stored
   observation:futures [--tick] Futures sampled observation: statuses, last snapshot; --tick reads
                                LBank's Futures marketData once and folds it (as the 1-minute job)
   observation:probe [--symbol btc_usdt]
@@ -484,6 +489,22 @@ async function main() {
         const r = ctx.get(ObservationReadService);
         const s = { ...(await r.summary()), routing: await r.routingCheck() };
         out(process.argv.includes('--json') ? s : renderObservationStatus(s));
+        break;
+      }
+      case 'observation:cadence': {
+        const at = arg('--at') ? new Date(arg('--at')!) : null;
+        const to = arg('--to')
+          ? new Date(arg('--to')!)
+          : at
+            ? new Date(at.getTime() + 600_000)
+            : new Date();
+        const from = arg('--from')
+          ? new Date(arg('--from')!)
+          : new Date(to.getTime() - (at ? 7_200_000 : 3_600_000));
+        for (const d of [at, from, to])
+          if (d && Number.isNaN(d.getTime())) throw new Error('observation:cadence: invalid date');
+        const r = await cadenceReport(ctx.get(DataSource), cfg.DATA_SOURCE, { from, to, at });
+        out(process.argv.includes('--json') ? r : renderCadence(r));
         break;
       }
       case 'observation:update': {

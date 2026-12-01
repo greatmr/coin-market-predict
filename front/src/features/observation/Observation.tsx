@@ -76,7 +76,7 @@ import type {
 const futThrough = (f: FuturesSampled) => f.observedThrough ?? f.lbankSnapshotThrough;
 
 const PAGE = 100;
-const REFRESH_MS = 30_000;
+const REFRESH_MS = 15_000;
 
 type Venue = 'spot' | 'futures' | 'compare';
 const VENUES: readonly (readonly [Venue, string])[] = [
@@ -534,30 +534,63 @@ function FreshnessBar({
   const run = sum.lastRun;
   const fut = version?.v.futures ?? null;
   const poll = fut?.lastPoll ?? (sum.futures.lastPoll ? { ...sum.futures.lastPoll } : null);
-  const spotThrough = sum.freshness.oldestOpenDataThrough;
+  const spot = version?.v.spot ?? null;
+  // The version poll (every 15 s) is fresher than the summary, which reloads on value changes only.
+  const spotThrough = spot ? spot.oldestOpenDataThrough : sum.freshness.oldestOpenDataThrough;
   const futThroughAt = fut?.oldestOpenObservedThrough ?? null;
+  const cycle = spot?.lastCycle ?? null;
+  // Remaining Spot lag: whole minutes closed on LBank's side (5 s margin) not yet fetched for the
+  // oldest open window. Normal: 0, or 1 in the seconds before the next minute cycle finishes.
+  const closedNow = Math.floor((now - 5_000) / 60_000) * 60_000;
+  const lagMin = spotThrough
+    ? Math.max(0, Math.floor((closedNow - Date.parse(spotThrough)) / 60_000))
+    : null;
+  const diffS =
+    spotThrough && futThroughAt
+      ? Math.round((Date.parse(futThroughAt) - Date.parse(spotThrough)) / 1000)
+      : null;
   return (
     <div className="obs-bar" role="status">
       <div
         title={
           spotThrough
-            ? `Oldest open Spot window: one-minute candles fetched through ${fmtExact(spotThrough)} (exclusive); its verified trades lie before that. Fetched by the observation job (every 15 min and after each new event).`
+            ? `Oldest open Spot window: one-minute candles fetched through ${fmtExact(spotThrough)} (exclusive), each minute only after it closed (+5 s); the minutes its values need have verified trades, or are listed as gaps. Advanced by the Spot minute cycle (7 s after each minute closes), stalest pair first.${spot?.newestOpenDataThrough ? `\nNewest open window through ${fmtExact(spot.newestOpenDataThrough)}.` : ''}${diffS !== null ? `\nFutures observed through − Spot data through: ${diffS} s (normal: about 0–70 s; Futures is a quote receipt time, Spot a closed-minute boundary).` : ''}`
             : undefined
         }
       >
         <span className="k">Spot data through</span>
         <b>{spotThrough ? fmtTime(spotThrough) : '—'}</b>
         <span className="muted small">
-          {spotThrough ? ` oldest open window, ${fmtAgo(spotThrough, now)}` : ''}
+          {spotThrough
+            ? ` oldest open window, ${lagMin === 0 ? 'up to date' : `${lagMin} closed min behind`}`
+            : ''}
         </span>
       </div>
-      <div title={run ? run.notes.at(-1) : undefined}>
+      <div
+        title={
+          cycle
+            ? `Last Spot run ${triggerText(cycle.trigger)}: started ${fmtExact(cycle.startedAt)}${cycle.finishedAt ? `, finished ${fmtExact(cycle.finishedAt)}` : ''}${cycle.finishedInMs !== null ? ` (${(cycle.finishedInMs / 1000).toFixed(1)} s)` : ''}; ${cycle.pairsDue ?? '—'} of ${cycle.pairsActive ?? '—'} pairs had a new minute, ${cycle.pairsDeferred ?? 0} left for the next cycle; ${cycle.requestsUsed ?? '—'} LBank requests${cycle.allowance !== null ? ` of ${cycle.allowance} allowed (${cycle.limitedBy === 'budget' ? 'monthly budget share' : 'rate share'})` : ''}; longest queue wait ${cycle.queueWaitMsMax ?? '—'} ms.`
+            : run
+              ? run.notes.at(-1)
+              : undefined
+        }
+      >
         <span className="k">Last observation job</span>
-        <b>{run?.finishedAt ? fmtTime(run.finishedAt) : run ? 'running…' : '—'}</b>
+        <b>
+          {cycle?.finishedAt
+            ? fmtTime(cycle.finishedAt)
+            : run?.finishedAt
+              ? fmtTime(run.finishedAt)
+              : run || cycle
+                ? 'running…'
+                : '—'}
+        </b>
         <span className="muted small">
-          {run
-            ? ` ${triggerText(run.trigger)}, ${run.fetchedNewData ? 'fetched new LBank data' : 'recomputed only'}`
-            : ''}
+          {cycle
+            ? ` ${triggerText(cycle.trigger)}${cycle.pairsDeferred ? `, ${cycle.pairsDeferred} pairs deferred` : ''}`
+            : run
+              ? ` ${triggerText(run.trigger)}, ${run.fetchedNewData ? 'fetched new LBank data' : 'recomputed only'}`
+              : ''}
         </span>
       </div>
       <div
@@ -575,7 +608,7 @@ function FreshnessBar({
         </span>
       </div>
       <div
-        title={`Checks for new values every 30 s while visible (one small request). A Spot change reloads rows and summary; a Futures-only change reloads the rows. Last check ${version ? fmtExact(new Date(version.at).toISOString()) : '—'}; data loaded ${loadedAt ? fmtExact(new Date(loadedAt).toISOString()) : '—'}.`}
+        title={`Checks for new values every 15 s while visible (one small request). A Spot change reloads rows and summary; a Futures-only change reloads the rows. Last check ${version ? fmtExact(new Date(version.at).toISOString()) : '—'}; data loaded ${loadedAt ? fmtExact(new Date(loadedAt).toISOString()) : '—'}.`}
       >
         <span className="k">This page</span>
         <b>{loadedAt ? fmtAgo(new Date(loadedAt).toISOString(), now) : '—'}</b>

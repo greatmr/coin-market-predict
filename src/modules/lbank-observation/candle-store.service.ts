@@ -209,7 +209,8 @@ export class CandleStoreService {
             low: b.low.toFixed() as never,
             close: b.close.toFixed() as never,
             volume: b.volume.toFixed() as never,
-            fetchedAt: now,
+            // When the bar was actually stored, not the run's start (provenance of the minute cycle).
+            fetchedAt: new Date(Math.max(Date.now(), now.getTime())),
           })),
         )
         .orIgnore()

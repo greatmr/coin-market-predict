@@ -335,7 +335,12 @@ evidence around the signal. Rules, evidence and statuses: [lbank-spot-observatio
   without intake, no event in both trackers); the _LBank Spot observation_ page; `forward:legacy` for
   the legacy events still finishing. The legacy page disappears from the navigation by itself once
   every legacy event has a terminal outcome; its data and exports stay.
-- **Settings**: `LBANK_OBSERVATION_CRON` (15 min), `LBANK_SYNC_INTERVAL_MINUTES` (60),
+- **Settings**: `LBANK_OBSERVATION_CRON` (15 min full sweep), `LBANK_SPOT_MINUTE_CRON`
+  (`7 * * * * *`, the Spot minute cycle; empty disables it), `LBANK_SYNC_INTERVAL_MINUTES` (1; was 60 —
+  an `.env` that still sets 60 keeps hourly Spot fetches), `LBANK_MONTHLY_REQUEST_BUDGET` (400 000:
+  spread evenly per minute, it bounds the Spot cadence — see
+  [lbank-spot-observation.md § 7a](lbank-spot-observation.md#7a-spot-minute-cadence-2026-12-01-m022-adr-0015)),
+  `observation:cadence [--at ISO]` for the measured cadence,
   `LBANK_CANDLE_RETENTION_DAYS` (7: raw candles; older days are archived first, archives and
   trades are kept), `LBANK_API_BASE_URL` (`https://api.lbkex.com`), `LBANK_REQUESTS_PER_MINUTE`
   (60), `LBANK_OBSERVATION_ENABLED` (pause the job; events are still recorded).

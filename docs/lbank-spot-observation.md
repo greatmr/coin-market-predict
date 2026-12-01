@@ -212,13 +212,14 @@ the observation (trigger `lbank_observation_frozen`). Reasons are stable codes (
 
 ## 7. Collection job, storage and retention
 
-Every `LBANK_OBSERVATION_CRON` (15 min) under its own lease: (1) reconcile events without an
+The **full sweep** every `LBANK_OBSERVATION_CRON` (15 min), and in between the **Spot minute cycle**
+(§ 7a), under one lease: (1) reconcile events without an
 observation; (2) move rows of older rules to the current rules (audit row first, § 12); (3) establish
 missing starts from the server records (§ 2a); (4) for new observations, read LBank's Spot pair and
 Futures contract lists once and store each one's extract with CMC's Futures list as of t0; (5) per
 pair, fetch the missing candles from one hour before the earliest start still needed (at most every
-`LBANK_SYNC_INTERVAL_MINUTES`, every run while a reference is pending or a window needs its last
-candles; ≤ 8 pages per pair per run) and re-request known gaps; (6) check the trades of the minutes
+`LBANK_SYNC_INTERVAL_MINUTES`, 1 since 2026-12-01; ≤ 8 pages per pair per run) and, in the sweep,
+re-request known gaps; (6) check the trades of the minutes
 the rules ask for, in rounds (a carried-OPEN artefact leads to the next candidate), shared by the
 pair's observations; (7) recompute every unfinished observation and freeze terminal results; (8)
 archive and prune old candles. The run report says whether it fetched new data or only recomputed.
@@ -230,8 +231,8 @@ observation's start minute has closed (+ the 5 s closed-bar margin + 1 s), trigg
 16:07:07.554 (+0.660 s), observation committed 16:07:15.598, start minute checkable from 16:08:05, but
 the first check only at the 16:15:00 cron tick (run 152.8 s); the page then showed it only after the
 next hourly CMC batch or a manual reload (it reloaded on the CMC batch alone). Now the page polls
-`GET /api/observations/version` every 30 s and reloads when a run stored something new (since M020
-with a separate Futures token, § 13b). Trade checks
+`GET /api/observations/version` every 15 s (30 s before 2026-12-01) and reloads when a displayed
+value changed (Futures token since M020, § 13b; Spot token on `values_changed_at` since M022, § 7a). Trade checks
 record the moment the minute was actually read (`checked_at`; before 2026-11-27 it was the run's
 start). Which trade qualifies as the reference is unchanged.
 
@@ -261,6 +262,71 @@ per overlapping event. Measured on production candles (2026-11-25): 129 bytes pe
 instead of ≈ 43 MB a day raw; trade evidence ≈ 272 bytes per trade, about 4 checked minutes per
 observation. `0` keeps every raw candle. One-minute candles cannot establish the order of trades
 inside a minute (a future stop / target study needs the trades themselves; not implemented).
+
+## 7a. Spot minute cadence (2026-12-01, M022, ADR-0015)
+
+**Why Spot was ~41 min behind Futures** (operator report, 30 Nov 12:14 vs 12:55 Tehran = 08:44 vs
+09:25 UTC). Futures is sampled by its own 1-minute cron on the `prompt` lane. Spot candles were fetched
+only by the 15-minute job, and each pair at most every `LBANK_SYNC_INTERVAL_MINUTES` = 60 (sooner only
+while a reference was pending), so a pair's data-through moved in hourly steps and the oldest open
+window was 0–75 min behind (ADR-0013 measured ~60–75 min). A pair fetched by the 08:45 UTC run is
+through 08:44–08:45 until its next due run at ~09:45: 41 min behind at 09:25. That is the code path;
+the production run records for that instant are read with
+`observation:cadence --at 2026-11-30T09:25:00Z` (the per-pair "through at" column reconstructs each
+open window's data-through then, from when its candles were stored).
+
+**Minute cycle** (`LBANK_SPOT_MINUTE_CRON`, `7 * * * * *`: 7 s past each minute, after the minute
+that just closed is final under the 5 s closed-bar margin, judged by LBank's own server time in the
+response). Each cycle:
+
+1. sizes itself: an **allowance** of LBank requests = the smaller of the rate share
+   `(LBANK_REQUESTS_PER_MINUTE − 6) × 45 s / 60 s` and the budget share
+   `(LBANK_MONTHLY_REQUEST_BUDGET − used − 2 × minutes left) / minutes left` (the monthly budget is
+   spread evenly so it can never run out mid-month and stop the shared Futures sampler);
+2. serves pairs **reference searches first, then the stalest** `synced_until`; a pair is due only when
+   a whole minute closed since what LBank answered for it (no request otherwise);
+3. fetches **only the new minutes** from `synced_until` (one `kline.do` request per pair, shared by all
+   of the pair's events; each event applies its own start and end);
+4. checks the trades the rules need for those minutes (≤ 8 minutes per pair per cycle); a failed
+   check is asked again 1, 2, 4 … ≤ 30 min after its last attempt (the sweep still retries every gap
+   every 15 min until `end + 24 h`, unchanged);
+5. recomputes only pairs whose stored data changed or whose events have a clock-driven step (a pending
+   reference, an ended window, a never-evaluated row), and freezes terminal results the same way;
+6. stops sending after the allowance or 45 s; due pairs left are **deferred** and lead the next cycle
+   (stalest first), so a busy cycle never builds a growing backlog: one request catches up any number
+   of missed minutes (≤ 2000). Nothing is archived or re-requested as a gap in a minute cycle.
+
+A cycle that found nothing due writes no run row; others record `counts.cadence` (closed-through,
+allowance and what limited it, pairs due / fetched / deferred / evaluated, requests used, longest
+queue wait, first send and last receipt, Spot through over open windows, Futures observed-through,
+duration). Sweeps, manual and CLI runs keep their own rows as before; a sweep that finds the lease held
+runs right after the cycle that holds it.
+
+**Rules unchanged.** The reference is still the first verified trade at or after the start; extremes
+still need verified trades (a candle High / Low only locates candidates); silent minutes are
+zero-volume candles; gaps, coverage counters, `[start, end)`, FINAL eligibility and
+`OBSERVATION_RULES_VERSION` are untouched. Candles now record the moment they were stored
+(`fetched_at`; before 2026-12-01 the run's start).
+
+**Expected difference.** Spot data-through is the exclusive end of the last closed minute fetched
+(`…:MM:00`); Futures observed-through is when our latest minute sample's response arrived
+(`…:MM:00–02`). Right after a cycle they differ by about 0–2 s; just before the next cycle finishes,
+by about 60–70 s (one minute + 5 s margin + 2 s offset + the cycle's own time). More than that means
+Spot is a cycle or more behind; the page shows the remaining lag as closed minutes not yet fetched.
+
+**Capacity** (`sustainableCadenceMinutes`): a one-minute cadence needs about one candle request per
+active pair per minute plus the trade pages of that minute's candidates. With P open pairs:
+≈ (P + 10) requests / min and ≈ (P + 12) × 43 200 a month. With the defaults (60 / min, 400 000 a
+month) the budget share is ≈ 6 requests / min: ~6 pairs a minute, so with ~225 open pairs each pair
+advances about every 35–40 min, evenly, reference searches first. A true one-minute cadence for every
+pair needs `LBANK_REQUESTS_PER_MINUTE` ≥ P + 16 (LBank allows 1 200 / min) and a monthly budget of
+≈ (P + 12) × 43 200 (~10 M at 225 pairs). That is an operator decision (load on LBank's public API);
+`observation:cadence` shows the measured lag.
+
+**Page.** The Spot change token now moves only when a displayed Spot value changes (trigger-maintained
+`lbank_observation.values_changed_at`, M022), so a minute re-evaluation that changes nothing reloads
+nothing; the version read (every 15 s) also carries the open windows' Spot data-through and the last
+cycle, so the freshness bar updates without a reload. An open Details dialog reloads with the page.
 
 ## 8. Surfaces
 
@@ -333,6 +399,7 @@ job catches up later — candles and trades are historical). Never `db:revert` o
 | L7  | One-minute candles                              | cannot order trades inside a minute; only checked minutes have trades stored                                                                                      |
 | L8  | No LBank Futures history                        | Futures results exist only for windows sampled from their start (events after 2026-11-27's deploy); earlier ones are `HISTORY_UNAVAILABLE` for good (§ 13)       |
 | L9  | Futures snapshots are samples                   | a sampled trade's time is a range; highest / lowest are bounds; a sampler outage leaves a gap (shown as the longest gap) that no source can fill                  |
+| L10 | Spot cadence bounded by requests                | one `kline.do` request per pair per minute (no multi-pair candle route); below (P + 16) / min or (P + 12) × 43 200 / month the cadence stretches to ≈ P / allowance min (§ 7a) |
 
 ## 12. Rules history
 

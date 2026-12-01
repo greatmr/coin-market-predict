@@ -65,7 +65,8 @@ export const statusText = (map: StatusMap, key: string | null | undefined): stri
 
 /** Who started a run. */
 export const TRIGGER_TEXT: Record<string, string> = {
-  schedule: 'scheduled',
+  schedule: 'full sweep (scheduled)',
+  minute: 'Spot minute cycle',
   manual: 'started from the dashboard',
   cli: 'started from the command line',
   'follow-up': 'follow-up for a new reference',
