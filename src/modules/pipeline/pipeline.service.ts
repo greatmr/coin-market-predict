@@ -40,6 +40,7 @@ import { PipelineRun } from './entities/pipeline-run.entity.js';
 import { PipelineStage } from './entities/pipeline-stage.entity.js';
 import { LeaseService } from './lease.service.js';
 import { STAGES, type Stage, type StageProgress, progressBar } from './progress.js';
+import { publicationLatency, slowPublicationWarning } from './publication-latency.js';
 import { type PruneReport, RetentionService } from './retention.service.js';
 
 export { STAGES, progressBar };
@@ -718,6 +719,13 @@ export class PipelineService {
       // a fresh quote at once (rules lbank-futures-quote-1). Not awaited: publication and the rest
       // of the run never wait for LBank; the request's own send / receive times are recorded.
       this.futuresQuotes.onPublished(batchId!);
+      const latency = publicationLatency(batch.crawledAt, this.clock.now(), metrics);
+      metrics.publicationLatency = latency;
+      if (latency.slow) {
+        const warning = slowPublicationWarning(latency);
+        degraded.push(warning);
+        this.log.warn(warning);
+      }
       metrics.scan = {
         queueStatus: scan.queueStatus,
         counts: scan.counts,
