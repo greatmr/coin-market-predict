@@ -436,7 +436,8 @@ nothing is collected for it.
 - **Navigation.** Wheel or pinch zooms at the pointer, drag or a sideways swipe pans, the − + ‹ ›
   buttons and the keyboard (Shift + arrows pan, + − zoom, 0 fits, arrows step between observations)
   do the same; **Fit whole window** (or a double click) returns to the full available timeline. The
-  two charts share the horizontal range and keep their own price scales, rescaled to what is visible.
+  two charts share the horizontal range and keep their own price scales, rescaled to what is visible
+  (Futures: including the visible minutes' 1-minute candle highs and lows, § 13d).
   Long ranges draw, per pixel column, the first, lowest, highest and last point, so no extreme or gap
   is lost; markers are always exact.
 - **Gaps are drawn, never filled**: minutes without a candle (with the stored gap state) and spans

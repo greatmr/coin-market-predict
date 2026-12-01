@@ -557,6 +557,8 @@ function yRange(
   marks: Mark[],
   from: number,
   to: number,
+  /** Futures: the window's 1-minute candles, so a hovered minute's high / low band fits. */
+  candles: Map<number, CandleMinute> | null = null,
 ): [number, number] | null {
   let lo = Infinity;
   let hi = -Infinity;
@@ -567,6 +569,12 @@ function yRange(
   const r = sr ? visibleRange(sr, from, to) : null;
   if (sr && r) for (let i = r[0]; i <= r[1]; i++) take(sr.y[i]!);
   for (const m of marks) if (m.t >= from && m.t <= to) take(Number(m.price));
+  if (candles)
+    for (const c of candles.values())
+      if (c.fromMs + MIN > from && c.fromMs < to) {
+        take(Number(c.high));
+        take(Number(c.low));
+      }
   if (lo > hi) return null;
   const pad = hi > lo ? (hi - lo) * 0.1 : Math.abs(hi) * 0.002 || 1e-9;
   return [lo - pad, hi + pad];
@@ -644,7 +652,9 @@ function Stage({
   ] as const) {
     if (!venue) continue;
     const own = marks.filter((m) => m.venue === key);
-    const r = yRange(series, own, view.from, view.to) ?? [0, 1];
+    const r = yRange(series, own, view.from, view.to, key === 'futures' ? candleIdx : null) ?? [
+      0, 1,
+    ];
     const ticks = niceTicks(r[0], r[1], narrow ? 3 : 4);
     panels.push({
       key,
