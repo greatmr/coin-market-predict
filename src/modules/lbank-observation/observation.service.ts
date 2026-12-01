@@ -1,4 +1,5 @@
 import {
+  type BeforeApplicationShutdown,
   Inject,
   Injectable,
   Logger,
@@ -50,7 +51,9 @@ export type ObsRunTrigger = 'schedule' | 'manual' | 'cli' | 'follow-up' | 'minut
  * LBank never delays the hourly CMC run and vice versa.
  */
 @Injectable()
-export class ObservationService implements OnApplicationBootstrap, OnApplicationShutdown {
+export class ObservationService
+  implements OnApplicationBootstrap, BeforeApplicationShutdown, OnApplicationShutdown
+{
   private readonly log = new Logger(ObservationService.name);
   clock: Clock = systemClock;
   private running = false;
@@ -58,6 +61,8 @@ export class ObservationService implements OnApplicationBootstrap, OnApplication
   private followAt: number | null = null;
   /** A full sweep came due while another run held the lease: it runs right after that run. */
   private fullPending = false;
+  /** The lease holder of the run in progress (released on shutdown, see below). */
+  private holder: string | null = null;
 
   constructor(
     @InjectDataSource() private readonly db: DataSource,
@@ -93,6 +98,18 @@ export class ObservationService implements OnApplicationBootstrap, OnApplication
     });
     this.registry.addCronJob(MINUTE_CRON_NAME, minute);
     this.log.log(`LBank Spot minute cycle "${this.cfg.LBANK_SPOT_MINUTE_CRON}" UTC`);
+  }
+
+  /**
+   * A restart usually lands inside a minute cycle (they run :07–:52): release the lease while the
+   * database is still open, or the next process would skip every cycle until its TTL (15 min) ran out.
+   * The run in progress ends with this process; only one instance runs (compose stops it first).
+   */
+  async beforeApplicationShutdown() {
+    for (const name of [CRON_NAME, MINUTE_CRON_NAME])
+      if (this.registry.doesExist('cron', name)) void this.registry.getCronJob(name).stop();
+    const holder = this.holder;
+    if (holder) await this.leases.release(OBSERVATION_LEASE, holder).catch(() => undefined);
   }
 
   onApplicationShutdown() {
@@ -195,6 +212,7 @@ export class ObservationService implements OnApplicationBootstrap, OnApplication
     if (!(await this.leases.acquire(OBSERVATION_LEASE, holder, LEASE_TTL_MS)))
       return { skipped: 'another instance holds the observation lease' };
     this.running = true;
+    this.holder = holder;
     const beat = setInterval(
       () =>
         void this.leases.heartbeat(OBSERVATION_LEASE, holder, LEASE_TTL_MS).catch(() => undefined),
@@ -205,6 +223,7 @@ export class ObservationService implements OnApplicationBootstrap, OnApplication
     } finally {
       clearInterval(beat);
       this.running = false;
+      this.holder = null;
       await this.leases.release(OBSERVATION_LEASE, holder).catch(() => undefined);
       if (trigger !== 'cli') await this.nudge().catch(() => undefined);
       if (this.fullPending && trigger !== 'schedule') {

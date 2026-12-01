@@ -2461,6 +2461,45 @@ describe('Spot minute cadence (docs § 7a)', () => {
     expect(t2.every(([, x]) => x === '06:33' || x === '06:34')).toBe(true);
   }
 
+  it('a restart in the middle of a cycle releases the lease, so the next process is not locked out', async () => {
+    await setCutover();
+    await intake(row(2, 'def', 1, '2030-01-02T06:07:00Z'), {
+      scanCommitAt: '2030-01-02T06:07:04.500Z',
+    });
+    const svc = app.get(ObservationService);
+    const clock = svc.clock;
+    const klines = lbank.klines.bind(lbank);
+    let entered!: () => void;
+    let open!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    const gate = new Promise<void>((r) => (open = r));
+    lbank.klines = async (...a: Parameters<FakeLbank['klines']>) => {
+      entered();
+      await gate;
+      return klines(...a);
+    };
+    lbank.nowMs = t('2030-01-02T06:09:07Z').getTime();
+    svc.clock = { now: () => t('2030-01-02T06:09:07Z') };
+    const leases = async () =>
+      (
+        (await db.query(
+          `SELECT count(*)::int AS n FROM job_lease WHERE name = 'lbank-observation'`,
+        )) as Array<{ n: number }>
+      )[0]!.n;
+    try {
+      const run = svc.runNow('minute');
+      await inside; // the cycle holds the lease and waits on LBank
+      expect(await leases()).toBe(1);
+      await svc.beforeApplicationShutdown();
+      expect(await leases()).toBe(0);
+      open();
+      await run;
+    } finally {
+      lbank.klines = klines;
+      svc.clock = clock;
+    }
+  });
+
   it('change token: a re-evaluation that changes nothing keeps it; a new closed minute moves it', async () => {
     await setCutover();
     await intake(row(2, 'def', 1, '2030-01-02T06:07:00Z'), {

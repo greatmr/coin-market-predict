@@ -1,4 +1,5 @@
 import {
+  type BeforeApplicationShutdown,
   Inject,
   Injectable,
   Logger,
@@ -77,10 +78,14 @@ interface OpenRow {
  * lease; it never writes a Spot row and never reads a Spot price.
  */
 @Injectable()
-export class FuturesSamplerService implements OnApplicationBootstrap, OnApplicationShutdown {
+export class FuturesSamplerService
+  implements OnApplicationBootstrap, BeforeApplicationShutdown, OnApplicationShutdown
+{
   private readonly log = new Logger(FuturesSamplerService.name);
   clock: Clock = systemClock;
   private running = false;
+  /** The lease holder of the tick in progress (released on shutdown). */
+  private holder: string | null = null;
   /** Recent stored responses (each with its request id), newest last. */
   private buffer: PolledResponse[] = [];
 
@@ -115,6 +120,17 @@ export class FuturesSamplerService implements OnApplicationBootstrap, OnApplicat
     this.log.log(`LBank Futures sampler "${this.cfg.LBANK_FUTURES_SAMPLE_CRON}" UTC`);
   }
 
+  /**
+   * Release the lease of a tick in progress while the database is still open: a restart during a
+   * tick otherwise left it held for its TTL and the next process skipped every sample until then
+   * (2026-12-01 deploy: no samples 08:50–08:53).
+   */
+  async beforeApplicationShutdown() {
+    if (this.registry.doesExist('cron', CRON_NAME)) void this.registry.getCronJob(CRON_NAME).stop();
+    const holder = this.holder;
+    if (holder) await this.leases.release(FUTURES_LEASE, holder).catch(() => undefined);
+  }
+
   onApplicationShutdown() {
     if (this.registry.doesExist('cron', CRON_NAME)) void this.registry.getCronJob(CRON_NAME).stop();
   }
@@ -140,10 +156,12 @@ export class FuturesSamplerService implements OnApplicationBootstrap, OnApplicat
     if (!(await this.leases.acquire(FUTURES_LEASE, holder, LEASE_TTL_MS)))
       return { skipped: 'another instance holds the Futures sampler lease' };
     this.running = true;
+    this.holder = holder;
     try {
       return await this.run();
     } finally {
       this.running = false;
+      this.holder = null;
       await this.leases.release(FUTURES_LEASE, holder).catch(() => undefined);
     }
   }
