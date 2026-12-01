@@ -54,6 +54,7 @@ import { ObservationIntakeService } from './observation-intake.service.js';
 import { ObservationReadService } from './observation-read.service.js';
 import { ObservationUpdateService } from './observation-update.service.js';
 import { ObservationService } from './observation.service.js';
+import { PricePathService } from './price-path.service.js';
 import { SpotQuoteService } from './spot-quote.service.js';
 import { TradeStoreService } from './trade-store.service.js';
 
@@ -155,6 +156,7 @@ export function createLbankSource(
     FuturesSamplerService,
     FuturesQuoteService,
     SpotQuoteService,
+    PricePathService,
   ],
   exports: [
     FuturesSamplerService,
@@ -162,6 +164,7 @@ export function createLbankSource(
     ObservationIntakeService,
     ObservationReadService,
     ObservationService,
+    PricePathService,
     LBANK_MARKET_SOURCE,
   ],
 })

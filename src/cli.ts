@@ -37,6 +37,13 @@ import {
 import { ObservationReadService } from './modules/lbank-observation/observation-read.service.js';
 import { ObservationService } from './modules/lbank-observation/observation.service.js';
 import {
+  pricePathAudit,
+  renderPricePath,
+  renderPricePathAudit,
+} from './modules/lbank-observation/price-path-audit.js';
+import { PATH_RANGES, type PathRange } from './modules/lbank-observation/price-path.js';
+import { PricePathService } from './modules/lbank-observation/price-path.service.js';
+import {
   renderTimeToHighAudit,
   timeToHighAudit,
 } from './modules/lbank-observation/time-to-high-audit.js';
@@ -118,6 +125,15 @@ const HELP = `Coins Predicts CLI — Two-Tier VMC strategy (docs/strategy-two-ti
                                CSV), resting on the earliest stored evidence of the highest inside
                                its own window; lists the events where it cannot be established
                                (exit 1 when a value is not reliable)
+  observation:path (--id OBSERVATION_ID | --latest) [--range 15m|1h|24h|all] [--json]
+                               Read-only: the Details chart data of one event (default range 1h): each
+                               venue's stored points from its own window start through its
+                               data-through, its reference / highest / lowest, and gaps
+  observation:path-check [--json]
+                               Read-only check of every event's Details price path: which events have a
+                               Spot path, a Futures path, both or neither (with reasons), and whether
+                               each drawn series agrees with the stored reference, highest, lowest and
+                               data-through inside its own window (exit 1 on a disagreement)
 
   Storage (docs/operator-guide.md § Storage cleanup; take a backup before --apply)
   storage:prune [--apply] [--vacuum]
@@ -670,6 +686,53 @@ async function main() {
           cfg.DATA_SOURCE,
         );
         out(process.argv.includes('--json') ? a : renderTimeToHighAudit(a));
+        if (!a.ok) process.exitCode = 1;
+        break;
+      }
+      case 'observation:path': {
+        const range = (arg('--range') ?? '1h') as PathRange;
+        const db = ctx.get(DataSource);
+        let id = arg('--id');
+        if (process.argv.includes('--latest'))
+          id = (
+            (await db.query(
+              `SELECT id FROM lbank_observation WHERE provider_id = $1 AND observation_start IS NOT NULL
+                ORDER BY observation_start DESC, id LIMIT 1`,
+              [cfg.DATA_SOURCE],
+            )) as Array<{ id: string }>
+          )[0]?.id;
+        if (!id || !/^[0-9a-f-]{36}$/i.test(id) || !PATH_RANGES.includes(range)) {
+          process.stderr.write(
+            'usage: observation:path (--id OBSERVATION_ID | --latest) [--range 15m|1h|24h|all] [--json]\n',
+          );
+          process.exitCode = 2;
+          break;
+        }
+        const v = await ctx.get(PricePathService).path(id, range);
+        if (!v) {
+          process.stderr.write(`no observation ${id}\n`);
+          process.exitCode = 1;
+          break;
+        }
+        if (process.argv.includes('--json')) {
+          out(v);
+          break;
+        }
+        const [e] = (await db.query(
+          `SELECT e.symbol, e.star_count FROM lbank_observation o JOIN lbank_obs_event e ON e.id = o.event_id
+            WHERE o.id = $1`,
+          [id],
+        )) as Array<{ symbol: string; star_count: number }>;
+        out(`observation ${id}\n${renderPricePath(v, e?.symbol ?? '?', e?.star_count ?? 0)}`);
+        break;
+      }
+      case 'observation:path-check': {
+        const a = await pricePathAudit(
+          ctx.get(DataSource),
+          ctx.get(PricePathService),
+          cfg.DATA_SOURCE,
+        );
+        out(process.argv.includes('--json') ? a : renderPricePathAudit(a));
         if (!a.ok) process.exitCode = 1;
         break;
       }

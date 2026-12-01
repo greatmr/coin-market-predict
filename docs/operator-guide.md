@@ -322,7 +322,8 @@ evidence around the signal. Rules, evidence and statuses: [lbank-spot-observatio
 
 - **LBank Spot** page: only the table and its filters; each row shows its status with the reasons in
   words, its coverage and data freshness, review flags (delayed reference, thin-market extreme,
-  CMC deviation, old mapping) and _Details_ with every piece of evidence; when the same coin's
+  CMC deviation, old mapping) and _Details_ with the Spot and Futures price-path charts from t = 0
+  ([lbank-spot-observation.md § 8a](lbank-spot-observation.md)) and every piece of evidence; when the same coin's
   windows overlap, an _N overlapping_ button lists those events. The summary (cutover, Final-only
   statistics by stars and Spot / Futures class, data freshness, the legacy wind-down), _Export CSV_
   and _Update now_ (which says whether it fetched new data or only recomputed) are on the **Data**
@@ -334,7 +335,8 @@ evidence around the signal. Rules, evidence and statuses: [lbank-spot-observatio
 - **Daily check**: `observation:status` (and `observation:check` after each day: routing ok, no batch
   without intake, no event in both trackers; `observation:time-to-high` after a deploy: every event's
   time to observed high served the same everywhere and backed by its stored evidence, with the events
-  where it cannot be established); the _LBank Spot observation_ page; `forward:legacy` for
+  where it cannot be established; `observation:path-check` after a deploy: every event's Details price
+  path agrees with its stored values, with the counts of events charted on both venues, one or none); the _LBank Spot observation_ page; `forward:legacy` for
   the legacy events still finishing. The legacy page disappears from the navigation by itself once
   every legacy event has a terminal outcome; its data and exports stay.
 - **Settings**: `LBANK_OBSERVATION_CRON` (15 min full sweep), `LBANK_SPOT_MINUTE_CRON`

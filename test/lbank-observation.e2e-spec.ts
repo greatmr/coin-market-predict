@@ -57,6 +57,12 @@ import {
   OBSERVATION_RULES_VERSION,
 } from '../src/modules/lbank-observation/observation.constants.js';
 import { ObservationService } from '../src/modules/lbank-observation/observation.service.js';
+import { pricePathAudit } from '../src/modules/lbank-observation/price-path-audit.js';
+import { MAX_TRADES, type PathRange } from '../src/modules/lbank-observation/price-path.js';
+import {
+  PricePathService,
+  type PricePathView,
+} from '../src/modules/lbank-observation/price-path.service.js';
 import {
   BUDGET_RESERVE_PER_MINUTE,
   cycleAllowance,
@@ -2955,5 +2961,629 @@ describe('time to observed high (docs § 5a)', () => {
     audit = await timeToHighAudit(db, read(), P);
     expect(audit.ok).toBe(true);
     expect(audit.futures).toMatchObject({ available: 2, settled: 2, provisional: 0 });
+  });
+});
+
+describe('price path for the Details charts (docs § 8a)', () => {
+  const cfg = () => app.get<AppConfig>(APP_CONFIG);
+  const paths = () => app.get(PricePathService);
+  const read = () => app.get(ObservationReadService);
+  const quotes = () => app.get(FuturesQuoteService);
+  const sampler = () => app.get(FuturesSamplerService);
+  let budget = 0;
+  beforeAll(() => {
+    budget = cfg().LBANK_MONTHLY_REQUEST_BUDGET;
+  });
+  beforeEach(() => {
+    // Minute cycles: a budget large enough that the rate share decides.
+    cfg().LBANK_MONTHLY_REQUEST_BUDGET = 1e12;
+    sampler().clearBuffer();
+  });
+  afterAll(() => {
+    cfg().LBANK_MONTHLY_REQUEST_BUDGET = budget;
+  });
+  const at = (msAt: number) => {
+    lbank.nowMs = msAt;
+    const clock = { now: () => new Date(lbank.nowMs) };
+    quotes().clock = clock;
+    sampler().clock = clock;
+  };
+  const tick = async (msAt: number) => {
+    at(msAt);
+    return sampler().tick();
+  };
+  /** The Futures request fired at the publication of the coin's batch. */
+  const publish = async (msAt: number, cmcId: number, stars?: number) => {
+    at(msAt);
+    const e = await db
+      .getRepository(ObsEvent)
+      .findOneByOrFail(stars ? { cmcId, starCount: stars } : { cmcId });
+    await quotes().capture(e.sourceBatchId, 'PUBLICATION', 99); // 99: no automatic retry in tests
+  };
+  const iso = (x: number) => new Date(x).toISOString();
+  const floorMin = (x: number) => Math.floor(x / MIN) * MIN;
+  const ceilMin = (x: number) => Math.ceil(x / MIN) * MIN;
+  const pathOf = async (id: string, range: PathRange, nowMs: number, allPoints = false) =>
+    (await app.get(PricePathService).path(id, range, new Date(nowMs), { allPoints }))!;
+
+  /** Each marker of a path is the stored value the Details view shows: one record behind both. */
+  async function matchesDetail(id: string, p: PricePathView) {
+    const d = (await read().detail(id))!;
+    expect(p.spot.status).toBe(d.status);
+    expect(p.spot.dataThrough).toBe(d.freshness.dataThrough);
+    if (p.spot.reference)
+      expect(d.reference).toMatchObject({ status: 'VERIFIED', ...p.spot.reference });
+    else expect(d.reference.status).not.toBe('VERIFIED');
+    expect(p.spot.highest).toEqual(d.highest);
+    expect(p.spot.lowest).toEqual(d.lowest);
+    expect(p.spot.order).toBe(d.order);
+    expect(p.spot.extremesProven).toBe(d.extremesProven);
+    const f = d.futuresSampled;
+    expect(p.futures.status).toBe(f?.status ?? null);
+    if (f?.method !== 'OBSERVED_QUOTE') return;
+    expect(p.futures.observedThrough).toBe(f.observedThrough);
+    if (p.futures.reference) expect(f.quote).toMatchObject(p.futures.reference);
+    else expect(f.quote).toBeNull();
+    expect(p.futures.highest).toEqual(f.highest);
+    expect(p.futures.lowest).toEqual(f.lowest);
+  }
+
+  it('a newly published event: from nothing after t = 0 to the first observed quote, verified trades and candles, each venue on its own clock', async () => {
+    await setCutover();
+    await futuresList('2030-01-01T20:00:00Z'); // CMC: ABCUSDT is CMC id 1 (URL-pinned)
+    const S = t('2030-01-02T00:15:32.457Z').getTime(); // the scan commit: t = 0
+    const sm = floorMin(S);
+    // The start minute: a trade before t = 0 (never on the chart), then the reference.
+    minute('abc_usdt', sm, [
+      [10_000, '7'],
+      [40_123, '1.01', '3'],
+    ]);
+    minute('abc_usdt', sm + MIN, [
+      [5_000, '1.05'],
+      [50_000, '0.98'],
+    ]);
+    minute('abc_usdt', sm + 2 * MIN, [[20_000, '1.08']]);
+    lbank.futuresPath.set('ABCUSDT', [
+      { atMs: S - 30_000, price: '1.020', turnover: '100' },
+      { atMs: S + 90_000, price: '1.03', turnover: '101' },
+      { atMs: S + 150_000, price: '0.995', turnover: '102' },
+    ]);
+    lbank.futuresLatencyMs = 400;
+    await intake(row(1, 'abc', 2, '2030-01-02T00:07:00.078Z', { price: new D('1.003') }), {
+      scanCommitAt: '2030-01-02T00:15:32.457Z',
+    });
+    const id = (await obsOf(1)).id;
+
+    // Published, nothing observed yet: no path on either venue (never a placeholder).
+    const p0 = await pathOf(id, '1h', S + 200);
+    expect(p0.window).toEqual({ start: iso(S), end: iso(S + 168 * H) });
+    expect(p0.domain).toEqual({ from: iso(S), to: iso(S + H) });
+    expect([p0.bucketMs, p0.windowOpen]).toEqual([MIN, true]);
+    expect(p0.spot).toMatchObject({
+      available: false,
+      reason: 'NO_DATA_YET',
+      dataThrough: null,
+      reference: null,
+      buckets: [],
+      trades: null,
+      gaps: [],
+    });
+    expect(p0.futures).toMatchObject({
+      available: false,
+      reason: 'NO_FUTURES_ROW',
+      points: null,
+      buckets: null,
+    });
+
+    // The publication request: its quote is the only Futures point (sent after t = 0); no Spot yet.
+    await publish(S + 10, 1);
+    const p1 = await pathOf(id, '1h', S + 1_000);
+    expect(p1.futures).toMatchObject({
+      available: true,
+      reason: null,
+      method: 'OBSERVED_QUOTE',
+      status: 'ACTIVE',
+      contract: 'ABCUSDT',
+      observedThrough: iso(S + 410),
+      reference: {
+        price: '1.02',
+        observedAt: iso(S + 410),
+        requestStartedAt: iso(S + 10),
+        delayMs: 410,
+        source: 'PUBLICATION',
+      },
+      buckets: null,
+      gaps: [],
+    });
+    expect(p1.futures.points!.map((x) => [x.t, x.s, x.p, x.src])).toEqual([
+      [S + 410, S + 10, '1.02', 'PUBLICATION'],
+    ]);
+    expect(p1.spot).toMatchObject({ available: false, reason: 'NO_DATA_YET' });
+    await matchesDetail(id, p1);
+
+    // A minute tick, then the Spot minute cycle once the start minute has closed.
+    await tick(sm + MIN + 300); // 00:16:00.300: still the pre-move price
+    await minuteCycle('2030-01-02T00:16:07Z');
+    const p2 = await pathOf(id, '1h', t('2030-01-02T00:16:10Z').getTime());
+    expect(p2.spot).toMatchObject({
+      available: true,
+      reason: null,
+      dataThrough: '2030-01-02T00:16:00.000Z',
+      reference: {
+        price: '1.01',
+        at: '2030-01-02T00:15:40.123Z',
+        tradeId: `abc_usdt-${sm}-1`,
+        delayMs: 7_666,
+      },
+      drawFrom: '2030-01-02T00:16:00.000Z',
+      drawBasis: 'REFERENCE_MINUTE',
+      buckets: [], // the start minute is never a candle: its candle also holds the pre-start 7
+      gaps: [],
+    });
+    // Only the trades at or after t = 0, at their exact times: the pre-start trade never appears.
+    expect(p2.spot.trades).toEqual([{ t: sm + 40_123, p: '1.01', q: '3', id: `abc_usdt-${sm}-1` }]);
+    expect(p2.spot.tradesInRange).toBe(1);
+    expect(p2.futures.points!.map((x) => [x.t, x.p, x.src])).toEqual([
+      [S + 410, '1.02', 'PUBLICATION'],
+      [sm + MIN + 700, '1.02', 'TICK'],
+    ]);
+    expect(p2.futures.observedThrough).toBe(iso(sm + MIN + 700));
+    await matchesDetail(id, p2);
+
+    // The next minutes: Futures moves up then down; Spot fetches each newly closed minute.
+    await tick(sm + 2 * MIN + 5_000); // 00:17:05 → 1.03
+    await minuteCycle('2030-01-02T00:17:07Z');
+    await tick(sm + 3 * MIN + 5_000); // 00:18:05 → 0.995
+    await minuteCycle('2030-01-02T00:18:07Z');
+    await minuteCycle('2030-01-02T00:19:07Z');
+    const p3 = await pathOf(id, '1h', t('2030-01-02T00:19:10Z').getTime());
+    expect(p3.spot.dataThrough).toBe('2030-01-02T00:19:00.000Z');
+    expect(p3.spot.buckets.map((b) => [iso(b.t), b.o, b.h, b.l, b.c, b.v, b.n, b.traded])).toEqual([
+      ['2030-01-02T00:16:00.000Z', '1', '1.05', '0.98', '0.98', '2', 1, 1],
+      ['2030-01-02T00:17:00.000Z', '1', '1.08', '1.08', '1.08', '1', 1, 1],
+      ['2030-01-02T00:18:00.000Z', '1', '1', '1', '1', '5', 1, 1],
+    ]);
+    expect(p3.spot).toMatchObject({
+      highest: { price: '1.08', at: '2030-01-02T00:17:20.000Z' },
+      lowest: { price: '0.98', at: '2030-01-02T00:16:50.000Z' },
+      order: 'LOW_FIRST',
+      beyond: [],
+    });
+    // Verified trades: all at or after t = 0, by time, the three markers among them.
+    const tr = p3.spot.trades!;
+    expect(tr.every((x) => x.t >= S)).toBe(true);
+    expect(tr.map((x) => x.t)).toEqual([...tr.map((x) => x.t)].sort((a, b) => a - b));
+    expect(tr.some((x) => x.id === `abc_usdt-${sm}-0`)).toBe(false);
+    for (const mk of [p3.spot.reference!, p3.spot.highest!, p3.spot.lowest!])
+      expect(tr).toContainEqual(
+        expect.objectContaining({ id: mk.tradeId, t: Date.parse(mk.at), p: mk.price }),
+      );
+    // Futures: every observation after t = 0, by receipt; the extremes are the stored observed values.
+    expect(p3.futures.points!.map((x) => [x.t, x.p])).toEqual([
+      [S + 410, '1.02'],
+      [sm + MIN + 700, '1.02'],
+      [sm + 2 * MIN + 5_400, '1.03'],
+      [sm + 3 * MIN + 5_400, '0.995'],
+    ]);
+    expect(p3.futures.points!.every((x) => x.s >= S)).toBe(true);
+    expect(p3.futures).toMatchObject({
+      highest: { price: '1.03', observedAt: iso(sm + 2 * MIN + 5_400) },
+      lowest: { price: '0.995', observedAt: iso(sm + 3 * MIN + 5_400) },
+      observedThrough: iso(sm + 3 * MIN + 5_400),
+      gaps: [],
+    });
+    // Two venues, two references: different prices at different instants.
+    expect([p3.spot.reference!.price, p3.futures.reference!.price]).toEqual(['1.01', '1.02']);
+    expect(p3.spot.reference!.at).not.toBe(p3.futures.reference!.observedAt);
+    // Data-through moved on both venues, each on its own clock.
+    expect(Date.parse(p3.spot.dataThrough!)).toBeGreaterThan(Date.parse(p2.spot.dataThrough!));
+    expect(Date.parse(p3.futures.observedThrough!)).toBeGreaterThan(
+      Date.parse(p2.futures.observedThrough!),
+    );
+    await matchesDetail(id, p3);
+  });
+
+  it('overlapping events of one coin share the stored series, each read from its own start: nothing from the earlier event or an older snapshot', async () => {
+    await setCutover();
+    await futuresList('2030-01-01T20:00:00Z');
+    const SA = t('2030-01-02T00:15:32.457Z').getTime();
+    const SB = t('2030-01-02T06:07:05.457Z').getTime();
+    lbank.futuresPath.set('ABCUSDT', [
+      { atMs: SA - 1, price: '1', turnover: '5' },
+      { atMs: SB + 30 * MIN, price: '1.3', turnover: '6' },
+    ]);
+    await intake(row(1, 'abc', 3, '2030-01-02T00:07:00.078Z'), {
+      scanCommitAt: '2030-01-02T00:15:32.457Z',
+    });
+    await publish(SA + 10, 1, 3);
+    await tick(SA + MIN);
+    await intake(row(1, 'abc', 2, '2030-01-02T06:07:00.000Z'), {
+      scanCommitAt: '2030-01-02T06:07:05.457Z',
+    });
+    // A tick 200 ms before B's start stores LBank's snapshot of that second (A needs the contract);
+    // B's publication request in the same second gets the same snapshot, so its own row is not stored.
+    await tick(SB - 200);
+    await publish(SB + 10, 1, 2);
+    await tick(SB + MIN);
+    await tick(SB + 2 * MIN);
+    await runJob('2030-01-02T06:20:00Z');
+    const [a, b] = [(await obsOf(1, 3)).id, (await obsOf(1, 2)).id];
+    const now = t('2030-01-02T06:20:10Z').getTime();
+    const pa = await pathOf(a, 'all', now, true);
+    const pb = await pathOf(b, 'all', now, true);
+    expect(pb.domain).toEqual({ from: iso(SB), to: iso(SB + 15 * MIN) });
+
+    // Futures: A's path holds the tick sent 200 ms before B's start; B's never does.
+    expect(pa.futures.points!.some((x) => x.s === SB - 200)).toBe(true);
+    expect(pb.futures.points!.every((x) => x.s >= SB && x.t >= SB)).toBe(true);
+    expect(pb.futures.points!.map((x) => [x.t, x.src])).toEqual([
+      [SB + 10, 'PUBLICATION'],
+      [SB + MIN, 'TICK'],
+      [SB + 2 * MIN, 'TICK'],
+    ]);
+    // B's first observed quote is on its path although another request stored that snapshot first.
+    const refPoll = pb.futures.reference!.pollId;
+    expect(pb.futures.points![0]!.poll).toBe(refPoll);
+    const own = await db.query(
+      `SELECT count(*)::int AS n FROM lbank_futures_sample WHERE poll_id = $1`,
+      [refPoll],
+    );
+    expect(own[0].n).toBe(0);
+
+    // Spot: one stored series, each path from its own start.
+    for (const [p, S] of [
+      [pa, SA],
+      [pb, SB],
+    ] as const) {
+      expect(p.spot.available).toBe(true);
+      expect(Date.parse(p.spot.reference!.at)).toBeGreaterThanOrEqual(S);
+      expect(p.spot.buckets.length).toBeGreaterThan(0);
+      expect(p.spot.buckets.every((x) => x.t >= S)).toBe(true);
+      expect(p.spot.gaps.every((g) => g.from >= floorMin(S))).toBe(true);
+    }
+    expect(pa.spot.reference!.at).toBe('2030-01-02T00:16:30.000Z'); // its start minute traded only before
+    expect(pb.spot.reference!.at).toBe('2030-01-02T06:07:30.000Z');
+    expect(pb.spot.buckets[0]!.t).toBe(ceilMin(SB));
+    expect(pb.spot.trades!.length).toBeGreaterThan(0);
+    expect(pb.spot.trades!.every((x) => x.t >= SB)).toBe(true);
+    await matchesDetail(a, pa);
+    await matchesDetail(b, pb);
+  });
+
+  it('extremes in time order from the trades’ own times: lowest first, highest first, and one millisecond left unresolved', async () => {
+    await setCutover();
+    const t0 = '2030-01-02T00:07:00Z';
+    const commit = '2030-01-02T00:07:05.000Z';
+    const sm = t(t0).getTime();
+    const mm = (k: number) => sm + k * MIN;
+    minute('abc_usdt', mm(2), [[10_000, '0.90']]);
+    minute('abc_usdt', mm(4), [[20_000, '1.20']]);
+    minute('def_usdt', mm(2), [[15_000, '1.30']]);
+    minute('def_usdt', mm(5), [[25_000, '0.85']]);
+    minute('mno_usdt', mm(3), [
+      [12_000, '1.40'],
+      [12_000, '0.70'],
+    ]);
+    await intake(row(1, 'abc', 1, t0), { scanCommitAt: commit });
+    await intake(row(2, 'def', 1, t0), { scanCommitAt: commit });
+    await intake(row(6, 'mno', 1, t0), { scanCommitAt: commit });
+    await runJob('2030-01-02T00:30:00Z');
+    const now = t('2030-01-02T00:30:10Z').getTime();
+    const cases = [
+      [1, 'LOW_FIRST', mm(4) + 20_000, mm(2) + 10_000],
+      [2, 'HIGH_FIRST', mm(2) + 15_000, mm(5) + 25_000],
+      [6, 'SAME_MS', mm(3) + 12_000, mm(3) + 12_000],
+    ] as const;
+    for (const [cmcId, order, hiAt, loAt] of cases) {
+      const id = (await obsOf(cmcId)).id;
+      const p = await pathOf(id, '1h', now);
+      expect(p.spot.order).toBe(order);
+      // Each marker sits at its own trade's time, so the order shows on the time axis.
+      expect([Date.parse(p.spot.highest!.at), Date.parse(p.spot.lowest!.at)]).toEqual([hiAt, loAt]);
+      if (order === 'LOW_FIRST') expect(loAt).toBeLessThan(hiAt);
+      if (order === 'HIGH_FIRST') expect(hiAt).toBeLessThan(loAt);
+      for (const mk of [p.spot.highest!, p.spot.lowest!])
+        expect(p.spot.trades).toContainEqual(
+          expect.objectContaining({ id: mk.tradeId, t: Date.parse(mk.at), p: mk.price }),
+        );
+      await matchesDetail(id, p);
+    }
+    // Two different trades in one millisecond: same instant, order unknown (LBank's list order unused).
+    const same = await pathOf((await obsOf(6)).id, '1h', now);
+    expect(same.spot.highest!.tradeId).not.toBe(same.spot.lowest!.tradeId);
+    expect(same.spot.highest!.at).toBe(same.spot.lowest!.at);
+  });
+
+  it('gaps and unavailable venues are shown as such, with reasons; the read-only audit agrees with every stored value', async () => {
+    await setCutover();
+    // CMC's LBank Futures list as of the crawl: ABCUSDT is CMC id 1, DEFUSDT CMC id 2 (URL-pinned).
+    const perp = (sym: string, cmcId: number) => ({
+      exchange: 'lbank',
+      exchangeName: 'LBank',
+      marketPair: `${sym}/USDT`,
+      category: 'perpetual',
+      baseSymbol: sym,
+      baseCurrencyId: cmcId,
+      quoteSymbol: 'USDT',
+      quoteCurrencyId: 825,
+      volumeUsd: null,
+      volumePercent: null,
+      priceUsd: null,
+      lastUpdated: null,
+      marketUrl: `https://www.lbank.com/futures/${sym.toLowerCase()}usdt/`,
+      tradingStatus: null,
+      type: 'cex',
+      flags: [],
+    });
+    await db.getRepository(VenueCrawl).save(
+      db.getRepository(VenueCrawl).create({
+        providerId: P,
+        kind: 'lbank_futures_pairs',
+        cmcId: null,
+        batchId: null,
+        startedAt: t('2030-01-01T20:00:00Z'),
+        finishedAt: t('2030-01-01T20:00:05Z'),
+        status: 'COMPLETE',
+        expectedCount: 2,
+        fetchedCount: 2,
+        requests: 1,
+        pairs: [perp('ABC', 1), perp('DEF', 2)],
+        summary: null,
+        source: 'test',
+        sourceParams: {},
+        responseSha256: ['test'],
+        error: null,
+        notes: [],
+      }),
+    );
+    const S = t('2030-01-02T00:07:05.000Z').getTime();
+    const mm = (k: number) => floorMin(S) + k * MIN;
+    lbank.futuresPath.set('ABCUSDT', [{ atMs: S - 1, price: '1.02', turnover: '5' }]);
+    lbank.futuresPath.set('DEFUSDT', [{ atMs: S - 1, price: '5.5', turnover: '5' }]);
+    lbank.gaps.set('abc_usdt', [[mm(5), mm(7)]]); // LBank answers without these two candles
+    lbank.unsupported.add('def_usdt'); // 10008: no Spot data at all
+    lbank.unsupported.add('xyz_usdt');
+    lbank.quiet.set('mno_usdt', [[mm(0), mm(3)]]); // silent until the reference at 00:10:30
+    const t0 = '2030-01-02T00:07:00Z';
+    for (const [cmcId, sym] of [
+      [1, 'abc'],
+      [2, 'def'],
+      [3, 'thin'],
+      [6, 'mno'],
+      [7, 'xyz'],
+    ] as const)
+      await intake(row(cmcId, sym, 1, t0), { scanCommitAt: '2030-01-02T00:07:05.000Z' });
+    // thin: a Futures row of the earlier method (rules lbank-futures-sampled-1), already terminal.
+    await db.getRepository(FuturesObservation).save(
+      db.getRepository(FuturesObservation).create({
+        observationId: (await obsOf(3)).id,
+        providerId: P,
+        rulesVersion: 'lbank-futures-sampled-1',
+        mappingStatus: 'OK',
+        contract: 'THINUSDT',
+        status: 'HISTORY_UNAVAILABLE',
+        reasons: ['HISTORY_UNAVAILABLE'],
+        fold: emptyFold() as never,
+        finalizedAt: new Date(S + MIN),
+      }),
+    );
+    await publish(S + 10, 1);
+    const T1 = mm(1) + 300; // 00:08:00.300
+    await tick(T1);
+    await tick(T1 + MIN);
+    // the 00:10 tick never ran
+    await tick(T1 + 3 * MIN);
+    await runJob('2030-01-02T01:00:00Z');
+    const now = t('2030-01-02T01:00:30Z').getTime();
+    const idOf = async (c: number) => (await obsOf(c)).id;
+    const [abc, def, thin, mno, xyz] = await Promise.all(
+      [1, 2, 3, 6, 7].map(async (c) => pathOf(await idOf(c), '1h', now)),
+    );
+
+    // Missing candles: a gap with the stored state, never a drawn price.
+    expect(abc!.spot.gaps).toEqual([{ from: mm(5), to: mm(7), state: 'NO_BAR' }]);
+    for (const k of [5, 6])
+      expect(abc!.spot.buckets.find((b) => b.t === mm(k))).toMatchObject({
+        n: 0,
+        missing: 1,
+        o: null,
+      });
+    // A missed Futures minute, and nothing observed since the sampler stopped.
+    expect(abc!.futures.gaps).toEqual([
+      { from: T1 + MIN, to: T1 + 3 * MIN, trailing: false },
+      { from: T1 + 3 * MIN, to: now, trailing: true },
+    ]);
+    // Futures only: LBank does not serve the Spot pair.
+    expect(def!.spot).toMatchObject({ available: false, reason: 'PAIR_UNSUPPORTED', buckets: [] });
+    expect(def!.futures).toMatchObject({ available: true, reference: { price: '5.5' } });
+    // An earlier-method Futures record: labelled, no observed-quote path drawn from it.
+    expect(thin!.futures).toMatchObject({
+      available: false,
+      reason: 'OLD_METHOD',
+      method: 'LEGACY_TURNOVER_BRACKET',
+      rulesVersion: 'lbank-futures-sampled-1',
+      points: null,
+    });
+    expect(thin!.spot.available).toBe(true);
+    // A delayed reference: the silent minutes repeat a price from before t = 0 and are not drawn;
+    // the reference minute is shown by its trades; candles start right after it.
+    expect(mno!.spot).toMatchObject({
+      reference: { at: iso(mm(3) + 30_000), delayed: true },
+      drawFrom: iso(mm(4)),
+    });
+    expect(mno!.spot.buckets.slice(0, 4).map((b) => [b.t, b.n, b.quiet, b.tradesOnly])).toEqual([
+      [mm(1), 0, 1, 0],
+      [mm(2), 0, 1, 0],
+      [mm(3), 0, 0, 1],
+      [mm(4), 1, 0, 0],
+    ]);
+    expect(mno!.futures).toMatchObject({ available: false, reason: 'NO_CONTRACT' });
+    // Neither venue.
+    expect([xyz!.spot.reason, xyz!.futures.reason]).toEqual(['PAIR_UNSUPPORTED', 'NO_CONTRACT']);
+    for (const [c, p] of [
+      [1, abc],
+      [2, def],
+      [3, thin],
+      [6, mno],
+      [7, xyz],
+    ] as const)
+      await matchesDetail(await idOf(c), p!);
+
+    const audit = await pricePathAudit(db, paths(), P, () => new Date(now));
+    expect(audit.problems).toEqual([]);
+    expect(audit).toMatchObject({
+      ok: true,
+      observations: 5,
+      coverage: { both: 1, spotOnly: 2, futuresOnly: 1, neither: 1 },
+      spotUnavailable: { PAIR_UNSUPPORTED: 2 },
+      futuresUnavailable: { NO_CONTRACT: 2, OLD_METHOD: 1 },
+      spot: { withPath: 3, final: 0, provisional: 3, pendingBeyond: 0 },
+      futures: { withPath: 2, closed: 0, open: 2 },
+    });
+  });
+
+  it('completed windows keep their path (Final Spot, Closed Futures), nothing at or after the end, the same from the candle archive; every range stays bounded', async () => {
+    await setCutover();
+    await futuresList('2030-01-01T20:00:00Z');
+    const S = t('2030-01-02T00:15:32.457Z').getTime();
+    const sm = floorMin(S);
+    const end = S + 168 * H;
+    const em = floorMin(end);
+    minute('abc_usdt', sm, [
+      [10_000, '7'],
+      [40_123, '1.01', '3'],
+    ]);
+    minute('abc_usdt', sm + 2000 * MIN, [[12_345, '1.25', '4']]);
+    // The last minute: a trade before the end counts; at the end and after do not.
+    minute('abc_usdt', em, [
+      [32_000, '0.7'],
+      [32_457, '0.1'],
+      [50_000, '9'],
+    ]);
+    lbank.futuresPath.set('ABCUSDT', [
+      { atMs: S - 1, price: '1.02', turnover: '5' },
+      { atMs: S + 30 * MIN, price: '1.10', turnover: '6' },
+      { atMs: end - 2_000, price: '3', turnover: '7' },
+    ]);
+    await intake(row(1, 'abc', 3, '2030-01-02T00:07:00.078Z', { price: new D('1.003') }), {
+      scanCommitAt: '2030-01-02T00:15:32.457Z',
+    });
+    const id = (await obsOf(1)).id;
+    await publish(S + 10, 1);
+    await tick(S + MIN);
+    await tick(S + 31 * MIN);
+    await runJob('2030-01-02T00:20:00Z');
+    lbank.futuresLatencyMs = 2_000;
+    await tick(end - 2_000); // answered exactly at the end: outside the window
+    lbank.futuresLatencyMs = 0;
+    await tick(end + 1_000); // sent after the end: Futures CLOSED
+    await runJob(iso(end + 10 * MIN)); // Spot FINAL
+    expect((await obsOf(1)).status).toBe('FINAL');
+
+    const nowF = end + 20 * MIN;
+    const p1 = await pathOf(id, 'all', nowF, true);
+    expect(p1).toMatchObject({
+      windowOpen: false,
+      domain: { from: iso(S), to: iso(end) },
+      bucketMs: 30 * MIN,
+    });
+    expect(p1.spot).toMatchObject({
+      available: true,
+      status: 'FINAL',
+      final: true,
+      trades: null,
+      tradesInRange: null,
+      beyond: [],
+      highest: { price: '1.25', at: iso(sm + 2000 * MIN + 12_345) },
+      lowest: { price: '0.7', at: iso(em + 32_000) },
+    });
+    expect(p1.spot.buckets.some((b) => b.h === '1.25')).toBe(true);
+    expect(p1.futures).toMatchObject({
+      available: true,
+      status: 'CLOSED',
+      closed: true,
+      highest: { price: '1.1', observedAt: iso(S + 31 * MIN) },
+      lowest: { price: '1.02', observedAt: iso(S + 10) },
+    });
+    // Nothing at or after the end: the partial last minute is trades only, the response received
+    // exactly at the end is out.
+    expect(p1.spot.buckets.every((b) => b.u <= em)).toBe(true);
+    expect(p1.spot.buckets.some((b) => b.h === '9' || b.l === '0.1')).toBe(false);
+    expect(p1.futures.points!.every((x) => x.t < end)).toBe(true);
+    expect(p1.futures.points!.some((x) => x.p === '3')).toBe(false);
+    expect(p1.futures.buckets!.every((b) => b.u <= end)).toBe(true);
+    await matchesDetail(id, p1);
+
+    // Later reads give the same path (only the read time differs).
+    const p2 = await pathOf(id, 'all', end + 3 * 24 * H, true);
+    expect({ ...p2, now: null }).toEqual({ ...p1, now: null });
+    // Retention: whole UTC days archived and the raw candles deleted; the archive gives the same path.
+    const raw = await db.getRepository(SpotCandle).count();
+    expect(raw).toBeGreaterThan(10_080);
+    expect(await app.get(CandleStoreService).prune(new Date(end + 30 * 24 * H), 7)).toMatchObject({
+      deleted: raw,
+    });
+    expect(await db.getRepository(SpotCandle).count()).toBe(0);
+    expect(await db.getRepository(CandleArchive).count()).toBeGreaterThan(0);
+    expect(await pathOf(id, 'all', nowF, true)).toEqual(p1);
+
+    // Bounds: the first hour in one-minute detail with every trade and observation …
+    const h1 = await pathOf(id, '1h', nowF);
+    expect(h1.bucketMs).toBe(MIN);
+    expect(h1.spot.buckets).toHaveLength(60); // 00:16 … 01:15 (the last one reaches past the hour)
+    expect(h1.spot.buckets.at(-1)!.t).toBe(sm + 60 * MIN);
+    expect(h1.spot.trades!.length).toBeGreaterThan(0);
+    expect(h1.spot.trades!.every((x) => x.t >= S && x.t < S + H)).toBe(true);
+    expect(h1.futures.points!.map((x) => x.t)).toEqual([S + 10, S + MIN, S + 31 * MIN]);
+    expect(h1.futures.buckets).toBeNull();
+    // … the first day in 5-minute intervals, exact extremes per interval, no trade list.
+    const d1 = await pathOf(id, '24h', nowF);
+    expect(d1.bucketMs).toBe(5 * MIN);
+    expect(d1.spot).toMatchObject({ trades: null, tradesInRange: null });
+    expect(d1.spot.buckets.length).toBeLessThanOrEqual(288);
+    expect(d1.futures.points).toBeNull();
+    const hi = d1.futures.buckets!.reduce((x, y) => (new D(y.hi.p).gt(x.hi.p) ? y : x));
+    const lo = d1.futures.buckets!.reduce((x, y) => (new D(y.lo.p).lt(x.lo.p) ? y : x));
+    expect([hi.hi.p, iso(hi.hi.t)]).toEqual([
+      d1.futures.highest!.price,
+      d1.futures.highest!.observedAt,
+    ]);
+    expect([lo.lo.p, iso(lo.lo.t)]).toEqual([
+      d1.futures.lowest!.price,
+      d1.futures.lowest!.observedAt,
+    ]);
+  });
+
+  it('one-minute detail lists the verified trades up to the cap; beyond it they are counted exactly, never sampled', async () => {
+    await setCutover();
+    const S = t('2030-01-02T00:15:32.457Z').getTime();
+    const sm = floorMin(S);
+    const n = MAX_TRADES + 1;
+    // A burst right after t = 0: the reference minute is read and verified trade by trade.
+    minute(
+      'abc_usdt',
+      sm,
+      Array.from({ length: n }, (_, i): [number, string] => [
+        33_000 + i * 8,
+        i % 2 ? '1.001' : '1',
+      ]),
+    );
+    lbank.quiet.set('abc_usdt', [[sm + MIN, sm + 600 * MIN]]);
+    await intake(row(1, 'abc', 1, '2030-01-02T00:07:00.078Z'), {
+      scanCommitAt: '2030-01-02T00:15:32.457Z',
+    });
+    await runJob('2030-01-02T00:20:00Z');
+    const o = await obsOf(1);
+    expect(o.referenceAt!.getTime()).toBe(sm + 33_000);
+    const checked = await db.query(
+      `SELECT status, trade_count FROM lbank_spot_trade_minute WHERE minute_at = $1`,
+      [new Date(sm)],
+    );
+    expect(checked).toEqual([{ status: 'VERIFIED', trade_count: n }]);
+    for (const range of ['15m', '1h'] as const) {
+      const p = await pathOf(o.id, range, t('2030-01-02T00:20:10Z').getTime());
+      expect(p.bucketMs).toBe(MIN);
+      expect(p.spot).toMatchObject({ available: true, trades: null, tradesInRange: n });
+    }
   });
 });

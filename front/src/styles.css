@@ -5195,3 +5195,288 @@ td.num .obs-two {
   white-space: normal;
   min-width: 18em;
 }
+
+/* ------------------- Price path charts (observation Details, docs § 8a) ------------------- */
+.pp {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pp.loading .pp-venue {
+  opacity: 0.55;
+  transition: opacity 0.15s;
+}
+.pp-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.pp-axisnote {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.pp-venue {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--glass);
+  min-width: 0;
+}
+.pp-venue-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.pp-venue-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.pp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pp-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.pp-chip-key {
+  color: var(--text);
+  font-size: 10px;
+}
+.pp-plot {
+  position: relative;
+}
+.pp-svg {
+  display: block;
+}
+.pp-svg:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.pp-tick {
+  font-variant-numeric: tabular-nums;
+}
+.pp-clock {
+  opacity: 0.75;
+}
+.pp-note {
+  font-size: 10.5px;
+  fill: var(--muted);
+}
+.pp-note.strong {
+  fill: var(--text);
+  font-weight: 600;
+}
+.pp-note.halo {
+  stroke: var(--bg-1);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+.pp-zero {
+  stroke: var(--text-2);
+  stroke-width: 1.5;
+}
+.pp-through {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+.pp-pending {
+  fill: var(--track);
+}
+.pp-gap {
+  fill: var(--bad-soft);
+}
+.pp-gap.trailing {
+  fill: var(--track);
+}
+.pp-ref-line {
+  stroke: var(--text-2);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  opacity: 0.85;
+}
+.pp-candle line {
+  stroke-width: 1;
+}
+.pp-candle rect {
+  stroke: none;
+}
+.pp-candle.up line {
+  stroke: var(--yes);
+}
+.pp-candle.up rect {
+  fill: var(--yes);
+}
+.pp-candle.down line {
+  stroke: var(--bad);
+}
+.pp-candle.down rect {
+  fill: var(--bad);
+}
+.pp-candle.flat line {
+  stroke: var(--text-2);
+}
+.pp-candle.flat rect {
+  fill: var(--text-2);
+}
+.pp-candle.quiet {
+  opacity: 0.55;
+}
+.pp-candle.quiet line {
+  stroke: var(--muted);
+}
+.pp-candle.quiet rect {
+  fill: var(--muted);
+}
+.pp-quiet {
+  stroke: var(--muted);
+  stroke-width: 2;
+  opacity: 0.55;
+}
+.pp-trade {
+  fill: var(--mean);
+  opacity: 0.9;
+}
+.pp-beyond {
+  fill: none;
+  stroke: var(--unsure);
+  stroke-width: 1.5;
+}
+.pp-link {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.25;
+  stroke-dasharray: 3 3;
+  opacity: 0.7;
+}
+.pp-obs {
+  fill: var(--accent);
+}
+.pp-obs-range {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0.85;
+}
+.pp-mark {
+  fill: var(--text);
+  stroke: var(--bg-1);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+.pp-mark.ref {
+  fill: var(--bg-1);
+  stroke: var(--text);
+}
+.pp-mark-label {
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--text);
+  stroke: var(--bg-1);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+.pp-cross {
+  stroke: var(--text-2);
+  stroke-width: 1;
+  pointer-events: none;
+}
+.pp-hit {
+  fill: transparent;
+  cursor: crosshair;
+}
+.pp-tip {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: max-content;
+  max-width: min(330px, 78%);
+  padding: 7px 10px;
+  border: 1px solid var(--edge-strong);
+  border-radius: 10px;
+  background: var(--glass-solid);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  color: var(--text-2);
+  pointer-events: none;
+}
+.pp-tip-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.pp-tip b {
+  color: var(--text);
+  font-size: 12.5px;
+}
+.pp-tip .mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text);
+}
+.pp-tip .mono.muted {
+  color: var(--muted);
+}
+.pp-tip.flip {
+  transform: translateX(-100%);
+}
+.pp-empty {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--edge-strong);
+  border-radius: 10px;
+  color: var(--text-2);
+}
+.pp-tablebox > summary,
+.pp-help > summary {
+  cursor: pointer;
+  color: var(--text-2);
+}
+.pp-table-wrap {
+  max-height: 280px;
+  overflow: auto;
+  margin-top: 6px;
+}
+.pp-table {
+  font-size: 12px;
+}
+.pp-table th,
+.pp-table td {
+  padding: 6px 10px;
+}
+.pp-table td.mono {
+  font-family: var(--font-mono);
+}
+.pp-help ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+@media (max-width: 720px) {
+  .pp-venue {
+    padding: 8px;
+  }
+}

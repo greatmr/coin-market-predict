@@ -8,6 +8,7 @@ import {
   OBSERVATION_STATUSES,
   OBS_SORT_KEYS,
 } from '../../lbank-observation/observation.constants.js';
+import { PATH_RANGES } from '../../lbank-observation/price-path.js';
 
 const isoDateTime = z
   .string()
@@ -45,3 +46,9 @@ export const ObservationExportQuerySchema = ObservationFilterSchema.extend({
   dir: z.enum(['asc', 'desc']).default('desc'),
 });
 export type ObservationExportQueryDto = z.infer<typeof ObservationExportQuerySchema>;
+
+/** `GET /api/observations/:id/path`: the Details charts' time range, from the window start (t = 0). */
+export const ObservationPathQuerySchema = z.object({
+  range: z.enum(PATH_RANGES).default('1h'),
+});
+export type ObservationPathQueryDto = z.infer<typeof ObservationPathQuerySchema>;

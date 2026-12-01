@@ -372,15 +372,63 @@ cycle, so the freshness bar updates without a reload. An open Details dialog rel
 
 | Surface   | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Dashboard | **LBank Spot price observation** (`/lbank-spot`): filters (search, status, Spot / Futures class, coverage, flags, CMC crawl date from / to, stars) and the sortable table (coin, stars, points, CMC crawl, window start and its proof, pair, reference price + delay + _delayed_, highest and lowest (% · price · trade time), status with reasons, coverage with gaps and data freshness, Spot / Futures evidence, flags, _N overlapping_, _Details_: every piece of evidence, gaps, flags with context, results and rules history, rules-v1 audit values). Sorting and filtering use the displayed v2 values. The summary (cutover, Final-only statistics with event and coin denominators, flagged counts, data freshness, the last update and whether it fetched data), CSV export and _Update now_ are on the **Data** page, which also shows the dashboard's and the API's build commit; the rules behind the page's **?** button. |
-| API       | `GET /api/observations` (filters `status`, `futures`, `eligibility`, `stars`, `coverage`, `flags`, `from`, `to`, `search`, `sort` incl. `futuresHighest` / `futuresLowest`, `dir`, `limit`, `offset`; each row carries `futuresSampled`), `GET /api/observations/version` (Spot and Futures change tokens, § 13b), the detail's `timeline` (crawl → publication → reference trade → verified → stored) and `futuresEvidence`, `GET /api/observations/summary`, `GET /api/observations/:id` (all evidence, result versions, rules changes, v1 audit, the displayed rules version), `GET /api/observations/:id/overlaps`, `GET /api/observations/runs`, `GET /api/observations/routing-check` (`health:read`), `GET /api/observations/export.csv` (`exports:read`; `rules_version` per row), `POST /api/observations/update` (`scan:operate`); legacy: `GET /api/forward/legacy`, `GET /api/forward/legacy/closures.csv`; `/healthz` names the build |
-| CLI       | `observation:cutover [--at ISO] [--note]`, `observation:status`, `observation:update`, `observation:futures [--tick]`, `observation:probe`, `observation:list`, `observation:check`, `observation:time-to-high [--json]` (§ 5a: the same value on the table, Details, overlap list and CSV, resting on the earliest stored evidence of the highest inside its own window; lists the events where it cannot be established; exit 1 when a value is not reliable), `forward:legacy`                                                                                                                                                                                       |
+| Dashboard | **LBank Spot price observation** (`/lbank-spot`): filters (search, status, Spot / Futures class, coverage, flags, CMC crawl date from / to, stars) and the sortable table (coin, stars, points, CMC crawl, window start and its proof, pair, reference price + delay + _delayed_, highest and lowest (% · price · trade time), status with reasons, coverage with gaps and data freshness, Spot / Futures evidence, flags, _N overlapping_, _Details_: the Spot and Futures price-path charts from t = 0 (§ 8a), every piece of evidence, gaps, flags with context, results and rules history, rules-v1 audit values). Sorting and filtering use the displayed v2 values. The summary (cutover, Final-only statistics with event and coin denominators, flagged counts, data freshness, the last update and whether it fetched data), CSV export and _Update now_ are on the **Data** page, which also shows the dashboard's and the API's build commit; the rules behind the page's **?** button. |
+| API       | `GET /api/observations` (filters `status`, `futures`, `eligibility`, `stars`, `coverage`, `flags`, `from`, `to`, `search`, `sort` incl. `futuresHighest` / `futuresLowest`, `dir`, `limit`, `offset`; each row carries `futuresSampled`), `GET /api/observations/version` (Spot and Futures change tokens, § 13b), the detail's `timeline` (crawl → publication → reference trade → verified → stored) and `futuresEvidence`, `GET /api/observations/summary`, `GET /api/observations/:id` (all evidence, result versions, rules changes, v1 audit, the displayed rules version), `GET /api/observations/:id/overlaps`, `GET /api/observations/:id/path` (the Details price-path charts, § 8a), `GET /api/observations/runs`, `GET /api/observations/routing-check` (`health:read`), `GET /api/observations/export.csv` (`exports:read`; `rules_version` per row), `POST /api/observations/update` (`scan:operate`); legacy: `GET /api/forward/legacy`, `GET /api/forward/legacy/closures.csv`; `/healthz` names the build |
+| CLI       | `observation:cutover [--at ISO] [--note]`, `observation:status`, `observation:update`, `observation:futures [--tick]`, `observation:probe`, `observation:list`, `observation:check`, `observation:path (--id \| --latest) [--range] [--json]` and `observation:path-check [--json]` (§ 8a), `observation:time-to-high [--json]` (§ 5a: the same value on the table, Details, overlap list and CSV, resting on the earliest stored evidence of the highest inside its own window; lists the events where it cannot be established; exit 1 when a value is not reliable), `forward:legacy`                                                                                                                                                                                       |
 
 **Statistics**: FINAL observations of the current rules only; median, mean and 25th–75th percentile
 of the highest and lowest return, overall, per star count and per Spot / Futures class; denominators
 in events and distinct coins. One coin's overlapping events are correlated (one price path): the
 summary reports how many coins have several events and how many windows overlap; no coin-level
 weighting is applied (none is defined). Legacy forward-test returns are never mixed in.
+
+## 8a. Price path charts in Details (2026-12-01, ADR-0016)
+
+Operator request 2026-12-01 (Change 2): in an event's Details, two charts of how its LBank Spot and
+LBank Futures prices moved after the signal became usable. **Read-only**: they draw the records the
+values already rest on; no rule, reference, extreme, status, coverage figure, schedule, retention or
+stored row changes, and nothing is collected for them.
+
+| Chart   | Drawn from (each up to its own stored data-through)                                                                                                                                                                                                                                                                       | Never drawn                                                                                                                                                                                                                                                                                                     |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Spot    | `lbank_spot_candle` (raw, or read back from `lbank_spot_candle_archive` by `loadBars`): the window's whole minutes after the minute of the first trade at or after t = 0; `lbank_spot_trade` of `VERIFIED` minutes (`lbank_spot_trade_minute`) at or after t = 0, at their millisecond times                              | candles up to and including the reference minute, the start minute's included (a candle's OPEN is the previous close and High / Low may be it, so it can carry a price from before t = 0: on the production copy of 2026-12-01 5 start-minute candles reached beyond their verified extremes); the partial last minute; anything between stored points |
+| Futures | `lbank_futures_sample` joined to `lbank_futures_poll` with the rule's own eligibility (request sent ≥ start, received < end, `lastPrice` > 0, as `windowValuesSql`), plus the ENTRY `lbank_futures_reference` (also when another request stored its LBank snapshot first), each at our receipt time                       | rows of `lbank-futures-sampled-1` (old method: unavailable, with the reason); requests sent before t = 0 or received at or after the end; anything between two observations                                                                                                                                  |
+
+- **Time axis.** Both charts share one axis from t = 0 = `observation_start` (the proven publication,
+  § 2a): first 15 min, first hour (default, remembered per browser), first 24 h, or the whole window
+  (t = 0 → now while it runs, → end once ended). Ticks give the time after t = 0 and the clock in the
+  display zone; hover or keyboard (← →) gives exact instants with milliseconds, in the display zone and
+  UTC. Each venue keeps its own price scale and its own reference (a dashed level line); there is no
+  shared entry price and no second axis.
+- **Markers are the stored values**, not recomputed: Spot reference, highest and lowest at their trade
+  times; Futures first observed quote, highest and lowest observed at our receipt times; the % are the
+  stored returns. Their positions show the order of the extremes; the Spot order code is stated
+  (`SAME_MS` stays unresolved), and for Futures only the order of our observations is known (said so).
+  A candle never orders its trades.
+- **Bounded per request** (`GET /api/observations/:id/path?range=15m|1h|24h|all`, `data:read`; the
+  table never loads a series). Up to 6 h: one-minute candles, every verified trade (at most 3 000, else
+  counted only) and every Futures observation. Longer: intervals of 2–60 min (at most 360), each with
+  the exact open / high / low / close of its drawn candles and the first, last, highest and lowest
+  observed quote with their times.
+- **Gaps and states are drawn, never filled**: minutes without a candle (with the stored gap state);
+  spans holding a whole minute without a Futures observation; "not fetched / observed yet" after each
+  venue's data-through. A venue without a path says why: `START_PENDING`, `NO_PAIR`, `PAIR_UNSUPPORTED`
+  (10008), `NO_DATA_YET`, `NO_TRADE_YET`, `NO_TRADE`; `NO_FUTURES_ROW`, `NO_CONTRACT`,
+  `MAPPING_AMBIGUOUS`, `MAPPING_UNKNOWN`, `MAPPING_PENDING`, `NO_OBSERVATION_YET`, `NO_OBSERVATION`,
+  `OLD_METHOD`. Nothing is built from a reference, highest or lowest alone, from CMC prices or from the
+  other venue.
+- **Live.** An open Details reloads with the page's 15 s change check (§ 7a, § 13b); the charts read
+  the path again when one of this event's displayed values changes (data-through, reference, extremes,
+  status) and keep the previous drawing, dimmed, until the new one arrives. Provisional while the
+  window runs; Final (Spot) and Closed (Futures) values are frozen.
+- **Check** (read-only): `observation:path-check` reads every event's whole-window path and reports
+  coverage (both, Spot only, Futures only, neither, with reasons) and any disagreement between a drawn
+  series and the stored reference, highest, lowest or data-through (exit 1);
+  `observation:path --id <observation> | --latest [--range …]` prints one event's chart data. Production
+  copy of 2026-12-01 10:20 UTC (378 events, every window still open): both 280, Spot only 90 (no
+  Futures contract), Futures only 4 and neither 4 (LBank answers 10008 for the Spot pair; the 4 without
+  either also have no contract); no disagreement; 351 events share their coin with an overlapping
+  window, each read from its own start.
 
 ## 9. Legacy wind-down
 

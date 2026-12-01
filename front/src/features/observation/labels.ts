@@ -380,3 +380,45 @@ export function toHighTitle(t: TimeToHigh, status?: string): string {
     .filter(Boolean)
     .join('\n');
 }
+
+// ── Price path charts in Details (docs § 8a) ────────────────────────────────────────────────
+
+/** Why the Spot chart has no path: the missing source, never a path made from summary values. */
+export const SPOT_PATH_TEXT: Record<string, string> = {
+  START_PENDING: 'The window start is not proven yet, so there is no t = 0 to draw from.',
+  NO_PAIR:
+    'Price path unavailable: no single LBank Spot USDT pair is tied to this CMC id, so no Spot series exists for this event.',
+  PAIR_UNSUPPORTED:
+    'Price path unavailable: LBank does not serve this pair (error 10008, “currency pair nonsupport”), so no candle or trade was stored for this window. Nothing is drawn from a reference, highest or lowest alone.',
+  NO_DATA_YET:
+    'No LBank Spot candle after t = 0 is stored yet. Points appear as the minute cycle stores them.',
+  NO_TRADE_YET:
+    'Candles are stored, but no trade at or after t = 0 is verified yet. Candles are drawn only from the minute after that first trade, so no price from before t = 0 is shown.',
+  NO_TRADE: 'Price path unavailable: no trade at or after t = 0 could be verified for this window.',
+  NO_DATA: 'Price path unavailable: no LBank Spot data is stored for this window.',
+};
+
+/** Why the Futures chart has no path (never filled from Spot or CoinMarketCap prices). */
+export const FUTURES_PATH_TEXT: Record<string, string> = {
+  NO_FUTURES_ROW: 'The Futures side is not created yet (the sampler adds it within a minute).',
+  START_PENDING: 'The window start is not proven yet, so there is no t = 0 to draw from.',
+  OLD_METHOD:
+    'Price path unavailable for this old-method record (lbank-futures-sampled-1): its values come from turnover-rise snapshot pairs timed by LBank’s snapshot clock, not from observed quotes with a recorded send time. Its values stay as recorded in the Futures section.',
+  NO_CONTRACT:
+    'No LBank Futures contract is attributed to this CMC id, so there is no Futures series. No Spot or CoinMarketCap price stands in for it.',
+  MAPPING_AMBIGUOUS:
+    'Price path unavailable: the Futures contract cannot be pinned to this CMC id (a ticker-only match or several contracts), so no Futures price is attributed.',
+  MAPPING_UNKNOWN:
+    'Price path unavailable: the Futures contract stayed unknown (no CoinMarketCap list as of the crawl, or the contract never appeared in LBank’s responses).',
+  MAPPING_PENDING: 'Waiting for the contract to appear in an LBank response sent after t = 0.',
+  NO_OBSERVATION_YET:
+    'No Futures quote observed after t = 0 yet; the first one becomes the reference.',
+  NO_OBSERVATION: 'Price path unavailable: no valid Futures quote was observed inside the window.',
+};
+
+/** What sent the request behind one observed Futures quote (short, for tables and hover). */
+export const QUOTE_SOURCE_SHORT: Record<string, string> = {
+  PUBLICATION: 'publication request',
+  RETRY: 'retry of the publication request',
+  TICK: 'minute sampler',
+};

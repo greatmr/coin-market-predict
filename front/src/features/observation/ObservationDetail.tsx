@@ -1,5 +1,6 @@
 // Everything behind one observation (GET /api/observations/:id), both venues kept apart: a short
-// summary (one card per venue) and named sections that open on demand — the timing chain from the
+// summary (one card per venue), the two price-path charts from t = 0 (PricePath.tsx, read from
+// GET /api/observations/:id/path), and named sections that open on demand — the timing chain from the
 // CMC crawl to this page, the Spot reference trade, the verified Spot extremes, the sampled Futures
 // side, coverage and gaps, pair / contract mapping and listing evidence, review flags, rules versions
 // with results and audit history, and the raw identifiers. Nothing is hidden or dropped: sections
@@ -12,6 +13,7 @@ import { humanize } from '../../lib/constants';
 import { infoDialog } from '../../lib/feedback';
 import { fmtClock, fmtExact, fmtPct, fmtPrice, fmtTime, tz } from '../../lib/format';
 
+import { PricePath } from './PricePath';
 import { onObservationChange } from './changes';
 import {
   ELIGIBILITY,
@@ -502,6 +504,14 @@ function Detail({ id }: { id: string }) {
         Observed prices, not trades: no order, fill, fee, stop, target, leverage or profit is
         modelled. Each venue is measured only against its own reference.
       </p>
+
+      <Section
+        title="Price path after the signal"
+        hint="LBank Spot and Futures from t = 0, each on its own scale"
+        open
+      >
+        <PricePath d={d} />
+      </Section>
 
       <Section
         title="Timing: from the CMC crawl to this page"

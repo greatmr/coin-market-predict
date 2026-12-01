@@ -7,6 +7,7 @@ import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 import { RequirePermission } from '../auth/auth.guard.js';
 import { ObservationReadService } from '../lbank-observation/observation-read.service.js';
 import { ObservationService } from '../lbank-observation/observation.service.js';
+import { PricePathService } from '../lbank-observation/price-path.service.js';
 
 import { UuidSchema } from './dto/common.dto.js';
 import {
@@ -16,6 +17,8 @@ import {
   ObservationFilterSchema,
   type ObservationListQueryDto,
   ObservationListQuerySchema,
+  type ObservationPathQueryDto,
+  ObservationPathQuerySchema,
 } from './dto/observation.dto.js';
 
 /**
@@ -28,6 +31,7 @@ export class ObservationController {
   constructor(
     private readonly read: ObservationReadService,
     private readonly job: ObservationService,
+    private readonly paths: PricePathService,
   ) {}
 
   @Get()
@@ -85,6 +89,24 @@ export class ObservationController {
         code: ErrorCodes.OBSERVATION_NOT_FOUND,
       });
     return d;
+  }
+
+  /**
+   * The stored Spot and Futures price path behind this observation's values, for the Details charts
+   * (docs § 8a): its own window only, bounded per range (one-minute detail up to 6 h, intervals beyond).
+   */
+  @Get(':id/path')
+  async path(
+    @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
+    @Query(new ZodValidationPipe(ObservationPathQuerySchema)) q: ObservationPathQueryDto,
+  ) {
+    const p = await this.paths.path(id, q.range);
+    if (!p)
+      throw new NotFoundException({
+        message: 'no observation with this id',
+        code: ErrorCodes.OBSERVATION_NOT_FOUND,
+      });
+    return p;
   }
 
   /** The same coin's other observations whose windows overlap this one (correlated). */

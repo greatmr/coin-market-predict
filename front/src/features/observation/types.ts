@@ -619,3 +619,119 @@ export interface LegacyStatus {
   reasons: Record<string, number>;
   why: string;
 }
+
+/** GET /api/observations/:id/path: the Details charts' time range, from the window start (t = 0). */
+export type PathRange = '15m' | '1h' | '24h' | 'all';
+
+/** LBank Spot whole minutes of one candle / interval (exact digits; null = no candle drawn). */
+export interface SpotPathBucket {
+  /** Start and exclusive end (UTC ms) of the whole minutes covered so far. */
+  t: number;
+  u: number;
+  o: string | null;
+  h: string | null;
+  l: string | null;
+  c: string | null;
+  v: string | null;
+  /** Drawn candles, and of them with trades. */
+  n: number;
+  traded: number;
+  /** Quiet minutes before the first trade after t = 0 (they repeat a price from before it). */
+  quiet: number;
+  /** The minute of the first trade after t = 0, shown by its verified trades. */
+  tradesOnly: number;
+  missing: number;
+}
+
+export interface SpotPathTrade {
+  t: number;
+  p: string;
+  q: string;
+  id: string;
+}
+
+export interface SpotPath {
+  available: boolean;
+  reason: string | null;
+  pair: string | null;
+  status: ObsStatus;
+  final: boolean;
+  rulesVersion: string;
+  dataThrough: string | null;
+  referenceStatus: string;
+  reference: {
+    price: string;
+    at: string;
+    tradeId: string;
+    delayMs: number | null;
+    delayed: boolean | null;
+  } | null;
+  highest: { price: string; at: string; tradeId: string; pct: string | null } | null;
+  lowest: { price: string; at: string; tradeId: string; pct: string | null } | null;
+  order: string | null;
+  extremesProven: boolean;
+  drawFrom: string | null;
+  drawBasis: 'REFERENCE_MINUTE' | 'FIRST_TRADED_MINUTE' | null;
+  buckets: SpotPathBucket[];
+  trades: SpotPathTrade[] | null;
+  tradesInRange: number | null;
+  gaps: Array<{ from: number; to: number; state: string }>;
+  beyond: Array<{ t: number; side: 'HIGH' | 'LOW' }>;
+}
+
+/** One eligible LBank Futures observed quote: `t` = our response receipt, `s` = request sent. */
+export interface FuturesPathPoint {
+  t: number;
+  s: number;
+  p: string;
+  src: string;
+  poll: string;
+}
+
+export interface FuturesPathBucket {
+  t: number;
+  u: number;
+  n: number;
+  first: { t: number; p: string };
+  last: { t: number; p: string };
+  hi: { t: number; p: string };
+  lo: { t: number; p: string };
+}
+
+export interface FuturesPath {
+  available: boolean;
+  reason: string | null;
+  method: 'OBSERVED_QUOTE' | 'LEGACY_TURNOVER_BRACKET' | null;
+  rulesVersion: string | null;
+  status: FuturesStatus | null;
+  closed: boolean;
+  contract: string | null;
+  observedThrough: string | null;
+  observations: number;
+  reference: {
+    price: string;
+    observedAt: string;
+    requestStartedAt: string;
+    delayMs: number;
+    source: string;
+    pollId: string;
+  } | null;
+  highest: { price: string; observedAt: string; pct: string | null } | null;
+  lowest: { price: string; observedAt: string; pct: string | null } | null;
+  points: FuturesPathPoint[] | null;
+  buckets: FuturesPathBucket[] | null;
+  gaps: Array<{ from: number; to: number; trailing: boolean }>;
+}
+
+export interface PricePath {
+  observationId: string;
+  range: PathRange;
+  now: string;
+  window: { start: string; end: string } | null;
+  windowOpen: boolean;
+  domain: { from: string; to: string } | null;
+  /** 60 000 = one-minute candles and every observation; more = intervals. */
+  bucketMs: number;
+  spot: SpotPath;
+  futures: FuturesPath;
+}
