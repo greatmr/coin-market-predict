@@ -46,11 +46,12 @@ requests wait in lanes so a publication request never queues behind the Spot job
 records an indicative Spot quote (context only, never the Spot reference); Compare shows each venue's
 coverage time; old-method Futures rows carry an evidence class and are never pooled with new ones.
 
-Added 2026-12-01 (`docs/adr/0016-price-path-charts.md`): in an event's Details, two live charts of
-its LBank Spot and Futures prices from t = 0 (the window start) on one time axis, each on its own price
-scale with its own reference, highest and lowest as stored; drawn only from the records behind those
-values (1-minute candles after the first trade, verified trades, observed Futures quotes), with gaps
-and missing venues shown as such. Chart review only: no rule, cadence or stored result changes.
+Added 2026-12-01 (`docs/adr/0016-price-path-charts.md`): a Chart button beside Details opens one
+event's live LBank Spot and Futures price paths on one zoomable, pannable timeline of its whole window
+from t = 0, each on its own price scale with its own reference, highest and lowest as stored; drawn
+only from the records behind those values (a Spot point per minute: last verified trade or candle
+close; Futures observed quotes), with gaps and missing venues shown as such. Chart review only: no
+rule, cadence or stored result changes.
 
 Changed 2026-11-24 (`docs/adr/0008-storage-scope.md`, D4): the Eligible, Needs review and Excluded
 pages and exports are gone. Every coin is still screened each hour and kept in the coin registry,

@@ -41,7 +41,6 @@ import {
   renderPricePath,
   renderPricePathAudit,
 } from './modules/lbank-observation/price-path-audit.js';
-import { PATH_RANGES, type PathRange } from './modules/lbank-observation/price-path.js';
 import { PricePathService } from './modules/lbank-observation/price-path.service.js';
 import {
   renderTimeToHighAudit,
@@ -125,10 +124,10 @@ const HELP = `Coins Predicts CLI — Two-Tier VMC strategy (docs/strategy-two-ti
                                CSV), resting on the earliest stored evidence of the highest inside
                                its own window; lists the events where it cannot be established
                                (exit 1 when a value is not reliable)
-  observation:path (--id OBSERVATION_ID | --latest) [--range 15m|1h|24h|all] [--json]
-                               Read-only: the Details chart data of one event (default range 1h): each
-                               venue's stored points from its own window start through its
-                               data-through, its reference / highest / lowest, and gaps
+  observation:path (--id OBSERVATION_ID | --latest) [--json]
+                               Read-only: one event's Chart data over its whole window: the Spot minute
+                               line and the Futures observed quotes from its own start through each
+                               venue's data-through, its reference / highest / lowest, and gaps
   observation:path-check [--json]
                                Read-only check of every event's Details price path: which events have a
                                Spot path, a Futures path, both or neither (with reasons), and whether
@@ -690,7 +689,6 @@ async function main() {
         break;
       }
       case 'observation:path': {
-        const range = (arg('--range') ?? '1h') as PathRange;
         const db = ctx.get(DataSource);
         let id = arg('--id');
         if (process.argv.includes('--latest'))
@@ -701,15 +699,15 @@ async function main() {
               [cfg.DATA_SOURCE],
             )) as Array<{ id: string }>
           )[0]?.id;
-        if (!id || !/^[0-9a-f-]{36}$/i.test(id) || !PATH_RANGES.includes(range)) {
+        if (!id || !/^[0-9a-f-]{36}$/i.test(id)) {
           process.stderr.write(
-            'usage: observation:path (--id OBSERVATION_ID | --latest) [--range 15m|1h|24h|all] [--json]\n',
+            'usage: observation:path (--id OBSERVATION_ID | --latest) [--json]\n',
           );
           process.exitCode = 2;
           break;
         }
-        const v = await ctx.get(PricePathService).path(id, range);
-        if (!v) {
+        const v = await ctx.get(PricePathService).path(id);
+        if (!v || 'unchanged' in v) {
           process.stderr.write(`no observation ${id}\n`);
           process.exitCode = 1;
           break;
@@ -730,6 +728,7 @@ async function main() {
         const a = await pricePathAudit(
           ctx.get(DataSource),
           ctx.get(PricePathService),
+          ctx.get(ObservationReadService),
           cfg.DATA_SOURCE,
         );
         out(process.argv.includes('--json') ? a : renderPricePathAudit(a));

@@ -2,23 +2,31 @@ import type { DataSource } from 'typeorm';
 
 import { D } from '../../common/utils/decimal.js';
 
+import type { ObservationReadService } from './observation-read.service.js';
 import { OBS_REASON } from './observation.constants.js';
-import type { PricePathService, PricePathView } from './price-path.service.js';
+import { MINUTE_KIND } from './price-path.js';
+import {
+  type PricePathService,
+  type PricePathView,
+  futuresPointsOf,
+} from './price-path.service.js';
 
 /**
- * Read-only check of the Details price paths (docs/lbank-spot-observation.md § 8a) against the
+ * Read-only check of the Chart views' price paths (docs/lbank-spot-observation.md § 8a) against the
  * stored values, per observation and venue. Writes nothing.
  *
  *  1. Coverage: which events have a Spot path, a Futures path, both or neither, and why a venue has
  *     none (no pair, pair unsupported, no contract, ...).
- *  2. Spot: nothing drawn before the window start or after its end; the reference, highest and lowest
- *     trades lie in their own window; no drawn candle reaches beyond the stored verified highest or
- *     lowest unless a candidate minute is still being verified (VERIFICATION_PENDING).
- *  3. Futures: every point was requested at or after the start and received before the end; the
- *     series' highest and lowest observed prices (earliest receipt on ties) and its latest receipt are
- *     the stored ones.
- *  4. Context: partial start minutes whose candle reaches beyond the verified extremes (it holds
- *     trades from before t = 0), which the chart therefore shows by their verified trades only.
+ *  2. Spot: no line point before the minute of the first trade at or after t = 0, past the window end
+ *     or past the stored data-through; every verified-trade point inside its own minute; every point
+ *     inside the stored verified highest and lowest (unless a candidate minute is still being verified,
+ *     or a gap leaves a minute unseen); the reference, highest and lowest inside their own window.
+ *  3. Futures: every point requested at or after the start and received before the end and by the
+ *     stored data-through; the series' highest and lowest observed prices (earliest receipt on ties)
+ *     and its latest receipt are the stored ones.
+ *  4. Both: the chart's time to observed high is the value the table and Details serve.
+ *  5. Context: partial start minutes whose candle reaches beyond the verified extremes (it holds
+ *     trades from before t = 0); points by kind (verified trade, candle close, no trade).
  *
  * Open windows move while this runs: an event whose check disagrees is read once more before it is
  * reported.
@@ -42,11 +50,14 @@ export interface PricePathAudit {
     withPath: number;
     final: number;
     provisional: number;
-    /** Drawn candles reaching beyond a verified extreme while a candidate minute awaits its check. */
+    /** Line points by kind: price of the minute's last verified trade, candle close, no trade. */
+    points: { verifiedTrade: number; candleClose: number; noTrade: number };
+    minutesWithoutCandle: number;
+    /** Points beyond a verified extreme while a candidate minute or a gap leaves it open. */
     pendingBeyond: number;
   };
   futures: { withPath: number; closed: number; open: number; observations: number };
-  /** Partial start minutes whose candle reaches beyond the verified extremes (drawn as trades only). */
+  /** Partial start minutes whose candle reaches beyond the verified extremes (never drawn). */
   startMinuteCandlesBeyond: Array<{ observationId: string; symbol: string; stars: number }>;
   /** Events sharing a coin with another event whose window overlaps theirs. */
   overlappingEvents: number;
@@ -59,49 +70,76 @@ interface Obs {
   symbol: string;
   star_count: number;
   reasons: string[];
+  gap_count: number;
 }
 
 const ms = (iso: string | null | undefined) => (iso ? Date.parse(iso) : null);
+const MIN = 60_000;
 
-function spotProblems(
-  v: PricePathView,
-  reasons: string[],
-): { problems: string[]; pending: boolean } {
+function spotProblems(v: PricePathView, o: Obs): { problems: string[]; pending: boolean } {
   const s = v.spot;
   const out: string[] = [];
   let pending = false;
-  if (!s.available || !v.window) return { problems: out, pending };
+  if (!s.available || !v.window || !s.line) return { problems: out, pending };
   const start = Date.parse(v.window.start);
   const end = Date.parse(v.window.end);
-  for (const b of s.buckets)
-    if (b.t < start || b.u > end) out.push(`candles ${b.t}–${b.u} outside [start, end)`);
-  if (
-    s.drawFrom &&
-    s.buckets.some(
-      (b) => b.n > 0 && b.t < Date.parse(s.drawFrom!) && b.u <= Date.parse(s.drawFrom!),
-    )
-  )
-    out.push('a candle is drawn before the minute after the first trade after t = 0');
+  const through = ms(s.dataThrough) ?? start;
+  const L = s.line;
+  const drawn = [...L.kinds].filter((k) => 'VCQ'.includes(k)).length;
+  const verified = [...L.kinds].filter((k) => k === MINUTE_KIND.verified).length;
+  if (L.prices.length !== drawn) out.push(`${drawn} drawn minutes but ${L.prices.length} prices`);
+  if (L.tradeTimes.length !== verified)
+    out.push(`${verified} verified-trade minutes but ${L.tradeTimes.length} trade times`);
+  if (L.m0 !== Math.floor(start / MIN) * MIN)
+    out.push('the line does not begin at the start minute');
+  const lastEnd = L.m0 + L.kinds.length * MIN;
+  if (lastEnd > end || lastEnd > through)
+    out.push('a minute past the window end or the data-through');
+  const drawFrom = ms(s.drawFrom);
   const ref = ms(s.reference?.at);
-  if (ref !== null && (ref < start || ref >= end)) out.push('reference trade outside its window');
-  const through = ms(s.dataThrough) ?? end;
+  if (ref !== null && drawFrom !== Math.floor(ref / MIN) * MIN)
+    out.push('points are not drawn from the reference trade’s minute');
+  let vi = 0;
+  const vals: Array<{ m: number; p: string }> = [];
+  for (let k = 0, i = 0; k < L.kinds.length; k++) {
+    const kind = L.kinds[k]!;
+    const m = L.m0 + k * MIN;
+    if (!'VCQ'.includes(kind)) continue;
+    if (drawFrom === null || m < drawFrom)
+      out.push(`a point before the first trade after t = 0 (${new Date(m).toISOString()})`);
+    vals.push({ m, p: L.prices[i++]! });
+    if (kind === MINUTE_KIND.verified) {
+      const t = L.tradeTimes[vi++]!;
+      if (t < m || t >= m + MIN)
+        out.push(`verified trade ${new Date(t).toISOString()} outside its minute`);
+      if (t < start || (ref !== null && t < ref))
+        out.push('a verified-trade point before t = 0 or the reference');
+    }
+  }
   for (const [name, x] of [
+    ['reference', s.reference],
     ['highest', s.highest],
     ['lowest', s.lowest],
   ] as const) {
     const at = ms(x?.at);
-    if (at !== null && (ref === null || at < ref || at >= Math.min(end, through)))
-      out.push(`${name} trade outside [reference, data-through)`);
+    if (at !== null && (at < start || at >= end)) out.push(`${name} trade outside its window`);
+    if (x && at !== null && x.fromStartMs !== at - start)
+      out.push(`${name} time from start is not at − start`);
   }
-  if (s.beyond.length) {
-    if (reasons.includes(OBS_REASON.verificationPending)) pending = true;
-    else
-      out.push(
-        `drawn candles beyond the verified ${[...new Set(s.beyond.map((b) => (b.side === 'HIGH' ? 'highest' : 'lowest')))].join(' and ')} at ${s.beyond
-          .slice(0, 3)
-          .map((b) => new Date(b.t).toISOString())
-          .join(', ')} with no candidate minute pending`,
-      );
+  if (s.highest && s.lowest) {
+    const beyond = vals.filter(
+      (x) => new D(x.p).gt(s.highest!.price) || new D(x.p).lt(s.lowest!.price),
+    );
+    if (beyond.length) {
+      if (o.reasons.includes(OBS_REASON.verificationPending) || o.gap_count > 0) pending = true;
+      else
+        out.push(
+          `line points beyond the verified extremes at ${beyond
+            .slice(0, 3)
+            .map((x) => `${new Date(x.m).toISOString()} ${x.p}`)
+            .join(', ')} with nothing pending`,
+        );
+    }
   }
   return { problems: out, pending };
 }
@@ -113,32 +151,36 @@ function futuresProblems(v: PricePathView): string[] {
   const start = Date.parse(v.window.start);
   const end = Date.parse(v.window.end);
   const through = ms(f.observedThrough);
-  if (f.points.some((p) => p.s < start)) out.push('a point requested before the window start');
-  if (f.points.some((p) => p.t < start || p.t >= end))
-    out.push('a point received outside [start, end)');
-  if (through !== null && f.points.some((p) => p.t > through))
+  const c = f.points;
+  if (c.t.length !== c.p.length || c.t.length !== c.lag.length || c.t.length !== c.src.length)
+    out.push('point columns of different lengths');
+  const pts = futuresPointsOf(v);
+  if (pts.some((p) => p.s < start)) out.push('a point requested before the window start');
+  if (pts.some((p) => p.t < start || p.t >= end)) out.push('a point received outside [start, end)');
+  if (through !== null && pts.some((p) => p.t > through))
     out.push('a point received after the stored data-through');
-  if (!f.points.length) {
+  if (pts.some((p, i) => i > 0 && p.t < pts[i - 1]!.t)) out.push('points not in receipt order');
+  if (!pts.length) {
     out.push('a path is reported available without any observation');
     return out;
   }
-  let hi = f.points[0]!;
-  let lo = f.points[0]!;
-  for (const p of f.points) {
+  let hi = pts[0]!;
+  let lo = pts[0]!;
+  for (const p of pts) {
     if (new D(p.p).gt(hi.p)) hi = p;
     if (new D(p.p).lt(lo.p)) lo = p;
   }
-  const same = (x: { p: string; t: number }, s: { price: string; observedAt: string } | null) =>
-    !!s && new D(x.p).eq(s.price) && x.t === Date.parse(s.observedAt);
+  const same = (x: { p: string; t: number }, s: { price: string; at: string } | null) =>
+    !!s && new D(x.p).eq(s.price) && x.t === Date.parse(s.at);
   if (!same(hi, f.highest))
     out.push(
-      `series highest ${hi.p} at ${new Date(hi.t).toISOString()} ≠ stored ${f.highest?.price ?? '—'} at ${f.highest?.observedAt ?? '—'}`,
+      `series highest ${hi.p} at ${new Date(hi.t).toISOString()} ≠ stored ${f.highest?.price ?? '—'} at ${f.highest?.at ?? '—'}`,
     );
   if (!same(lo, f.lowest))
     out.push(
-      `series lowest ${lo.p} at ${new Date(lo.t).toISOString()} ≠ stored ${f.lowest?.price ?? '—'} at ${f.lowest?.observedAt ?? '—'}`,
+      `series lowest ${lo.p} at ${new Date(lo.t).toISOString()} ≠ stored ${f.lowest?.price ?? '—'} at ${f.lowest?.at ?? '—'}`,
     );
-  const last = f.points.at(-1)!;
+  const last = pts.at(-1)!;
   if (through !== null && last.t !== through)
     out.push(
       `latest observation ${new Date(last.t).toISOString()} ≠ stored data-through ${f.observedThrough}`,
@@ -149,28 +191,30 @@ function futuresProblems(v: PricePathView): string[] {
 export async function pricePathAudit(
   db: DataSource,
   paths: PricePathService,
+  read: ObservationReadService,
   providerId: string,
   now: () => Date = () => new Date(),
 ): Promise<PricePathAudit> {
   const rows = (await db.query(
-    `SELECT o.id, e.symbol, e.star_count, o.reasons
+    `SELECT o.id, e.symbol, e.star_count, o.reasons, jsonb_array_length(o.gaps) AS gap_count
        FROM lbank_observation o JOIN lbank_obs_event e ON e.id = o.event_id
       WHERE o.provider_id = $1 ORDER BY o.t0, e.cmc_id, e.star_count`,
     [providerId],
   )) as Obs[];
-  const reasonsOf = async (id: string) =>
-    (
-      (await db.query(`SELECT reasons FROM lbank_observation WHERE id = $1`, [id])) as Array<{
-        reasons: string[];
-      }>
-    )[0]?.reasons ?? [];
   const a: PricePathAudit = {
     checkedAt: now().toISOString(),
     observations: rows.length,
     coverage: { both: 0, spotOnly: 0, futuresOnly: 0, neither: 0 },
     spotUnavailable: {},
     futuresUnavailable: {},
-    spot: { withPath: 0, final: 0, provisional: 0, pendingBeyond: 0 },
+    spot: {
+      withPath: 0,
+      final: 0,
+      provisional: 0,
+      points: { verifiedTrade: 0, candleClose: 0, noTrade: 0 },
+      minutesWithoutCandle: 0,
+      pendingBeyond: 0,
+    },
     futures: { withPath: 0, closed: 0, open: 0, observations: 0 },
     startMinuteCandlesBeyond: [],
     overlappingEvents: 0,
@@ -181,13 +225,45 @@ export async function pricePathAudit(
     const key = k ?? 'UNKNOWN';
     m[key] = (m[key] ?? 0) + 1;
   };
+  // The values the table serves, read once (and once more for an event that is checked again).
+  const listed = new Map<
+    string,
+    Awaited<ReturnType<ObservationReadService['list']>>['rows'][number]
+  >();
+  for (let offset = 0; ; offset += 500) {
+    const page = await read.list({ limit: 500, offset });
+    for (const r of page.rows) listed.set(r.id, r);
+    if (page.rows.length < 500) break;
+  }
   for (const o of rows) {
-    const read = async () => {
-      const v = (await paths.path(o.id, 'all', now(), { allPoints: true }))!;
-      return { v, spot: spotProblems(v, await reasonsOf(o.id)), fut: futuresProblems(v) };
+    const check = async (again: boolean) => {
+      const v = (await paths.path(o.id, now())) as PricePathView;
+      const fresh =
+        (
+          (await db.query(
+            `SELECT reasons, jsonb_array_length(gaps) AS gap_count FROM lbank_observation WHERE id = $1`,
+            [o.id],
+          )) as Array<{ reasons: string[]; gap_count: number }>
+        )[0] ?? o;
+      const spot = spotProblems(v, { ...o, ...fresh });
+      const fut = futuresProblems(v);
+      // The table and Details serve the time to observed high: the chart must show the same.
+      const row = again
+        ? (await read.list({ search: o.symbol, limit: 500 })).rows.find((x) => x.id === o.id)
+        : listed.get(o.id);
+      if (row) {
+        if (JSON.stringify(row.timeToHigh) !== JSON.stringify(v.spot.timeToHigh))
+          spot.problems.push('time to high differs from the table');
+        if (
+          row.futuresSampled &&
+          JSON.stringify(row.futuresSampled.timeToHigh) !== JSON.stringify(v.futures.timeToHigh)
+        )
+          fut.push('time to high differs from the table');
+      }
+      return { v, spot, fut };
     };
-    let x = await read();
-    if (x.spot.problems.length || x.fut.length) x = await read();
+    let x = await check(false);
+    if (x.spot.problems.length || x.fut.length) x = await check(true);
     const { v } = x;
     const [sp, fp] = [v.spot.available, v.futures.available];
     if (sp && fp) a.coverage.both++;
@@ -199,12 +275,18 @@ export async function pricePathAudit(
       if (v.spot.final) a.spot.final++;
       else a.spot.provisional++;
       if (x.spot.pending) a.spot.pendingBeyond++;
+      for (const k of v.spot.line?.kinds ?? '') {
+        if (k === MINUTE_KIND.verified) a.spot.points.verifiedTrade++;
+        else if (k === MINUTE_KIND.close) a.spot.points.candleClose++;
+        else if (k === MINUTE_KIND.quiet) a.spot.points.noTrade++;
+        else if (k === MINUTE_KIND.missing) a.spot.minutesWithoutCandle++;
+      }
     } else bump(a.spotUnavailable, v.spot.reason);
     if (fp) {
       a.futures.withPath++;
       if (v.futures.closed) a.futures.closed++;
       else a.futures.open++;
-      a.futures.observations += v.futures.points?.length ?? 0;
+      a.futures.observations += v.futures.points?.t.length ?? 0;
     } else bump(a.futuresUnavailable, v.futures.reason);
     const add = (venue: 'spot' | 'futures', problems: string[]) => {
       if (problems.length)
@@ -251,8 +333,9 @@ const reasonsText = (m: Record<string, number>) =>
 
 export function renderPricePathAudit(a: PricePathAudit): string {
   const c = a.coverage;
+  const pts = a.spot.points;
   const lines = [
-    `Price paths of the Details charts — ${a.observations} observations, read ${a.checkedAt}`,
+    `Price paths of the Chart views — ${a.observations} observations, read ${a.checkedAt}`,
     '',
     'Coverage (a venue has a path when a stored price after t = 0 exists):',
     `  Spot and Futures  ${c.both}`,
@@ -262,15 +345,15 @@ export function renderPricePathAudit(a: PricePathAudit): string {
     `  no Spot path:     ${reasonsText(a.spotUnavailable) || 'none'}`,
     `  no Futures path:  ${reasonsText(a.futuresUnavailable) || 'none'}`,
     '',
-    `Spot paths ${a.spot.withPath} (${a.spot.final} final, ${a.spot.provisional} not final); candles beyond a verified extreme while a candidate minute is verified: ${a.spot.pendingBeyond}`,
+    `Spot paths ${a.spot.withPath} (${a.spot.final} final, ${a.spot.provisional} not final): ${pts.verifiedTrade + pts.candleClose + pts.noTrade} minute points — ${pts.verifiedTrade} last verified trade, ${pts.candleClose} candle close, ${pts.noTrade} no trade (unchanged); ${a.spot.minutesWithoutCandle} minutes without a candle; points beyond a verified extreme while a check or gap is open: ${a.spot.pendingBeyond}`,
     `Futures paths ${a.futures.withPath} (${a.futures.closed} closed, ${a.futures.open} open); ${a.futures.observations} eligible observed quotes`,
-    `Partial start minutes whose candle holds prices beyond the verified extremes (shown by verified trades only): ${a.startMinuteCandlesBeyond.length}${a.startMinuteCandlesBeyond.length ? ` — ${a.startMinuteCandlesBeyond.map((x) => `${x.symbol} ${x.stars}★`).join(', ')}` : ''}`,
+    `Partial start minutes whose candle holds prices beyond the verified extremes (never drawn): ${a.startMinuteCandlesBeyond.length}${a.startMinuteCandlesBeyond.length ? ` — ${a.startMinuteCandlesBeyond.map((x) => `${x.symbol} ${x.stars}★`).join(', ')}` : ''}`,
     `Events sharing a coin with an overlapping window: ${a.overlappingEvents} (each read from its own start)`,
     '',
   ];
   if (a.ok)
     lines.push(
-      'Reliable: every drawn series agrees with the stored reference, highest, lowest and data-through, inside its own window.',
+      'Reliable: every drawn series agrees with the stored reference, highest, lowest, times and data-through, inside its own window.',
     );
   else {
     lines.push(`NOT RELIABLE (${a.problems.length}):`);
@@ -307,31 +390,24 @@ export function renderPricePath(v: PricePathView, symbol: string, stars: number)
   const off = (iso: string | null | undefined) => (iso ? offsetText(Date.parse(iso) - start) : '—');
   const s = v.spot;
   const f = v.futures;
-  const width =
-    v.bucketMs === 60_000
-      ? 'one-minute candles, every observation'
-      : `${v.bucketMs / 60_000}-minute intervals`;
-  const drawn = s.buckets.reduce((n, b) => n + b.n, 0);
-  const traded = s.buckets.reduce((n, b) => n + b.traded, 0);
-  const quiet = s.buckets.reduce((n, b) => n + b.quiet, 0);
-  const missing = s.buckets.reduce((n, b) => n + b.missing, 0);
-  const fpts = f.points ?? [];
-  const fcount = f.points ? f.points.length : (f.buckets ?? []).reduce((n, b) => n + b.n, 0);
+  const kinds = s.line?.kinds ?? '';
+  const count = (k: string) => [...kinds].filter((x) => x === k).length;
+  const pts = futuresPointsOf(v);
   return [
-    `${symbol} ${stars}★ · window ${v.window.start} → ${v.window.end} (${v.windowOpen ? 'open' : 'ended'}) · read ${v.now} · range ${v.range} [${v.domain?.from} → ${v.domain?.to}), ${width}`,
+    `${symbol} ${stars}★ · window ${v.window.start} → ${v.window.end} (${v.windowOpen ? 'open' : 'ended'}) · read ${v.now} · timeline ${v.available?.from} → ${v.available?.to} · sig ${v.sig}`,
     `Spot ${s.pair ?? '—'} · ${s.status}${s.final ? ' (final)' : ''} · data through ${s.dataThrough ?? '—'}`,
     s.available
       ? `  reference ${s.reference?.price ?? 'pending'} at ${off(s.reference?.at)} · highest ${s.highest ? `${s.highest.price} (${s.highest.pct}%) at ${off(s.highest.at)}` : '—'} · lowest ${s.lowest ? `${s.lowest.price} (${s.lowest.pct}%) at ${off(s.lowest.at)}` : '—'} · order ${s.order ?? '—'}`
       : `  no path: ${s.reason}`,
     s.available
-      ? `  candles drawn from ${s.drawFrom ?? '—'} (${s.drawBasis ?? '—'}): ${drawn} (${traded} traded, ${drawn - traded} quiet); not drawn: ${quiet} quiet before the first trade; ${missing} without a candle; verified trades ${s.trades ? s.trades.length : (s.tradesInRange ?? 'not listed at this range')}; gaps ${s.gaps.length ? s.gaps.map((g) => `${g.state} ${new Date(g.from).toISOString()}–${new Date(g.to).toISOString()}`).join(', ') : 'none'}`
+      ? `  minute line from ${s.drawFrom ?? '—'} (${s.drawBasis ?? '—'}): ${count('V') + count('C') + count('Q')} points (${count('V')} last verified trade, ${count('C')} candle close, ${count('Q')} no trade); ${count('B')} minutes before the first trade; ${count('M')} without a candle; gaps ${s.gaps.length ? s.gaps.map((g) => `${g.state} ${new Date(g.from).toISOString()}–${new Date(g.to).toISOString()}`).join(', ') : 'none'}`
       : '',
     `Futures ${f.contract ?? '—'} · ${f.status ?? 'no row'}${f.closed ? ' (closed)' : ''} · ${f.method ?? '—'} · observed through ${f.observedThrough ?? '—'}`,
     f.available
-      ? `  first observed quote ${f.reference?.price ?? '—'} at ${off(f.reference?.observedAt)} · highest observed ${f.highest ? `${f.highest.price} (${f.highest.pct}%) at ${off(f.highest.observedAt)}` : '—'} · lowest observed ${f.lowest ? `${f.lowest.price} (${f.lowest.pct}%) at ${off(f.lowest.observedAt)}` : '—'}`
+      ? `  first observed quote ${f.reference?.price ?? '—'} at ${off(f.reference?.at)} · highest observed ${f.highest ? `${f.highest.price} (${f.highest.pct}%) at ${off(f.highest.at)}` : '—'} · lowest observed ${f.lowest ? `${f.lowest.price} (${f.lowest.pct}%) at ${off(f.lowest.at)}` : '—'}`
       : `  no path: ${f.reason}`,
     f.available
-      ? `  ${fcount} observations in range${fpts.length ? ` (first ${offsetText(fpts[0]!.t - start)}, last ${offsetText(fpts.at(-1)!.t - start)})` : ''}; gaps ${f.gaps.length ? f.gaps.map((g) => `${offsetText(g.from - start)}–${offsetText(g.to - start)}${g.trailing ? ' (since the latest)' : ''}`).join(', ') : 'none'}`
+      ? `  ${pts.length} observations${pts.length ? ` (first ${offsetText(pts[0]!.t - start)}, last ${offsetText(pts.at(-1)!.t - start)})` : ''}; gaps ${f.gaps.length ? f.gaps.map((g) => `${offsetText(g.from - start)}–${offsetText(g.to - start)}${g.trailing ? ' (since the latest)' : ''}`).join(', ') : 'none'}`
       : '',
   ]
     .filter(Boolean)

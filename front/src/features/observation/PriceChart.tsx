@@ -1,0 +1,1640 @@
+// One observation event's Chart view (GET /api/observations/:id/path): its LBank Spot and LBank
+// Futures price paths on one horizontally navigable time axis, from its own window start (t = 0) to
+// its latest data (or the whole window once ended), each venue on its own price scale and against its
+// own reference. Prices, percentages and times are the server's exact values; this file only places
+// them and rounds for display. The open chart re-reads the path on the page's change notices (only
+// the new tail while what it holds is unchanged), keeps the user's zoom and position, and follows new
+// data while its right edge is at the latest data.
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+
+import { niceTicks, useWidth } from '../../components/charts';
+import { Lab, Stars } from '../../components/ui';
+import { api, errorMessage } from '../../lib/api';
+import { humanize } from '../../lib/constants';
+import { infoDialog } from '../../lib/feedback';
+import { fmtClock, fmtExact, fmtPct, fmtPrice, tz } from '../../lib/format';
+
+import { onObservationChange } from './changes';
+import {
+  FUTURES_PATH_TEXT,
+  FUT_STATUS,
+  GAP_TEXT,
+  QUOTE_SOURCE_SHORT,
+  SPOT_PATH_TEXT,
+  STATUS,
+} from './labels';
+import type {
+  FuturesPath,
+  ObservationRow,
+  PricePath,
+  PricePathUnchanged,
+  SpotPath,
+  TimeToHigh,
+} from './types';
+
+const MIN = 60_000;
+/** The narrowest view: two minutes (one Spot point and one Futures observation per minute). */
+const MIN_SPAN = 2 * MIN;
+const ZOOM_IN = 0.6;
+/** What sent the request behind a Futures observation (its letter in the series). */
+const SRC: Record<string, string> = { P: 'PUBLICATION', R: 'RETRY', T: 'TICK' };
+
+// ── Text ─────────────────────────────────────────────────────────────────────────────────────
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+/** A compact duration: "2 d 21 h 35 m", "4 h 05 m", "23 m 10 s", "8.2 s". */
+function durText(ms: number): string {
+  const v = Math.max(0, ms);
+  if (v < 60_000) return `${(v / 1000).toFixed(v < 10_000 ? 1 : 0)} s`;
+  const s = Math.floor(v / 1000);
+  const [d, h, m] = [Math.floor(s / 86_400), Math.floor(s / 3600) % 24, Math.floor(s / 60) % 60];
+  if (d) return `${d} d ${pad2(h)} h ${pad2(m)} m`;
+  if (h) return `${h} h ${pad2(m)} m`;
+  return `${m} m ${pad2(s % 60)} s`;
+}
+
+/** The exact span: "+2 d 21 h 35 min 12.345 s", "+4 min 23.118 s", "+0.410 s". */
+function relExact(ms: number): string {
+  const sign = ms < 0 ? '−' : '+';
+  const v = Math.abs(ms);
+  if (v < MIN) return `${sign}${(v / 1000).toFixed(3)} s`;
+  const d = Math.floor(v / 86_400_000);
+  const h = Math.floor(v / 3_600_000) % 24;
+  const m = Math.floor(v / MIN) % 60;
+  const s = ((v % MIN) / 1000).toFixed(3).padStart(6, '0');
+  return `${sign}${d ? `${d} d ${pad2(h)} h ` : h ? `${h} h ` : ''}${pad2(m)} min ${s} s`;
+}
+
+/** Axis label, time after t = 0: "t = 0", "+5 min", "+1 h 30", "+2 d 4 h". */
+function relTick(ms: number): string {
+  if (Math.abs(ms) < 500) return 't = 0';
+  const sign = ms < 0 ? '−' : '+';
+  const v = Math.abs(ms);
+  if (v < MIN) return `${sign}${Math.round(v / 1000)} s`;
+  const m = Math.round(v / MIN);
+  if (m < 60) return `${sign}${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return m % 60 ? `${sign}${h} h ${pad2(m % 60)}` : `${sign}${h} h`;
+  return h % 24 ? `${sign}${Math.floor(h / 24)} d ${h % 24} h` : `${sign}${Math.floor(h / 24)} d`;
+}
+
+/** "28 Nov 15:50:11.575" in the display zone. */
+function clockExact(ms: number, withDate: boolean): string {
+  const x = fmtExact(iso(ms));
+  const date = new Date(ms).toLocaleDateString('en-GB', {
+    timeZone: tz(),
+    day: '2-digit',
+    month: 'short',
+  });
+  return `${withDate ? `${date} ` : ''}${x.slice(11, 23)}`;
+}
+
+/** The display zone's UTC offset at an instant: "UTC+03:30". */
+function zoneOffset(ms: number): string {
+  const s = fmtExact(iso(ms));
+  return s.endsWith('Z') ? 'UTC' : `UTC${s.slice(-6)}`;
+}
+
+function stepDecimals(step: number): number {
+  let dp = 0;
+  while (dp < 12 && Math.abs(Math.round(step * 10 ** dp) - step * 10 ** dp) > 1e-6) dp++;
+  return dp;
+}
+const tickText = (v: number, dp: number) =>
+  v.toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+
+/** % against the venue's reference, for the readout only (stored extremes carry their own %). */
+function vsRef(price: string, ref: string | null | undefined): string {
+  const r = ref ? Number(ref) : 0;
+  return r > 0 ? fmtPct((Number(price) / r - 1) * 100) : '';
+}
+
+// ── The refresh protocol (same hash as the server's price-path.ts) ───────────────────────────
+
+function fnv1a(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+/** `<spot minutes>.<futures points>.<hash>` of everything the chart holds. */
+export function haveOf(p: PricePath): string {
+  const line = p.spot.line;
+  const pts = p.futures.points;
+  const kinds = line?.kinds ?? '';
+  const h = fnv1a(
+    [
+      kinds,
+      (line?.prices ?? []).join(','),
+      (line?.tradeTimes ?? []).join(','),
+      (pts?.t ?? []).join(','),
+      (pts?.p ?? []).join(','),
+    ].join('|'),
+  );
+  return `${kinds.length}.${pts?.t.length ?? 0}.${h}`;
+}
+
+/** What the chart holds followed by the server's tail. */
+function appendTail(held: PricePath, tail: PricePath): PricePath {
+  const a = held.spot.line;
+  const b = tail.spot.line;
+  const pa = held.futures.points;
+  const pb = tail.futures.points;
+  return {
+    ...tail,
+    delta: null,
+    spot: {
+      ...tail.spot,
+      line:
+        a && b
+          ? {
+              m0: b.m0,
+              kinds: a.kinds + b.kinds,
+              prices: [...a.prices, ...b.prices],
+              tradeTimes: [...a.tradeTimes, ...b.tradeTimes],
+            }
+          : b,
+    },
+    futures: {
+      ...tail.futures,
+      points:
+        pa && pb
+          ? {
+              t: [...pa.t, ...pb.t],
+              lag: [...pa.lag, ...pb.lag],
+              p: [...pa.p, ...pb.p],
+              src: pa.src + pb.src,
+            }
+          : pb,
+    },
+  };
+}
+
+// ── Series ───────────────────────────────────────────────────────────────────────────────────
+
+interface Series {
+  t: Float64Array;
+  y: Float64Array;
+  /** Exact price text. */
+  s: string[];
+  /** 1 = not connected to the previous point (a gap lies between). */
+  brk: Uint8Array;
+  /** Spot: R (reference trade), V, C, Q. Futures: P, R, T (what sent the request). */
+  kind: string;
+  /** Spot V: the verified trade's time; Futures: the request's send time; else NaN. */
+  extra: Float64Array;
+}
+
+function spotSeries(p: PricePath): Series | null {
+  const s = p.spot;
+  const L = s.line;
+  if (!s.available) return null;
+  const ref = s.reference;
+  const drawn = L ? [...L.kinds].filter((k) => 'VCQ'.includes(k)).length : 0;
+  const n = drawn + (ref ? 1 : 0);
+  if (!n) return null;
+  const out: Series = {
+    t: new Float64Array(n),
+    y: new Float64Array(n),
+    s: new Array<string>(n),
+    brk: new Uint8Array(n),
+    kind: '',
+    extra: new Float64Array(n).fill(NaN),
+  };
+  let i = 0;
+  if (ref) {
+    out.t[0] = Date.parse(ref.at);
+    out.y[0] = Number(ref.price);
+    out.s[0] = ref.price;
+    out.brk[0] = 1;
+    out.kind += 'R';
+    i = 1;
+  }
+  if (L) {
+    let pi = 0;
+    let vi = 0;
+    let gap = false;
+    for (let k = 0; k < L.kinds.length; k++) {
+      const c = L.kinds[k]!;
+      if (c === 'M') gap = true;
+      if (!'VCQ'.includes(c)) continue;
+      out.t[i] = L.m0 + (k + 1) * MIN;
+      out.s[i] = L.prices[pi]!;
+      out.y[i] = Number(L.prices[pi++]);
+      out.brk[i] = i === 0 || gap ? 1 : 0;
+      if (c === 'V') out.extra[i] = L.tradeTimes[vi++]!;
+      out.kind += c;
+      gap = false;
+      i++;
+    }
+  }
+  return out;
+}
+
+function futuresSeries(p: PricePath): Series | null {
+  const f = p.futures;
+  const c = f.points;
+  if (!f.available || !c || !c.t.length || !p.window) return null;
+  const start = Date.parse(p.window.start);
+  const n = c.t.length;
+  const out: Series = {
+    t: new Float64Array(n),
+    y: new Float64Array(n),
+    s: c.p.slice(),
+    brk: new Uint8Array(n),
+    kind: c.src,
+    extra: new Float64Array(n),
+  };
+  for (let i = 0; i < n; i++) {
+    out.t[i] = start + c.t[i]!;
+    out.y[i] = Number(c.p[i]);
+    out.extra[i] = out.t[i]! - c.lag[i]!;
+    // The sampler reads once a minute: a whole minute without an observation is a gap.
+    out.brk[i] =
+      i === 0 || Math.floor(out.t[i]! / MIN) - Math.floor(out.t[i - 1]! / MIN) >= 2 ? 1 : 0;
+  }
+  return out;
+}
+
+/** First index with t ≥ x. */
+function lowerBound(t: Float64Array, x: number): number {
+  let lo = 0;
+  let hi = t.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (t[mid]! < x) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Indices of the points in [from, to] plus one beyond each side (so lines cross the edges). */
+function visibleRange(sr: Series, from: number, to: number): [number, number] | null {
+  const n = sr.t.length;
+  if (!n) return null;
+  const i0 = Math.max(0, lowerBound(sr.t, from) - 1);
+  const i1 = Math.min(n - 1, lowerBound(sr.t, to));
+  return i0 <= i1 ? [i0, i1] : null;
+}
+
+/**
+ * Screen polylines of a visible range: every point while sparse; when dense, per pixel column the
+ * first, lowest, highest and last point (so no extreme or break is dropped). Split at breaks.
+ */
+function polylines(
+  sr: Series,
+  i0: number,
+  i1: number,
+  x: (t: number) => number,
+  dense: boolean,
+): number[][] {
+  const segs: number[][] = [];
+  let cur: number[] = [];
+  const push = (i: number) => cur.push(i);
+  const split = () => {
+    if (cur.length) segs.push(cur);
+    cur = [];
+  };
+  if (!dense) {
+    for (let i = i0; i <= i1; i++) {
+      if (sr.brk[i]) split();
+      push(i);
+    }
+    split();
+    return segs;
+  }
+  let col = NaN;
+  let first = -1;
+  let lo = -1;
+  let hi = -1;
+  let last = -1;
+  const flush = () => {
+    if (first < 0) return;
+    for (const i of [...new Set([first, lo, hi, last])].sort((a, b) => a - b)) push(i);
+    first = -1;
+  };
+  for (let i = i0; i <= i1; i++) {
+    if (sr.brk[i]) {
+      flush();
+      split();
+      col = NaN;
+    }
+    const c = Math.floor(x(sr.t[i]!));
+    if (c !== col) {
+      flush();
+      col = c;
+      first = lo = hi = last = i;
+      continue;
+    }
+    if (sr.y[i]! < sr.y[lo]!) lo = i;
+    if (sr.y[i]! > sr.y[hi]!) hi = i;
+    last = i;
+  }
+  flush();
+  split();
+  return segs;
+}
+
+// ── Markers ──────────────────────────────────────────────────────────────────────────────────
+
+type MarkKind = 'ref' | 'high' | 'low';
+interface Mark {
+  kind: MarkKind;
+  t: number;
+  price: string;
+  /** The short label: "ref", "+45.8%", "−13.0%". */
+  label: string;
+}
+
+function spotMarks(s: SpotPath): Mark[] {
+  const out: Mark[] = [];
+  if (s.reference)
+    out.push({
+      kind: 'ref',
+      t: Date.parse(s.reference.at),
+      price: s.reference.price,
+      label: 'ref',
+    });
+  // A high or low that is the reference trade itself is the reference's ring.
+  if (s.highest && s.highest.tradeId !== s.reference?.tradeId)
+    out.push({
+      kind: 'high',
+      t: Date.parse(s.highest.at),
+      price: s.highest.price,
+      label: fmtPct(s.highest.pct),
+    });
+  if (
+    s.lowest &&
+    s.lowest.tradeId !== s.reference?.tradeId &&
+    s.lowest.tradeId !== s.highest?.tradeId
+  )
+    out.push({
+      kind: 'low',
+      t: Date.parse(s.lowest.at),
+      price: s.lowest.price,
+      label: fmtPct(s.lowest.pct),
+    });
+  return out;
+}
+
+function futuresMarks(f: FuturesPath): Mark[] {
+  const out: Mark[] = [];
+  if (f.reference)
+    out.push({
+      kind: 'ref',
+      t: Date.parse(f.reference.at),
+      price: f.reference.price,
+      label: 'ref',
+    });
+  const isRef = (at: string) => at === f.reference?.at;
+  if (f.highest && !isRef(f.highest.at))
+    out.push({
+      kind: 'high',
+      t: Date.parse(f.highest.at),
+      price: f.highest.price,
+      label: fmtPct(f.highest.pct),
+    });
+  if (f.lowest && !isRef(f.lowest.at) && f.lowest.at !== f.highest?.at)
+    out.push({
+      kind: 'low',
+      t: Date.parse(f.lowest.at),
+      price: f.lowest.price,
+      label: fmtPct(f.lowest.pct),
+    });
+  return out;
+}
+
+// ── Geometry ─────────────────────────────────────────────────────────────────────────────────
+
+interface XFrame {
+  w: number;
+  left: number;
+  right: number;
+  from: number;
+  to: number;
+}
+const xOf = (f: XFrame, t: number) =>
+  f.left + ((t - f.from) / (f.to - f.from)) * (f.w - f.left - f.right);
+const tOf = (f: XFrame, x: number) =>
+  f.from + ((x - f.left) / (f.w - f.left - f.right)) * (f.to - f.from);
+
+interface Panel {
+  key: 'spot' | 'futures';
+  series: Series | null;
+  marks: Mark[];
+  lo: number;
+  hi: number;
+  ticks: number[];
+  dp: number;
+  height: number;
+}
+
+function yRange(
+  sr: Series | null,
+  marks: Mark[],
+  from: number,
+  to: number,
+): [number, number] | null {
+  let lo = Infinity;
+  let hi = -Infinity;
+  const take = (v: number) => {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  };
+  const r = sr ? visibleRange(sr, from, to) : null;
+  if (sr && r) for (let i = r[0]; i <= r[1]; i++) take(sr.y[i]!);
+  for (const m of marks) if (m.t >= from && m.t <= to) take(Number(m.price));
+  if (lo > hi) return null;
+  const pad = hi > lo ? (hi - lo) * 0.1 : Math.abs(hi) * 0.002 || 1e-9;
+  return [lo - pad, hi + pad];
+}
+
+const TIME_STEPS = [
+  1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400,
+  172_800,
+].map((s) => s * 1000);
+
+// ── The chart stage: two panels, one time axis, zoom / pan / crosshair ───────────────────────
+
+interface View {
+  from: number;
+  to: number;
+}
+
+interface StageProps {
+  path: PricePath;
+  spot: Series | null;
+  futures: Series | null;
+  view: View;
+  domain: View;
+  /** Applies a change to the latest view (so a burst of wheel events composes). */
+  updateView: (fn: (v: View) => View) => void;
+  hover: number | null;
+  setHover: (t: number | null) => void;
+}
+
+function Stage({ path, spot, futures, view, domain, updateView, hover, setHover }: StageProps) {
+  const [boxRef, w] = useWidth<HTMLDivElement>();
+  const start = Date.parse(path.window!.start);
+  const end = Date.parse(path.window!.end);
+  const narrow = w > 0 && w < 600;
+  const sMarks = useMemo(() => spotMarks(path.spot), [path.spot]);
+  const fMarks = useMemo(() => futuresMarks(path.futures), [path.futures]);
+  const panels: Panel[] = [];
+  for (const [key, series, marks, venue] of [
+    ['spot', spot, sMarks, path.spot.available],
+    ['futures', futures, fMarks, path.futures.available],
+  ] as const) {
+    if (!venue) continue;
+    const r = yRange(series, marks, view.from, view.to) ?? [0, 1];
+    const ticks = niceTicks(r[0], r[1], narrow ? 3 : 4);
+    panels.push({
+      key,
+      series,
+      marks,
+      lo: r[0],
+      hi: r[1],
+      ticks,
+      dp: stepDecimals((ticks[1] ?? 0) - (ticks[0] ?? 0) || r[1] - r[0]),
+      height: key === 'spot' ? (narrow ? 190 : 250) : narrow ? 170 : 210,
+    });
+  }
+  // The price labels' width; it only grows while the dialog is open, so the plot never shifts
+  // under the pointer when zooming adds decimals.
+  const leftNow = Math.min(
+    110,
+    14 + 6.6 * Math.max(4, ...panels.flatMap((p) => p.ticks.map((v) => tickText(v, p.dp).length))),
+  );
+  const leftMax = useRef(0);
+  leftMax.current = Math.max(leftMax.current, leftNow);
+  const left = leftMax.current;
+  const fx: XFrame = {
+    w: Math.max(w, 1),
+    left,
+    right: narrow ? 10 : 18,
+    from: view.from,
+    to: view.to,
+  };
+  const plotW = fx.w - fx.left - fx.right;
+
+  // Drag to pan, wheel / pinch to zoom at the pointer, swipe sideways to pan.
+  const drag = useRef<{ id: number; x: number; v: View; moved: boolean } | null>(null);
+  const pinch = useRef(new Map<number, number>());
+  const pinch0 = useRef<{ d: number; v: View; mid: number } | null>(null);
+  const fxRef = useRef(fx);
+  fxRef.current = fx;
+  const setView = useCallback(
+    (v: View) => updateView(() => clamp(v.from, v.to, domain)),
+    [updateView, domain],
+  );
+  // Zoom keeps the time under `frac` (0 = left edge of the plot, 1 = right edge) in place.
+  const zoomAtFrac = useCallback(
+    (factor: number, frac: number) =>
+      updateView((v) => {
+        const at = v.from + frac * (v.to - v.from);
+        return clamp(at - (at - v.from) * factor, at + (v.to - at) * factor, domain);
+      }),
+    [updateView, domain],
+  );
+  const panByPx = useCallback(
+    (dx: number) =>
+      updateView((v) => {
+        const f = fxRef.current;
+        const ms = (dx * (v.to - v.from)) / Math.max(1, f.w - f.left - f.right);
+        return clamp(v.from + ms, v.to + ms, domain);
+      }),
+    [updateView, domain],
+  );
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el) return undefined;
+    const onWheel = (e: WheelEvent) => {
+      const f = fxRef.current;
+      const x = e.clientX - el.getBoundingClientRect().left - el.clientLeft;
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+      let dx = e.deltaX * unit;
+      let dy = e.deltaY * unit;
+      if (e.shiftKey && !dx) [dx, dy] = [dy, 0];
+      if (Math.abs(dx) > Math.abs(dy)) panByPx(dx);
+      else
+        zoomAtFrac(
+          Math.exp(dy * (e.ctrlKey ? 0.01 : 0.002)),
+          Math.max(0, Math.min(1, (x - f.left) / (f.w - f.left - f.right))),
+        );
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [boxRef, panByPx, zoomAtFrac]);
+
+  /** Pointer x in the panels' own coordinates (inside the stage's border). */
+  const localX = (e: ReactPointerEvent<HTMLDivElement>) =>
+    e.clientX - e.currentTarget.getBoundingClientRect().left - e.currentTarget.clientLeft;
+  const inPlot = (x: number) => x >= fx.left && x <= fx.w - fx.right;
+  const snap = (t: number): number => {
+    let best: number | null = null;
+    for (const sr of [spot, futures]) {
+      if (!sr || !sr.t.length) continue;
+      const i = Math.min(sr.t.length - 1, lowerBound(sr.t, t));
+      for (const j of [i - 1, i]) {
+        const tj = sr.t[j];
+        if (tj === undefined) continue;
+        if (best === null || Math.abs(tj - t) < Math.abs(best - t)) best = tj;
+      }
+    }
+    return best !== null && Math.abs(xOf(fx, best) - xOf(fx, t)) <= 14 ? best : t;
+  };
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    // The marker chips are buttons: capturing the pointer would swallow their click.
+    if ((e.target as Element).closest('button')) return;
+    const x = localX(e);
+    pinch.current.set(e.pointerId, x);
+    if (pinch.current.size === 2) {
+      const [a, b] = [...pinch.current.values()];
+      pinch0.current = { d: Math.abs(a! - b!) || 1, v: view, mid: tOf(fx, (a! + b!) / 2) };
+      drag.current = null;
+      return;
+    }
+    if (e.button !== 0) return;
+    drag.current = { id: e.pointerId, x, v: view, moved: false };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const x = localX(e);
+    if (pinch.current.has(e.pointerId)) pinch.current.set(e.pointerId, x);
+    const p0 = pinch0.current;
+    if (p0 && pinch.current.size === 2) {
+      const [a, b] = [...pinch.current.values()];
+      const factor = p0.d / (Math.abs(a! - b!) || 1);
+      setView({
+        from: p0.mid - (p0.mid - p0.v.from) * factor,
+        to: p0.mid + (p0.v.to - p0.mid) * factor,
+      });
+      return;
+    }
+    const d = drag.current;
+    if (d && d.id === e.pointerId) {
+      const dx = x - d.x;
+      if (Math.abs(dx) > 3) d.moved = true;
+      if (d.moved) {
+        const ms = (dx * (d.v.to - d.v.from)) / plotW;
+        setView({ from: d.v.from - ms, to: d.v.to - ms });
+        return;
+      }
+    }
+    setHover(inPlot(x) ? snap(tOf(fx, x)) : null);
+  };
+  const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    pinch.current.delete(e.pointerId);
+    if (pinch.current.size < 2) pinch0.current = null;
+    const d = drag.current;
+    if (d && d.id === e.pointerId) {
+      drag.current = null;
+      if (!d.moved) {
+        const x = localX(e);
+        setHover(inPlot(x) ? snap(tOf(fx, x)) : null);
+      }
+    }
+  };
+  // Keyboard: ← → step between points, Shift+← → pan, + − zoom, 0 fit, Esc clears.
+  const stops = useMemo(() => {
+    const all: number[] = [];
+    for (const sr of [spot, futures]) if (sr) for (const x of sr.t) all.push(x);
+    return [...new Set(all)].sort((a, b) => a - b);
+  }, [spot, futures]);
+  const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const span = view.to - view.from;
+    const at = hover ?? (view.from + view.to) / 2;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const dir = e.key === 'ArrowRight' ? 1 : -1;
+      if (e.shiftKey) {
+        panByPx(dir * plotW * 0.25);
+        return;
+      }
+      const i = lowerBound(Float64Array.from(stops), at + dir);
+      const next = dir > 0 ? stops[i] : stops[i - 1];
+      if (next === undefined) return;
+      setHover(next);
+      if (next < view.from || next > view.to)
+        setView({ from: next - span / 2, to: next + span / 2 });
+    } else if (e.key === '+' || e.key === '=') {
+      e.preventDefault();
+      zoomAtFrac(ZOOM_IN, (at - view.from) / span);
+    } else if (e.key === '-' || e.key === '_') {
+      e.preventDefault();
+      zoomAtFrac(1 / ZOOM_IN, (at - view.from) / span);
+    } else if (e.key === '0' || e.key === 'Home') {
+      e.preventDefault();
+      setView(domain);
+    } else if (e.key === 'Escape' && hover !== null) {
+      e.preventDefault();
+      setHover(null);
+    }
+  };
+
+  const xTicks = useMemo(() => {
+    const span = view.to - view.from;
+    const most = Math.max(2, Math.floor(plotW / 96));
+    const step = TIME_STEPS.find((s) => span / s <= most) ?? 172_800_000;
+    const out: number[] = [];
+    // Ticks at whole steps after t = 0, so the labels read as time since the signal.
+    for (let k = Math.ceil((view.from - start) / step); start + k * step <= view.to; k++)
+      out.push(start + k * step);
+    return out;
+  }, [view.from, view.to, plotW, start]);
+  const multiDay = view.to - view.from > 36 * 3_600_000;
+
+  return (
+    <div className="pc-stage-wrap">
+      <div
+        ref={boxRef}
+        className="pc-stage"
+        data-view={`${Math.round(view.from)}:${Math.round(view.to)}`}
+        role="group"
+        aria-label="Price charts. Scroll or pinch to zoom, drag to pan; with the keyboard: arrow keys step between observations, Shift and an arrow pans, plus and minus zoom, 0 fits the whole window."
+        tabIndex={0}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onPointerLeave={(e) => e.pointerType === 'mouse' && !drag.current && setHover(null)}
+        onDoubleClick={() => setView(domain)}
+        onKeyDown={onKey}
+      >
+        {w ? (
+          <>
+            {panels.map((p) => (
+              <PanelView
+                key={p.key}
+                path={path}
+                panel={p}
+                fx={fx}
+                xTicks={xTicks}
+                hover={hover}
+                start={start}
+                end={end}
+                setView={setView}
+              />
+            ))}
+            <TimeAxis fx={fx} ticks={xTicks} start={start} multiDay={multiDay} hover={hover} />
+          </>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+interface PanelProps {
+  path: PricePath;
+  panel: Panel;
+  fx: XFrame;
+  xTicks: number[];
+  hover: number | null;
+  start: number;
+  end: number;
+  setView: (v: View) => void;
+}
+
+function PanelView({ path, panel: p, fx, xTicks, hover, start, end, setView }: PanelProps) {
+  const top = 10;
+  const bottom = p.height - 6;
+  const fy = (v: number) => top + (1 - (v - p.lo) / (p.hi - p.lo)) * (bottom - top);
+  const sr = p.series;
+  const isSpot = p.key === 'spot';
+  const venue = isSpot ? path.spot : path.futures;
+  const through = isSpot ? path.spot.dataThrough : path.futures.observedThrough;
+  const throughMs = through ? Date.parse(through) : null;
+  const plotW = fx.w - fx.left - fx.right;
+  const range = sr ? visibleRange(sr, fx.from, fx.to) : null;
+  const visibleCount = range ? range[1] - range[0] + 1 : 0;
+  const dense = visibleCount > plotW / 1.5;
+  const showDots = visibleCount > 0 && visibleCount <= plotW / 7;
+  const r0 = range?.[0] ?? -1;
+  const r1 = range?.[1] ?? -1;
+  const { from: xf, to: xt, w: xw, left: xl, right: xr } = fx;
+  const segs = useMemo(() => {
+    if (!sr || r0 < 0) return [];
+    const f: XFrame = { from: xf, to: xt, w: xw, left: xl, right: xr };
+    return polylines(sr, r0, r1, (t) => xOf(f, t), dense);
+  }, [sr, r0, r1, xf, xt, xw, xl, xr, dense]);
+  const d = segs
+    .map(
+      (seg) =>
+        `M${seg.map((i) => `${xOf(fx, sr!.t[i]!).toFixed(1)} ${fy(sr!.y[i]!).toFixed(1)}`).join(' L')}`,
+    )
+    .join(' ');
+  const gaps = isSpot ? path.spot.gaps : path.futures.gaps;
+  const refPrice = venue.reference ? Number(venue.reference.price) : null;
+  const hoverIdx = useMemo(() => {
+    if (hover === null || !sr || !sr.t.length) return null;
+    const i = Math.min(sr.t.length - 1, lowerBound(sr.t, hover));
+    let best = i;
+    if (i > 0 && Math.abs(sr.t[i - 1]! - hover) <= Math.abs(sr.t[i]! - hover)) best = i - 1;
+    return Math.abs(xOf(fx, sr.t[best]!) - xOf(fx, hover)) <= 14 ? best : null;
+  }, [hover, sr, fx]);
+  const hx = hover !== null ? xOf(fx, hover) : null;
+  const plotRight = fx.w - fx.right;
+  const clip = `pcclip-${p.key}`;
+  const inX = (t: number) => t >= fx.from && t <= fx.to;
+  const offLeft = p.marks.filter((m) => m.t < fx.from);
+  const offRight = p.marks.filter((m) => m.t > fx.to);
+  const goTo = (t: number) => {
+    const span = fx.to - fx.from;
+    setView({ from: t - span / 2, to: t + span / 2 });
+  };
+  return (
+    <div className={`pc-panel ${p.key}`}>
+      <Legend path={path} venueKey={p.key} series={sr} idx={hoverIdx} left={fx.left} />
+      <svg
+        className="pc-svg"
+        width={fx.w}
+        height={p.height}
+        viewBox={`0 0 ${fx.w} ${p.height}`}
+        role="img"
+        aria-label={`${isSpot ? 'LBank Spot' : 'LBank Futures'} price from t = 0`}
+      >
+        <defs>
+          <clipPath id={clip}>
+            <rect x={fx.left} y={top} width={plotW} height={bottom - top} />
+          </clipPath>
+        </defs>
+        {p.ticks.map((v) => (
+          <g key={`y${v}`}>
+            <line className="grid-line" x1={fx.left} x2={plotRight} y1={fy(v)} y2={fy(v)} />
+            <text className="tick pc-tick" x={fx.left - 6} y={fy(v) + 3.5} textAnchor="end">
+              {tickText(v, p.dp)}
+            </text>
+          </g>
+        ))}
+        {xTicks.map((t) => (
+          <line
+            key={`x${t}`}
+            className="grid-line"
+            x1={xOf(fx, t)}
+            x2={xOf(fx, t)}
+            y1={top}
+            y2={bottom}
+          />
+        ))}
+        <g clipPath={`url(#${clip})`}>
+          {throughMs !== null && throughMs < fx.to ? (
+            <rect
+              className="pc-pending"
+              x={xOf(fx, Math.max(fx.from, throughMs))}
+              y={top}
+              width={Math.max(0, plotRight - xOf(fx, Math.max(fx.from, throughMs)))}
+              height={bottom - top}
+            />
+          ) : null}
+          {gaps.map((g) =>
+            g.to < fx.from || g.from > fx.to ? null : (
+              <rect
+                key={`g${g.from}`}
+                className={`pc-gap${'trailing' in g && g.trailing ? ' trailing' : ''}`}
+                x={xOf(fx, g.from)}
+                y={top}
+                width={Math.max(1.5, xOf(fx, g.to) - xOf(fx, g.from))}
+                height={bottom - top}
+              />
+            ),
+          )}
+          {refPrice !== null && refPrice >= p.lo && refPrice <= p.hi ? (
+            <line
+              className="pc-ref-line"
+              x1={Math.max(fx.left, xOf(fx, Date.parse(venue.reference!.at)))}
+              x2={plotRight}
+              y1={fy(refPrice)}
+              y2={fy(refPrice)}
+            />
+          ) : null}
+          <path className={`pc-line ${p.key}${!isSpot && !dense ? ' sparse' : ''}`} d={d} />
+          {showDots && sr && range
+            ? Array.from({ length: range[1] - range[0] + 1 }, (_, k) => range[0] + k).map((i) =>
+                inX(sr.t[i]!) ? (
+                  <circle
+                    key={i}
+                    className={`pc-dot ${p.key} k-${sr.kind[i]}`}
+                    cx={xOf(fx, sr.t[i]!)}
+                    cy={fy(sr.y[i]!)}
+                    r={isSpot ? 2.2 : 2.6}
+                  />
+                ) : null,
+              )
+            : null}
+        </g>
+        {start >= fx.from && start <= fx.to ? (
+          <g>
+            <line
+              className="pc-zero"
+              x1={xOf(fx, start)}
+              x2={xOf(fx, start)}
+              y1={top}
+              y2={bottom}
+            />
+          </g>
+        ) : null}
+        {end >= fx.from && end <= fx.to ? (
+          <line className="pc-zero" x1={xOf(fx, end)} x2={xOf(fx, end)} y1={top} y2={bottom} />
+        ) : null}
+        {throughMs !== null && throughMs > fx.from && throughMs < fx.to ? (
+          <line
+            className="pc-through"
+            x1={xOf(fx, throughMs)}
+            x2={xOf(fx, throughMs)}
+            y1={top}
+            y2={bottom}
+          />
+        ) : null}
+        {p.marks
+          .filter((m) => inX(m.t))
+          .map((m) => (
+            <MarkGlyph
+              key={m.kind}
+              m={m}
+              x={xOf(fx, m.t)}
+              y={fy(Number(m.price))}
+              right={xOf(fx, m.t) > plotRight - 70}
+            />
+          ))}
+        {hx !== null ? <line className="pc-cross" x1={hx} x2={hx} y1={top} y2={bottom} /> : null}
+        {hoverIdx !== null && sr ? (
+          <circle
+            className={`pc-hover-dot ${p.key}`}
+            cx={xOf(fx, sr.t[hoverIdx]!)}
+            cy={fy(sr.y[hoverIdx]!)}
+            r={4}
+          />
+        ) : null}
+      </svg>
+      {offLeft.length || offRight.length ? (
+        <div className="pc-offs" aria-label="Markers outside the visible time range">
+          {offLeft.map((m) => (
+            <button
+              key={`l${m.kind}`}
+              type="button"
+              className="pc-off left"
+              style={{
+                top: Math.max(top, Math.min(bottom - 18, fy(Number(m.price)) - 9)),
+                left: fx.left + 4,
+              }}
+              title={`${markName(m.kind, isSpot)} at ${relExact(m.t - start)}: show it`}
+              onClick={() => goTo(m.t)}
+            >
+              {`‹ ${glyph(m.kind)} ${m.label}`}
+            </button>
+          ))}
+          {offRight.map((m) => (
+            <button
+              key={`r${m.kind}`}
+              type="button"
+              className="pc-off right"
+              style={{
+                top: Math.max(top, Math.min(bottom - 18, fy(Number(m.price)) - 9)),
+                right: fx.right + 4,
+              }}
+              title={`${markName(m.kind, isSpot)} at ${relExact(m.t - start)}: show it`}
+              onClick={() => goTo(m.t)}
+            >
+              {`${glyph(m.kind)} ${m.label} ›`}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const glyph = (k: MarkKind) => (k === 'ref' ? '●' : k === 'high' ? '▲' : '▼');
+const markName = (k: MarkKind, spot: boolean) =>
+  k === 'ref'
+    ? spot
+      ? 'Reference trade'
+      : 'First observed quote'
+    : k === 'high'
+      ? spot
+        ? 'Highest verified trade'
+        : 'Highest observed quote'
+      : spot
+        ? 'Lowest verified trade'
+        : 'Lowest observed quote';
+
+function MarkGlyph({ m, x, y, right }: { m: Mark; x: number; y: number; right: boolean }) {
+  const shape =
+    m.kind === 'ref' ? (
+      <circle className="pc-mark ref" cx={x} cy={y} r={5} />
+    ) : m.kind === 'high' ? (
+      <path
+        className="pc-mark"
+        d={`M${x} ${y - 6.5} L${x + 6} ${y + 3.5} L${x - 6} ${y + 3.5} Z`}
+      />
+    ) : (
+      <path
+        className="pc-mark"
+        d={`M${x} ${y + 6.5} L${x + 6} ${y - 3.5} L${x - 6} ${y - 3.5} Z`}
+      />
+    );
+  if (m.kind === 'ref') return shape;
+  return (
+    <g>
+      {shape}
+      <text
+        className="pc-mark-label"
+        x={x + (right ? -9 : 9)}
+        y={m.kind === 'high' ? y - 4 : y + 12}
+        textAnchor={right ? 'end' : 'start'}
+      >
+        {m.label}
+      </text>
+    </g>
+  );
+}
+
+/** The value line inside a panel: the hovered point, else the latest. */
+function Legend({
+  path,
+  venueKey,
+  series: sr,
+  idx,
+  left,
+}: {
+  path: PricePath;
+  venueKey: 'spot' | 'futures';
+  series: Series | null;
+  idx: number | null;
+  left: number;
+}) {
+  const isSpot = venueKey === 'spot';
+  const venue = isSpot ? path.spot : path.futures;
+  const ref = venue.reference?.price;
+  const i = idx ?? (sr && sr.t.length ? sr.t.length - 1 : null);
+  const what = (() => {
+    if (i === null || !sr) return null;
+    const k = sr.kind[i];
+    if (isSpot) {
+      if (k === 'R') return `reference trade ${clockExact(sr.t[i]!, false)}`;
+      const minute = `minute ${fmtClock(iso(sr.t[i]! - MIN))}–${fmtClock(iso(sr.t[i]!))}`;
+      if (k === 'V') return `${minute} · last verified trade ${clockExact(sr.extra[i]!, false)}`;
+      if (k === 'C') return `${minute} · candle close`;
+      return `${minute} · no trade (unchanged)`;
+    }
+    return `observed ${clockExact(sr.t[i]!, false)} · ${QUOTE_SOURCE_SHORT[SRC[k ?? 'T'] ?? 'TICK'] ?? ''}`;
+  })();
+  return (
+    <div className="pc-legend" style={{ paddingLeft: left }}>
+      <span className={`pc-key ${venueKey}`} aria-hidden="true" />
+      <b>{isSpot ? 'Spot' : 'Futures'}</b>
+      {i !== null && sr ? (
+        <>
+          <span className="pc-legend-v mono">{sr.s[i]}</span>
+          {ref ? <span className="pc-legend-p">{vsRef(sr.s[i]!, ref)}</span> : null}
+          <span className="muted">{idx === null ? `latest · ${what}` : what}</span>
+        </>
+      ) : (
+        <span className="muted">no point in view</span>
+      )}
+    </div>
+  );
+}
+
+function TimeAxis({
+  fx,
+  ticks,
+  start,
+  multiDay,
+  hover,
+}: {
+  fx: XFrame;
+  ticks: number[];
+  start: number;
+  multiDay: boolean;
+  hover: number | null;
+}) {
+  const h = 40;
+  const hx = hover !== null ? xOf(fx, hover) : null;
+  const tag = hover !== null ? `${relExact(hover - start)} · ${clockExact(hover, true)}` : '';
+  const tagW = tag.length * 6.4 + 14;
+  const tagX = hx === null ? 0 : Math.max(fx.left, Math.min(fx.w - fx.right - tagW, hx - tagW / 2));
+  return (
+    <svg
+      className="pc-axis"
+      width={fx.w}
+      height={h}
+      viewBox={`0 0 ${fx.w} ${h}`}
+      aria-hidden="true"
+    >
+      <line className="axis-line" x1={fx.left} x2={fx.w - fx.right} y1={1} y2={1} />
+      {ticks.map((t) => {
+        // Labels near an edge are anchored to it instead of being cut off.
+        const x = xOf(fx, t);
+        const half = multiDay ? 42 : 24;
+        const anchor = x + half > fx.w ? 'end' : x - half < 0 ? 'start' : 'middle';
+        const ax = anchor === 'end' ? fx.w - 2 : anchor === 'start' ? 2 : x;
+        return (
+          <g key={t}>
+            <text className="tick pc-tick" x={ax} y={15} textAnchor={anchor}>
+              {relTick(t - start)}
+            </text>
+            <text className="tick pc-tick pc-clock" x={ax} y={29} textAnchor={anchor}>
+              {multiDay
+                ? new Date(t).toLocaleString('en-GB', {
+                    timeZone: tz(),
+                    day: '2-digit',
+                    month: 'short',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: false,
+                  })
+                : fmtClock(iso(t))}
+            </text>
+          </g>
+        );
+      })}
+      {hx !== null ? (
+        <g>
+          <rect className="pc-tag" x={tagX} y={3} width={tagW} height={30} rx={6} />
+          <text className="pc-tag-text" x={tagX + tagW / 2} y={22} textAnchor="middle">
+            {tag}
+          </text>
+        </g>
+      ) : null}
+    </svg>
+  );
+}
+
+// ── Summary (the essentials) and the Data and methodology section ────────────────────────────
+
+function statusPill(kind: 'spot' | 'futures', path: PricePath) {
+  if (kind === 'spot') {
+    const s = path.spot;
+    if (s.final) return <span className="pc-state final">Final</span>;
+    if (s.status === 'ACTIVE') return <span className="pc-state live">Provisional</span>;
+    return <Lab map={STATUS} k={s.status} />;
+  }
+  const f = path.futures;
+  if (f.status === 'CLOSED') return <span className="pc-state final">Closed</span>;
+  if (f.status === 'ACTIVE' || f.status === 'PENDING')
+    return <span className="pc-state live">Provisional</span>;
+  return f.status ? <Lab map={FUT_STATUS} k={f.status} /> : null;
+}
+
+function toText(t: TimeToHigh): { text: string; title: string } {
+  if (t.status !== 'AVAILABLE' || t.ms === null)
+    return { text: '—', title: humanize(t.reason ?? 'unavailable') };
+  return {
+    text: durText(t.ms),
+    title: `${relExact(t.ms)} after t = 0 (${fmtExact(t.evidenceAt)})${t.provisional ? ' · provisional' : ''}`,
+  };
+}
+
+function spotOrder(s: SpotPath): { text: string; title: string } {
+  if (!s.highest || !s.lowest) return { text: '—', title: 'no highest and lowest yet' };
+  if (s.highest.tradeId === s.lowest.tradeId)
+    return { text: '—', title: 'highest and lowest are the same trade: no move yet' };
+  if (s.order === 'HIGH_FIRST')
+    return { text: 'High first', title: 'by the two trades’ exact times' };
+  if (s.order === 'LOW_FIRST')
+    return { text: 'Low first', title: 'by the two trades’ exact times' };
+  if (s.order === 'SAME_MS')
+    return {
+      text: 'Unresolved',
+      title: 'highest and lowest in the same millisecond: order not known',
+    };
+  return { text: '—', title: 'not established' };
+}
+
+function futuresOrder(f: FuturesPath): { text: string; title: string } {
+  if (!f.highest || !f.lowest) return { text: '—', title: 'no observed highest and lowest yet' };
+  if (f.highest.at === f.lowest.at)
+    return {
+      text: '—',
+      title: 'highest and lowest are the same observation: no move observed yet',
+    };
+  const hiFirst = Date.parse(f.highest.at) < Date.parse(f.lowest.at);
+  return {
+    text: hiFirst ? 'High observed first' : 'Low observed first',
+    title:
+      'the order of our observations (about one a minute); when the market reached them between two observations is not known',
+  };
+}
+
+function Summary({ path }: { path: PricePath }) {
+  const rows: Array<{ key: 'spot' | 'futures'; label: string; v: SpotPath | FuturesPath }> = [
+    { key: 'spot', label: 'Spot', v: path.spot },
+    { key: 'futures', label: 'Futures', v: path.futures },
+  ];
+  return (
+    <div className="pc-summary" role="table" aria-label="Reference, high, low and order per venue">
+      <div className="pc-sum-row head" role="row">
+        <span role="columnheader" />
+        <span role="columnheader">Reference</span>
+        <span role="columnheader">High · time</span>
+        <span role="columnheader">Low · time</span>
+        <span role="columnheader">Order</span>
+        <span role="columnheader">Data through</span>
+      </div>
+      {rows.map(({ key, label, v }) => {
+        const isSpot = key === 'spot';
+        const through = isSpot ? path.spot.dataThrough : path.futures.observedThrough;
+        if (!v.available)
+          return (
+            <div className="pc-sum-row" role="row" key={key}>
+              <span role="cell" className="pc-venue">
+                <span className={`pc-key ${key}`} aria-hidden="true" />
+                {label}
+              </span>
+              <span role="cell" className="pc-sum-missing">
+                {isSpot
+                  ? (SPOT_PATH_TEXT[v.reason ?? ''] ?? humanize(v.reason ?? 'no data'))
+                  : (FUTURES_PATH_TEXT[v.reason ?? ''] ?? humanize(v.reason ?? 'no data'))}
+              </span>
+            </div>
+          );
+        const hi = toText(v.timeToHigh);
+        const lo = toText(v.timeToLow);
+        const order = isSpot ? spotOrder(path.spot) : futuresOrder(path.futures);
+        return (
+          <div className="pc-sum-row" role="row" key={key}>
+            <span role="cell" className="pc-venue">
+              <span className={`pc-key ${key}`} aria-hidden="true" />
+              {label}
+            </span>
+            <span role="cell" className="mono" title={v.reference ? fmtExact(v.reference.at) : ''}>
+              {v.reference ? fmtPrice(v.reference.price) : 'pending'}
+            </span>
+            <span role="cell" title={hi.title}>
+              {v.highest ? (
+                <>
+                  <b className="pc-up">{fmtPct(v.highest.pct)}</b> {hi.text}
+                </>
+              ) : (
+                '—'
+              )}
+            </span>
+            <span role="cell" title={lo.title}>
+              {v.lowest ? (
+                <>
+                  <b className="pc-down">{fmtPct(v.lowest.pct)}</b> {lo.text}
+                </>
+              ) : (
+                '—'
+              )}
+            </span>
+            <span role="cell" title={order.title}>
+              {order.text}
+            </span>
+            <span role="cell" title={through ? fmtExact(through) : ''}>
+              {through ? fmtClock(through) : '—'} {statusPill(key, path)}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Methodology({
+  path,
+  view,
+  spot,
+  futures,
+}: {
+  path: PricePath;
+  view: View;
+  spot: Series | null;
+  futures: Series | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const s = path.spot;
+  const f = path.futures;
+  const start = Date.parse(path.window!.start);
+  const both = (iso: string | null | undefined) => (iso ? `${fmtExact(iso)} · UTC ${iso}` : '—');
+  const kinds = s.line?.kinds ?? '';
+  const n = (c: string) => [...kinds].filter((k) => k === c).length;
+  const rows: Array<{ t: number; venue: string; price: string; what: string }> = [];
+  if (open) {
+    for (const [venue, sr] of [
+      ['Spot', spot],
+      ['Futures', futures],
+    ] as const) {
+      const r = sr ? visibleRange(sr, view.from, view.to) : null;
+      if (!sr || !r) continue;
+      for (let i = r[0]; i <= r[1]; i++) {
+        const t = sr.t[i]!;
+        if (t < view.from || t > view.to) continue;
+        const k = sr.kind[i]!;
+        rows.push({
+          t,
+          venue,
+          price: sr.s[i]!,
+          what:
+            venue === 'Spot'
+              ? k === 'R'
+                ? `reference trade ${s.reference?.tradeId ?? ''}`
+                : k === 'V'
+                  ? `last verified trade of the minute, at ${clockExact(sr.extra[i]!, false)}`
+                  : k === 'C'
+                    ? 'candle close (minute end)'
+                    : 'no trade in the minute (unchanged)'
+              : `observed quote · request sent ${clockExact(sr.extra[i]!, false)} · ${QUOTE_SOURCE_SHORT[SRC[k] ?? 'TICK'] ?? k}`,
+        });
+      }
+    }
+    rows.sort((a, b) => a.t - b.t);
+  }
+  const LIMIT = 400;
+  return (
+    <details className="pc-method" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>Data and methodology</summary>
+      <div className="pc-method-body small">
+        <h4>Exact times ({tz()} and UTC)</h4>
+        <ul>
+          <li>{`Window start (t = 0, Review Queue published): ${both(path.window?.start)}`}</li>
+          <li>{`Window end (start + 168 h, exclusive): ${both(path.window?.end)}`}</li>
+          {s.reference ? (
+            <li>{`Spot reference trade ${s.reference.tradeId}: ${both(s.reference.at)} at ${s.reference.price}`}</li>
+          ) : null}
+          {s.highest ? (
+            <li>{`Spot highest verified trade ${s.highest.tradeId}: ${both(s.highest.at)} at ${s.highest.price} (${fmtPct(s.highest.pct)})`}</li>
+          ) : null}
+          {s.lowest ? (
+            <li>{`Spot lowest verified trade ${s.lowest.tradeId}: ${both(s.lowest.at)} at ${s.lowest.price} (${fmtPct(s.lowest.pct)})`}</li>
+          ) : null}
+          <li>{`Spot data through (1-minute candles, exclusive): ${both(s.dataThrough)}`}</li>
+          {f.reference ? (
+            <li>{`Futures first observed quote (request ${f.reference.pollId}): sent ${both(f.reference.sentAt)}, received ${both(f.reference.at)} at ${f.reference.price}`}</li>
+          ) : null}
+          {f.highest ? (
+            <li>{`Futures highest observed: received ${both(f.highest.at)} at ${f.highest.price} (${fmtPct(f.highest.pct)})`}</li>
+          ) : null}
+          {f.lowest ? (
+            <li>{`Futures lowest observed: received ${both(f.lowest.at)} at ${f.lowest.price} (${fmtPct(f.lowest.pct)})`}</li>
+          ) : null}
+          <li>{`Futures observed through (our latest response): ${both(f.observedThrough)}`}</li>
+        </ul>
+        <h4>What is drawn</h4>
+        <ul>
+          <li>
+            Spot line: one point per completed minute, at the minute’s end. Where the minute’s
+            trades were read and verified it is the price of its last verified trade; otherwise
+            LBank’s 1-minute candle close (on the production data of 2026-12-01 the close equalled
+            the last verified trade in 8 503 of 8 515 verified minutes; in the other 12 the candle
+            had missed the minute’s final trade). A minute without trades repeats the previous
+            price. Points begin at the reference trade; minutes before the first trade after t = 0
+            are not drawn. A line only connects points: no price inside a minute and no order of
+            trades is shown.
+          </li>
+          <li>
+            Spot ● reference, ▲ highest and ▼ lowest: the stored verified trades at their exact
+            times (rules {s.rulesVersion}); a candle does not order its trades.
+          </li>
+          <li>
+            Futures: each eligible observed quote (LBank’s lastPrice in the response to a request
+            sent at or after t = 0, at our receipt time), about one a minute; the dashed line only
+            connects observations (prices between two observations are not known). ● is the first
+            observed quote after t = 0, ▲ ▼ the highest and lowest observed (rules{' '}
+            {f.rulesVersion ?? '—'}).
+          </li>
+          <li>
+            Red: no data (a minute without a candle; a whole minute without a Futures observation).
+            Grey: after the venue’s data-through. Long ranges draw each pixel’s first, lowest,
+            highest and last point, so no extreme or gap is dropped; markers are always exact.
+          </li>
+          <li>
+            Observed prices, not executions: no order, fill, slippage, fee, leverage or profit.
+          </li>
+        </ul>
+        <h4>Coverage</h4>
+        <ul>
+          <li>{`Spot ${s.pair ?? '—'}: ${n('V') + n('C') + n('Q')} minute points (${n('V')} last verified trade, ${n('C')} candle close, ${n('Q')} no trade); ${n('M')} minutes without a candle${s.gaps.length ? `: ${s.gaps.map((g) => `${clockExact(g.from, true)}–${fmtClock(iso(g.to))} ${GAP_TEXT[g.state] ?? humanize(g.state)}`).join('; ')}` : ''}`}</li>
+          <li>{`Futures ${f.contract ?? '—'}: ${f.points?.t.length ?? 0} observed quotes; ${f.gaps.length} span(s) with a whole minute without an observation${f.gaps.length ? `, longest ${durText(Math.max(...f.gaps.map((g) => g.to - g.from)))}` : ''}`}</li>
+        </ul>
+        <h4>{`Plotted values in view (${relTick(view.from - start)} → ${relTick(view.to - start)})`}</h4>
+        {open ? (
+          rows.length > LIMIT ? (
+            <p className="muted">{`${rows.length.toLocaleString('en-US')} points in view: zoom in to list them (at most ${LIMIT}).`}</p>
+          ) : (
+            <div className="table-wrap pc-table-wrap">
+              <table className="pc-table">
+                <thead>
+                  <tr>
+                    <th>{`Time (${zoneOffset(start)})`}</th>
+                    <th>After t = 0</th>
+                    <th>Venue</th>
+                    <th className="num">Price</th>
+                    <th>What</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r, i) => (
+                    <tr key={`${r.venue}${r.t}${i}`}>
+                      <td className="mono">{clockExact(r.t, true)}</td>
+                      <td>{relExact(r.t - start)}</td>
+                      <td>{r.venue}</td>
+                      <td className="num mono">{r.price}</td>
+                      <td>{r.what}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
+// ── The dialog body ──────────────────────────────────────────────────────────────────────────
+
+function domainOf(p: Pick<PricePath, 'available'> | null): View | null {
+  if (!p?.available) return null;
+  const from = Date.parse(p.available.from);
+  const to = Math.max(Date.parse(p.available.to), from + MIN_SPAN);
+  return { from, to };
+}
+
+function ChartView({ row }: { row: ObservationRow }) {
+  const [path, setPath] = useState<PricePath | null>(null);
+  const [error, setError] = useState('');
+  const held = useRef<PricePath | null>(null);
+  const busy = useRef<Promise<void> | null>(null);
+  const again = useRef(false);
+
+  const load = useCallback(async () => {
+    if (busy.current) {
+      again.current = true;
+      return;
+    }
+    const run = async () => {
+      const cur = held.current;
+      const q = new URLSearchParams();
+      if (cur) {
+        q.set('unless', cur.sig);
+        q.set('have', haveOf(cur));
+      }
+      const res = await api<PricePath | PricePathUnchanged>(
+        `observations/${row.id}/path${cur ? `?${q.toString()}` : ''}`,
+      );
+      if ('unchanged' in res) return;
+      let next = res;
+      if (res.delta) {
+        const holds =
+          cur &&
+          res.delta.spotFrom === (cur.spot.line?.kinds.length ?? 0) &&
+          res.delta.futuresFrom === (cur.futures.points?.t.length ?? 0);
+        next = holds ? appendTail(cur, res) : await api<PricePath>(`observations/${row.id}/path`);
+      }
+      held.current = next;
+      setPath(next);
+      setError('');
+    };
+    try {
+      busy.current = run();
+      await busy.current;
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      busy.current = null;
+      if (again.current) {
+        again.current = false;
+        void load();
+      }
+    }
+  }, [row.id]);
+
+  useEffect(() => {
+    void load();
+    // The observation page checks for new values every 15 s and tells open dialogs.
+    return onObservationChange(() => void load());
+  }, [load]);
+
+  const spot = useMemo(() => (path ? spotSeries(path) : null), [path]);
+  const futures = useMemo(() => (path ? futuresSeries(path) : null), [path]);
+  const aFrom = path?.available?.from ?? null;
+  const aTo = path?.available?.to ?? null;
+  const domain = useMemo(
+    () => (aFrom && aTo ? domainOf({ available: { from: aFrom, to: aTo } }) : null),
+    [aFrom, aTo],
+  );
+  const [view, setViewState] = useState<View | null>(null);
+  const [hover, setHover] = useState<number | null>(null);
+  // Following: the view's right edge is at the latest data, so new data scrolls it along.
+  const follow = useRef(true);
+  const prevTo = useRef<number | null>(null);
+  const domainRef = useRef(domain);
+  domainRef.current = domain;
+  const updateView = useCallback((fn: (v: View) => View) => {
+    setViewState((prev) => {
+      if (!prev) return prev;
+      const next = fn(prev);
+      const d = domainRef.current;
+      // A user at the right edge keeps following new data; anywhere else the view stays put.
+      if (d) follow.current = next.to >= d.to - Math.max(1000, (next.to - next.from) * 0.005);
+      return next;
+    });
+  }, []);
+  const setView = useCallback((v: View) => updateView(() => v), [updateView]);
+  const dFrom = domain?.from ?? null;
+  const dTo = domain?.to ?? null;
+  useEffect(() => {
+    if (dFrom === null || dTo === null) return;
+    setViewState((v) => {
+      const whole = { from: dFrom, to: dTo };
+      if (!v) return whole;
+      const before = prevTo.current;
+      if (follow.current && before !== null) {
+        if (v.from <= dFrom + 1) return whole;
+        const shift = dTo - v.to;
+        return { from: Math.max(dFrom, v.from + shift), to: dTo };
+      }
+      const span = Math.min(v.to - v.from, dTo - dFrom);
+      const from = Math.max(dFrom, Math.min(v.from, dTo - span));
+      return { from, to: from + span };
+    });
+    prevTo.current = dTo;
+  }, [dFrom, dTo]);
+
+  if (error && !path) return <p className="form-error">{`Price path: ${error}`}</p>;
+  if (!path) return <p className="muted small">Loading the price path…</p>;
+  if (!path.window || !domain || !view)
+    return (
+      <p className="muted">
+        The window start (the Review Queue publication) is not proven yet, so there is no t = 0 to
+        draw from.
+      </p>
+    );
+  const start = Date.parse(path.window.start);
+  const end = Date.parse(path.window.end);
+  const now = Date.parse(path.now);
+  const day = Math.min(7, Math.floor((Math.min(now, end) - start) / 86_400_000) + 1);
+  const isWhole = view.from <= domain.from + 1 && view.to >= domain.to - 1;
+  const center = (view.from + view.to) / 2;
+  const zoom = (factor: number) => {
+    const at = hover ?? center;
+    updateView((v) => clamp(at - (at - v.from) * factor, at + (v.to - at) * factor, domain));
+  };
+  const pan = (frac: number) =>
+    updateView((v) => {
+      const ms = (v.to - v.from) * frac;
+      return clamp(v.from + ms, v.to + ms, domain);
+    });
+  return (
+    <div className="pc">
+      <div className="pc-head">
+        <span className="pc-coin">
+          <Stars n={row.stars} /> <b>{row.symbol}</b> <span className="muted">{row.name}</span>
+        </span>
+        <span
+          className="muted small"
+          title={`${fmtExact(path.window.start)} · UTC ${path.window.start}`}
+        >
+          {`window start ${clockExact(start, true)} (${tz()})`}
+        </span>
+        <span className="muted small">
+          {path.windowOpen ? `day ${day} of 7 · live` : 'window complete'}
+        </span>
+      </div>
+      <Summary path={path} />
+      {path.spot.available || path.futures.available ? (
+        <div className="pc-toolbar">
+          <button
+            type="button"
+            className={`btn small${isWhole ? ' on' : ''}`}
+            onClick={() => setView(domain)}
+            aria-pressed={isWhole}
+          >
+            Fit whole window
+          </button>
+          <span className="pc-tools" role="group" aria-label="Zoom and pan">
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => zoom(1 / ZOOM_IN)}
+              aria-label="Zoom out"
+              title="Zoom out (−)"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => zoom(ZOOM_IN)}
+              aria-label="Zoom in"
+              title="Zoom in (+)"
+            >
+              +
+            </button>
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => pan(-0.4)}
+              aria-label="Pan left"
+              title="Earlier (Shift + ←)"
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => pan(0.4)}
+              aria-label="Pan right"
+              title="Later (Shift + →)"
+            >
+              ›
+            </button>
+          </span>
+          <span className="muted small pc-hint">
+            {`${relTick(view.from - start)} → ${relTick(view.to - start)} · scroll or pinch to zoom, drag to pan`}
+          </span>
+        </div>
+      ) : null}
+      {path.spot.available || path.futures.available ? (
+        <Stage
+          path={path}
+          spot={spot}
+          futures={futures}
+          view={view}
+          domain={domain}
+          updateView={updateView}
+          hover={hover}
+          setHover={setHover}
+        />
+      ) : (
+        <p className="pc-missing">Neither venue has a stored price after t = 0 for this event.</p>
+      )}
+      {path.spot.available !== path.futures.available ? (
+        <p className="pc-missing small">
+          {path.spot.available
+            ? `Futures: ${FUTURES_PATH_TEXT[path.futures.reason ?? ''] ?? humanize(path.futures.reason ?? 'no data')}`
+            : `Spot: ${SPOT_PATH_TEXT[path.spot.reason ?? ''] ?? humanize(path.spot.reason ?? 'no data')}`}
+        </p>
+      ) : null}
+      {error ? <p className="form-error small">{`Refresh failed: ${error}`}</p> : null}
+      <Methodology path={path} view={view} spot={spot} futures={futures} />
+    </div>
+  );
+}
+
+function clamp(from: number, to: number, domain: View): View {
+  const span = Math.max(MIN_SPAN, Math.min(to - from, domain.to - domain.from));
+  let a = from + (to - from - span) / 2;
+  a = Math.max(domain.from, Math.min(a, domain.to - span));
+  return { from: a, to: a + span };
+}
+
+export const openObservationChart = (r: ObservationRow) =>
+  void infoDialog(`${r.symbol} ${r.stars}★ · price path`, <ChartView row={r} />, { xl: true });

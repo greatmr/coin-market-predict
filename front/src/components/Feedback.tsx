@@ -106,7 +106,7 @@ export function DialogHost() {
     >
       <form
         ref={formRef}
-        className={`palette-box dialog-box${d.wide ? ' wide' : ''}`}
+        className={`palette-box dialog-box${d.wide ? ' wide' : ''}${d.xl ? ' xl' : ''}`}
         autoComplete="off"
         onSubmit={submit}
       >

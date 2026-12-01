@@ -80,11 +80,12 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   crawl were deleted by an audited one-time script; `lbank_obs_deleted_batch` / `lbank_obs_deleted_key`
   keep them deleted (intake skips the batches; a deleted key stays taken). Never reinsert those rows
   or free those keys; recovery only from the backups into an isolated database.
-- **Details price-path charts** (docs § 8a, ADR-0016): read-only `GET /api/observations/:id/path`
-  (`PricePathService`, pure `price-path.ts`): each venue's stored series of the event's own [start, end)
-  up to its stored data-through, beside the stored values. Spot candles only after the reference
-  minute (earlier minutes as verified trades: a candle can carry a pre-t = 0 price); Futures only the
-  rule's eligible observations. Never a rule input; `observation:path-check` audits it.
+- **Chart view** (docs § 8a, ADR-0016): a Chart button beside Details opens one event's Spot and
+  Futures price paths over its whole window (read-only `GET /api/observations/:id/path`,
+  `PricePathService`, pure `price-path.ts`; `unless` / `have` for light live refreshes). Spot = one
+  point per minute (last verified trade, else candle close; nothing before the reference minute);
+  Futures = the rule's eligible observed quotes; markers = stored values. Never a rule input;
+  `observation:path-check` audits it.
 - **Storage scope** (`docs/adr/0008-storage-scope.md`, D4): every coin is screened hourly and kept
   in the registry, but only ranks 1–1200 are stored as snapshots and only Review Queue rows as
   `scan_result`; other coins are counted on `scan_run.counts` and traced on request

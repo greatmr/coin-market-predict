@@ -59,3 +59,34 @@ What is stored (checked on the production copy of 2026-12-01, 378 events, all wi
   extremes is not the market's order.
 - Events without a contract, without a Spot pair or with an unsupported pair show why there is no
   path instead of a chart.
+
+## Amendment 2026-12-01: a Chart view, one navigable timeline, a Spot minute line
+
+The first version (charts inside Details, 15 min / 1 h / 24 h / whole-window presets, 1-minute candles
+with verified-trade dots) was crowded and its Spot candles read as disconnected fragments. Operator
+refinement, same day:
+
+- **Placement.** A **Chart** button beside **Details** in every table view opens a large dialog for
+  that event only (its own window, references and observations); Details no longer holds charts. A
+  venue without data shows its reason in its place; the other venue still charts.
+- **Essentials first.** Coin, window start, a two-row summary (reference, high % and time, low % and
+  time, order, data-through with a provisional / final / closed dot), the two charts and a compact
+  toolbar. Exact instants, sources, coverage, caveats and the table of plotted values sit in a folded
+  **Data and methodology** section; labels stay short and off the plot.
+- **One timeline.** No fixed time-frame views: the whole available window (t = 0 → latest data-through,
+  or the whole window once ended) with zoom at the pointer (wheel, pinch, − +), pan (drag, sideways
+  swipe, ‹ ›, Shift + arrows), Fit whole window; both charts share the horizontal range, each rescales
+  its prices to what is visible; extremes outside the view become edge chips. Display downsampling
+  keeps each pixel column's first, lowest, highest and last point and splits at gaps.
+- **Spot as a minute path.** One point per completed minute at the minute's end: the last verified
+  trade's price where the minute's trades were verified (V), else the candle close (C), unchanged in a
+  minute without trades (Q). Evidence for the choice (production copy, 2026-12-01): the close equalled
+  the last verified trade in 8 503 of 8 515 verified minutes; the 12 others are minutes whose candle
+  missed the final trade. Points start at the reference trade; nothing before the first trade after
+  t = 0 is drawn. Futures stays one point per observed quote with a dashed connector.
+- **Live and light.** `GET /api/observations/:id/path` returns the whole window at full resolution;
+  an open chart asks with `unless` (unchanged → one row read) and `have` (the counts and FNV-1a of what
+  it holds → only the new tail when that prefix is unchanged). The view keeps the user's zoom and
+  position and follows new data only while at the right edge or fitted.
+- Still read-only and rule-free: no stored value, cadence or method changes; `observation:path-check`
+  audits every drawn series against the stored values.

@@ -1,120 +1,85 @@
-import { D, type DValue } from '../../common/utils/decimal.js';
+import { createHash } from 'node:crypto';
 
 import type { QuoteSource } from './futures-quote-rules.js';
 import type { Bar } from './observation-rules.js';
 import { MINUTE_MS } from './observation.constants.js';
 
 /**
- * Price path of one observation for the Details charts (docs/lbank-spot-observation.md § 8a,
+ * Price path of one observation for its Chart view (docs/lbank-spot-observation.md § 8a,
  * ADR-0016). Pure: no database, no HTTP. A read-only view of the stored series behind each venue's
- * values; it never decides a reference, an extreme, a status or a coverage figure, and nothing here
- * is stored. Every price keeps its exact stored digits (strings).
+ * values, over the event's whole window up to each venue's stored data-through; it never decides a
+ * reference, an extreme, a status or a coverage figure, and nothing here is stored. Prices keep their
+ * exact stored digits (strings).
  *
- * Spot: LBank's closed 1-minute candles over the window's WHOLE minutes, drawn only AFTER the minute
- * of the first trade at or after t = 0 (the reference minute; while the reference is unknown, the
- * first whole minute with trades). A candle's OPEN is the previous minute's close and its High / Low
- * may be that carried price (docs § 3), so a candle up to that minute can carry a price from before
- * t = 0: those minutes are shown by their verified trades only. The partial first and last minutes
- * (the window starts and ends inside them) are never drawn as candles either. Verified trades (the
- * minutes the rules read trade by trade) are listed with their exact times.
+ * Spot: one point per completed minute, plotted at the minute's end, = the price at that moment:
+ *  - V: the minute's trades were read and verified: the price of its last verified trade;
+ *  - C: a traded minute whose trades were not read: LBank's 1-minute candle close (on 2026-12-01 the
+ *    close equalled the last verified trade in 8 503 of 8 515 verified minutes; in the other 12 the
+ *    candle had missed the minute's final trade, hence V where trades are verified);
+ *  - Q: a minute without trades (zero-volume candle): the price is unchanged, the previous point's
+ *    price is repeated (LBank's carried close when the previous minute has no point);
+ *  - B: before the minute of the first trade at or after t = 0: not drawn, its price can be from
+ *    before t = 0;
+ *  - M: no candle stored: a break in the line.
+ * Minutes run from the start minute to the last whole minute before the window end and before the
+ * stored data-through; the minute holding the window end is never drawn (it can hold later trades).
  *
  * Futures (rules `lbank-futures-quote-1`): our observed quotes, i.e. each eligible response's
  * `lastPrice` at its receipt (request sent at or after the start, received before the end; the ENTRY
  * reference included even when another request stored its LBank snapshot first) — exactly the
- * observations the rule's highest and lowest come from. Samples about a minute apart, not a trade path.
+ * observations the rule's highest and lowest come from. Samples about a minute apart, not trades.
  */
-
-/** Time ranges of the charts, all from the window start (t = 0). */
-export const PATH_RANGES = ['15m', '1h', '24h', 'all'] as const;
-export type PathRange = (typeof PATH_RANGES)[number];
-
-const RANGE_MS: Record<Exclude<PathRange, 'all'>, number> = {
-  '15m': 15 * MINUTE_MS,
-  '1h': 60 * MINUTE_MS,
-  '24h': 24 * 60 * MINUTE_MS,
-};
-/** Candle / interval widths in minutes, smallest first: the first that keeps a range ≤ MAX_BUCKETS. */
-export const BUCKET_MINUTES = [1, 2, 5, 10, 15, 30, 60] as const;
-export const MAX_BUCKETS = 360;
-/** Verified trades are listed only at one-minute resolution, and at most this many per request. */
-export const MAX_TRADES = 3000;
-/** The shortest whole-window range, so a window that just started still reads in minutes. */
-export const MIN_ALL_MS = 15 * MINUTE_MS;
 
 export interface PathWindow {
   startMs: number;
   endMs: number;
 }
 
-/** The shared time axis of both charts: [fromMs, toMs), fromMs = the window start. */
-export interface PathDomain {
-  fromMs: number;
-  toMs: number;
-}
-
 const floorMin = (ms: number) => Math.floor(ms / MINUTE_MS) * MINUTE_MS;
 const ceilMin = (ms: number) => Math.ceil(ms / MINUTE_MS) * MINUTE_MS;
 
-/** 'all' = from t = 0 to now (at least 15 min), or the whole window once it has ended. */
-export function pathDomain(range: PathRange, w: PathWindow, nowMs: number): PathDomain {
-  const to =
-    range === 'all'
-      ? Math.max(w.startMs + MIN_ALL_MS, Math.min(nowMs, w.endMs))
-      : w.startMs + RANGE_MS[range];
-  return { fromMs: w.startMs, toMs: Math.min(w.endMs, to) };
-}
+/** Minute kinds of the Spot line (see the header). */
+export const MINUTE_KIND = {
+  verified: 'V',
+  close: 'C',
+  quiet: 'Q',
+  before: 'B',
+  missing: 'M',
+} as const;
 
-export function bucketMsFor(d: PathDomain): number {
-  const span = d.toMs - d.fromMs;
-  const m = BUCKET_MINUTES.find((b) => Math.ceil(span / (b * MINUTE_MS)) <= MAX_BUCKETS) ?? 60;
-  return m * MINUTE_MS;
-}
-
-// ── Spot ──────────────────────────────────────────────────────────────────────────────────────
-
-export interface SpotAnchor {
-  /** Candles are drawn for whole minutes from here on (UTC ms). */
-  drawFromMs: number;
-  /** REFERENCE_MINUTE: the minute after the reference trade's; FIRST_TRADED_MINUTE: reference unknown. */
+export interface LineAnchor {
+  /** Points are drawn for minutes from this one (open time, UTC ms) on. */
+  fromMinuteMs: number;
+  /** REFERENCE_MINUTE: the minute of the reference trade; FIRST_TRADED_MINUTE: reference unknown. */
   basis: 'REFERENCE_MINUTE' | 'FIRST_TRADED_MINUTE';
 }
 
 /**
- * The first minute whose candle cannot carry a price from before t = 0: the one after the minute of
- * the reference (the first trade at or after t = 0). Without a reference, the one after the first
- * whole minute with trades (its close is a trade after t = 0). Null: no such minute yet.
+ * The first minute whose end-of-minute price is a price at or after t = 0: the minute of the reference
+ * (its last trade is at or after the reference). Without a reference, the first whole minute with
+ * trades (all its trades are after t = 0). Null: no such minute yet.
  */
-export function spotAnchor(
+export function lineAnchor(
   w: PathWindow,
   referenceMs: number | null,
   bars: readonly Bar[],
-): SpotAnchor | null {
+): LineAnchor | null {
   if (referenceMs !== null)
-    return { drawFromMs: floorMin(referenceMs) + MINUTE_MS, basis: 'REFERENCE_MINUTE' };
+    return { fromMinuteMs: floorMin(referenceMs), basis: 'REFERENCE_MINUTE' };
   const firstWhole = ceilMin(w.startMs);
   const f = bars.find((b) => b.openMs >= firstWhole && b.volume.gt(0));
-  return f ? { drawFromMs: f.openMs + MINUTE_MS, basis: 'FIRST_TRADED_MINUTE' } : null;
+  return f ? { fromMinuteMs: f.openMs, basis: 'FIRST_TRADED_MINUTE' } : null;
 }
 
-export interface SpotBucket {
-  /** Start and exclusive end (UTC ms) of the whole minutes the bucket covers so far. */
-  t: number;
-  u: number;
-  /** Open, high, low, close and volume of the drawn candles (exact digits); null when none is drawn. */
-  o: string | null;
-  h: string | null;
-  l: string | null;
-  c: string | null;
-  v: string | null;
-  /** Drawn candles, and of them those with trades. */
-  n: number;
-  traded: number;
-  /** Quiet minutes before the first trade after t = 0 (they repeat a price from before t = 0). */
-  quiet: number;
-  /** The minute of the first trade after t = 0: shown by its verified trades, not its candle. */
-  tradesOnly: number;
-  /** Minutes without a stored candle. */
-  missing: number;
+export interface SpotLine {
+  /** Open time (UTC ms) of the first minute; minute i ends, and is plotted, at m0 + (i + 1) min. */
+  m0: number;
+  /** One letter per minute: V, C, Q, B or M. */
+  kinds: string;
+  /** The price of every V, C and Q minute, in order (exact digits). */
+  prices: string[];
+  /** The last verified trade's time (UTC ms) of every V minute, in order. */
+  tradeTimes: number[];
 }
 
 export interface SpotGap {
@@ -123,89 +88,70 @@ export interface SpotGap {
   state: string;
 }
 
-export interface SpotSeriesInput {
+export interface SpotLineInput {
   window: PathWindow;
-  domain: PathDomain;
-  bucketMs: number;
   /** The stored data-through (exclusive end of the fetched candles); null = nothing fetched. */
   dataThroughMs: number | null;
-  anchor: SpotAnchor | null;
+  anchor: LineAnchor | null;
   /** Stored candles from the start minute, ascending. */
   bars: readonly Bar[];
-  /** The observation's stored gaps: their states label the missing minutes. */
-  storedGaps: readonly SpotGap[];
-  /** The stored verified extremes (a drawn range beyond them is reported, never hidden). */
-  highest: DValue | null;
-  lowest: DValue | null;
+  /** Last verified trade per verified minute (minute open ms → trade). */
+  lastVerified: ReadonlyMap<number, { timeMs: number; price: string }>;
 }
 
-export interface SpotSeries {
-  buckets: SpotBucket[];
-  /** Runs of minutes without a candle, from the start minute to the data-through time. */
-  gaps: SpotGap[];
-  /** Drawn buckets reaching beyond a verified extreme (a candidate minute not verified yet). */
-  beyond: Array<{ t: number; side: 'HIGH' | 'LOW' }>;
-}
-
-export function spotSeries(i: SpotSeriesInput): SpotSeries {
-  const { window: w, domain: d, bucketMs: B } = i;
-  const through = i.dataThroughMs ?? floorMin(w.startMs);
-  const grid = ceilMin(w.startMs);
-  // Whole minutes inside the window and fetched: the partial last minute is never drawn.
-  const wholeEnd = Math.min(floorMin(w.endMs), through);
+export function spotLine(i: SpotLineInput): SpotLine {
+  const { window: w } = i;
+  const m0 = floorMin(w.startMs);
+  const until = Math.min(floorMin(w.endMs), i.dataThroughMs ?? m0);
   const barAt = new Map(i.bars.map((b) => [b.openMs, b]));
-  const buckets: SpotBucket[] = [];
-  const beyond: SpotSeries['beyond'] = [];
-  for (let t = grid; t < Math.min(wholeEnd, d.toMs); t += B) {
-    const u = Math.min(t + B, wholeEnd);
-    let o: DValue | null = null;
-    let h: DValue | null = null;
-    let l: DValue | null = null;
-    let c: DValue | null = null;
-    let v: DValue = new D(0);
-    const k = { n: 0, traded: 0, quiet: 0, tradesOnly: 0, missing: 0 };
-    for (let m = t; m < u; m += MINUTE_MS) {
-      const b = barAt.get(m);
-      if (!b) {
-        k.missing++;
-        continue;
-      }
-      if (!i.anchor || m < i.anchor.drawFromMs) {
-        if (b.volume.gt(0)) k.tradesOnly++;
-        else k.quiet++;
-        continue;
-      }
-      o ??= b.open;
-      if (!h || b.high.gt(h)) h = b.high;
-      if (!l || b.low.lt(l)) l = b.low;
-      c = b.close;
-      v = v.plus(b.volume);
-      k.n++;
-      if (b.volume.gt(0)) k.traded++;
+  let kinds = '';
+  const prices: string[] = [];
+  const tradeTimes: number[] = [];
+  let prev: string | null = null;
+  for (let m = m0; m + MINUTE_MS <= until; m += MINUTE_MS) {
+    const b = barAt.get(m);
+    if (!b) {
+      kinds += MINUTE_KIND.missing;
+      prev = null;
+      continue;
     }
-    if (h && i.highest && h.gt(i.highest)) beyond.push({ t, side: 'HIGH' });
-    if (l && i.lowest && l.lt(i.lowest)) beyond.push({ t, side: 'LOW' });
-    buckets.push({
-      t,
-      u,
-      o: o?.toFixed() ?? null,
-      h: h?.toFixed() ?? null,
-      l: l?.toFixed() ?? null,
-      c: c?.toFixed() ?? null,
-      v: k.n ? v.toFixed() : null,
-      ...k,
-    });
+    if (!i.anchor || m < i.anchor.fromMinuteMs) {
+      kinds += MINUTE_KIND.before;
+      continue;
+    }
+    let price: string;
+    if (b.volume.gt(0)) {
+      const v = i.lastVerified.get(m);
+      if (v) {
+        kinds += MINUTE_KIND.verified;
+        price = v.price;
+        tradeTimes.push(v.timeMs);
+      } else {
+        kinds += MINUTE_KIND.close;
+        price = b.close.toFixed();
+      }
+    } else {
+      kinds += MINUTE_KIND.quiet;
+      price = prev ?? b.close.toFixed();
+    }
+    prices.push(price);
+    prev = price;
   }
+  return { m0, kinds, prices, tradeTimes };
+}
+
+/** Runs of minutes without a stored candle, labelled with the stored gap state covering them. */
+export function spotGaps(line: SpotLine, storedGaps: readonly SpotGap[]): SpotGap[] {
   const gaps: SpotGap[] = [];
-  const gapEnd = Math.min(ceilMin(w.endMs), through, ceilMin(d.toMs));
-  for (let m = floorMin(w.startMs); m < gapEnd; m += MINUTE_MS) {
-    if (barAt.has(m)) continue;
-    const state = i.storedGaps.find((g) => g.from <= m && m < g.to)?.state ?? 'NO_CANDLE';
+  for (let k = 0; k < line.kinds.length; k++) {
+    if (line.kinds[k] !== MINUTE_KIND.missing) continue;
+    const m = line.m0 + k * MINUTE_MS;
+    const state = storedGaps.find((g) => g.from <= m && m < g.to)?.state ?? 'NO_CANDLE';
     const last = gaps.at(-1);
     if (last && last.to === m && last.state === state) last.to = m + MINUTE_MS;
     else gaps.push({ from: m, to: m + MINUTE_MS, state });
   }
-  return { buckets, gaps, beyond };
+  return gaps;
 }
 
 // ── Futures ───────────────────────────────────────────────────────────────────────────────────
@@ -219,17 +165,6 @@ export interface QuotePoint {
   p: string;
   src: QuoteSource;
   poll: string;
-}
-
-export interface QuoteBucket {
-  t: number;
-  u: number;
-  n: number;
-  first: { t: number; p: string };
-  last: { t: number; p: string };
-  /** Highest / lowest observed in the interval, the earliest receipt on ties. */
-  hi: { t: number; p: string };
-  lo: { t: number; p: string };
 }
 
 export interface QuoteGap {
@@ -271,38 +206,70 @@ export function quoteGaps(points: readonly QuotePoint[], startMs: number, untilM
   return gaps;
 }
 
-/** Observations per interval of the minute grid (the first interval begins at t = 0). */
-export function quoteBuckets(
-  points: readonly QuotePoint[],
-  w: PathWindow,
-  bucketMs: number,
-): QuoteBucket[] {
-  const grid = ceilMin(w.startMs);
-  const out = new Map<number, QuoteBucket & { hiD: DValue; loD: DValue }>();
-  for (const x of points) {
-    const k = Math.max(0, Math.floor((x.t - grid) / bucketMs));
-    const pd = new D(x.p);
-    const at = { t: x.t, p: x.p };
-    const b = out.get(k);
-    if (!b) {
-      out.set(k, {
-        t: k === 0 ? w.startMs : grid + k * bucketMs,
-        u: Math.min(w.endMs, grid + (k + 1) * bucketMs),
-        n: 1,
-        first: at,
-        last: at,
-        hi: at,
-        lo: at,
-        hiD: pd,
-        loD: pd,
-      });
-      continue;
-    }
-    b.n++;
-    b.last = at;
-    // Points arrive by receipt, so a tie keeps the earlier observation.
-    if (pd.gt(b.hiD)) [b.hi, b.hiD] = [at, pd];
-    if (pd.lt(b.loD)) [b.lo, b.loD] = [at, pd];
+/** Compact columns of the observed quotes: receipt − start, receipt − send, price, source letter. */
+export function quoteColumns(points: readonly QuotePoint[], startMs: number) {
+  return {
+    t: points.map((x) => x.t - startMs),
+    lag: points.map((x) => x.t - x.s),
+    p: points.map((x) => x.p),
+    src: points.map((x) => x.src[0]).join(''),
+  };
+}
+
+/** A short, stable signature of the stored values a chart rests on (a refresh moves it). */
+export function pathSignature(values: unknown): string {
+  return createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 20);
+}
+
+// ── Live refresh: append only what an open chart does not hold yet ───────────────────────────
+
+/** 32-bit FNV-1a of a string, as 8 hex digits (the dashboard computes the same): a prefix check. */
+export function fnv1a(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
   }
-  return [...out.values()].map(({ hiD: _h, loD: _l, ...b }) => b);
+  return h.toString(16).padStart(8, '0');
+}
+
+const count = (s: string, chars: string) => {
+  let n = 0;
+  for (const c of s) if (chars.includes(c)) n++;
+  return n;
+};
+
+/**
+ * The hash of the first `spotMinutes` minutes of a Spot line and the first `futuresPoints` Futures
+ * observations, exactly as a chart holding them computes it.
+ */
+export function prefixHash(
+  line: Pick<SpotLine, 'kinds' | 'prices' | 'tradeTimes'> | null,
+  futures: { t: readonly number[]; p: readonly string[] } | null,
+  spotMinutes: number,
+  futuresPoints: number,
+): string {
+  const kinds = line ? line.kinds.slice(0, spotMinutes) : '';
+  const prices = line ? line.prices.slice(0, count(kinds, 'VCQ')) : [];
+  const trades = line ? line.tradeTimes.slice(0, count(kinds, 'V')) : [];
+  const t = futures ? futures.t.slice(0, futuresPoints) : [];
+  const p = futures ? futures.p.slice(0, futuresPoints) : [];
+  return fnv1a([kinds, prices.join(','), trades.join(','), t.join(','), p.join(',')].join('|'));
+}
+
+/** What an open chart says it holds: `<spot minutes>.<futures points>.<prefix hash>`. */
+export function parseHave(have: string | undefined) {
+  const m = /^(\d{1,6})\.(\d{1,6})\.([0-9a-f]{8})$/.exec(have ?? '');
+  return m ? { spotMinutes: Number(m[1]), futuresPoints: Number(m[2]), hash: m[3]! } : null;
+}
+
+/** The parts of a line after the first `spotMinutes` minutes (what the chart appends). */
+export function lineTail(line: SpotLine, spotMinutes: number): SpotLine {
+  const head = line.kinds.slice(0, spotMinutes);
+  return {
+    m0: line.m0,
+    kinds: line.kinds.slice(spotMinutes),
+    prices: line.prices.slice(count(head, 'VCQ')),
+    tradeTimes: line.tradeTimes.slice(count(head, 'V')),
+  };
 }

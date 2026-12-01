@@ -45,6 +45,7 @@ import { useApp, useNow } from '../../state/app';
 
 import { openObservationDetail } from './ObservationDetail';
 import { openObservationOverlaps } from './Overlaps';
+import { openObservationChart } from './PriceChart';
 import { notifyObservationChange } from './changes';
 import {
   ELIGIBILITY,
@@ -872,16 +873,27 @@ export default function Observation() {
     };
     const details: Column<ObservationRow> = {
       label: '',
-      title: 'Everything behind this observation, both venues',
+      title:
+        'Chart: this event’s Spot and Futures price path from its own window start. Details: every piece of evidence behind it.',
       render: (r) => (
-        <button
-          type="button"
-          className="btn small"
-          aria-label={`Details of ${r.symbol} ${r.stars} stars`}
-          onClick={() => openObservationDetail(r)}
-        >
-          Details
-        </button>
+        <span className="obs-actions">
+          <button
+            type="button"
+            className="btn small"
+            aria-label={`Chart of ${r.symbol} ${r.stars} stars, window from ${fmtExact(r.window?.start ?? r.crawlAt)}`}
+            onClick={() => openObservationChart(r)}
+          >
+            Chart
+          </button>
+          <button
+            type="button"
+            className="btn small"
+            aria-label={`Details of ${r.symbol} ${r.stars} stars`}
+            onClick={() => openObservationDetail(r)}
+          >
+            Details
+          </button>
+        </span>
       ),
     };
     const spotStatus: Column<ObservationRow> = {

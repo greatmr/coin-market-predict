@@ -8,7 +8,6 @@ import {
   OBSERVATION_STATUSES,
   OBS_SORT_KEYS,
 } from '../../lbank-observation/observation.constants.js';
-import { PATH_RANGES } from '../../lbank-observation/price-path.js';
 
 const isoDateTime = z
   .string()
@@ -47,8 +46,19 @@ export const ObservationExportQuerySchema = ObservationFilterSchema.extend({
 });
 export type ObservationExportQueryDto = z.infer<typeof ObservationExportQuerySchema>;
 
-/** `GET /api/observations/:id/path`: the Details charts' time range, from the window start (t = 0). */
+/**
+ * `GET /api/observations/:id/path`: the whole-window price path of one event's Chart view. `unless`:
+ * the signature the chart already holds; while it still matches, only `{ unchanged: true }` returns.
+ */
 export const ObservationPathQuerySchema = z.object({
-  range: z.enum(PATH_RANGES).default('1h'),
+  unless: z
+    .string()
+    .regex(/^[0-9a-f]{1,64}$/)
+    .optional(),
+  /** `<spot minutes>.<futures points>.<hash>` the chart holds: only the tail is sent when it matches. */
+  have: z
+    .string()
+    .regex(/^\d{1,6}\.\d{1,6}\.[0-9a-f]{8}$/)
+    .optional(),
 });
 export type ObservationPathQueryDto = z.infer<typeof ObservationPathQuerySchema>;

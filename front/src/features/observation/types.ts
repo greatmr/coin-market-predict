@@ -620,34 +620,23 @@ export interface LegacyStatus {
   why: string;
 }
 
-/** GET /api/observations/:id/path: the Details charts' time range, from the window start (t = 0). */
-export type PathRange = '15m' | '1h' | '24h' | 'all';
-
-/** LBank Spot whole minutes of one candle / interval (exact digits; null = no candle drawn). */
-export interface SpotPathBucket {
-  /** Start and exclusive end (UTC ms) of the whole minutes covered so far. */
-  t: number;
-  u: number;
-  o: string | null;
-  h: string | null;
-  l: string | null;
-  c: string | null;
-  v: string | null;
-  /** Drawn candles, and of them with trades. */
-  n: number;
-  traded: number;
-  /** Quiet minutes before the first trade after t = 0 (they repeat a price from before it). */
-  quiet: number;
-  /** The minute of the first trade after t = 0, shown by its verified trades. */
-  tradesOnly: number;
-  missing: number;
+/** A stored marker of the Chart view: exact price and instant, and the time from this window's start. */
+export interface PathMarker {
+  price: string;
+  at: string;
+  fromStartMs: number;
 }
 
-export interface SpotPathTrade {
-  t: number;
-  p: string;
-  q: string;
-  id: string;
+/**
+ * The Spot minute line: minute i (open m0 + i min) is plotted at its end. Kinds: V = price of the
+ * minute's last verified trade, C = LBank candle close (trades not read), Q = no trade (unchanged),
+ * B = before the first trade after t = 0 (not drawn), M = no candle (a break).
+ */
+export interface SpotLine {
+  m0: number;
+  kinds: string;
+  prices: string[];
+  tradeTimes: number[];
 }
 
 export interface SpotPath {
@@ -659,43 +648,26 @@ export interface SpotPath {
   rulesVersion: string;
   dataThrough: string | null;
   referenceStatus: string;
-  reference: {
-    price: string;
-    at: string;
-    tradeId: string;
-    delayMs: number | null;
-    delayed: boolean | null;
-  } | null;
-  highest: { price: string; at: string; tradeId: string; pct: string | null } | null;
-  lowest: { price: string; at: string; tradeId: string; pct: string | null } | null;
+  reference: (PathMarker & { tradeId: string; delayed: boolean | null }) | null;
+  highest: (PathMarker & { tradeId: string; pct: string | null }) | null;
+  lowest: (PathMarker & { tradeId: string; pct: string | null }) | null;
   order: string | null;
   extremesProven: boolean;
+  timeToHigh: TimeToHigh;
+  timeToLow: TimeToHigh;
   drawFrom: string | null;
   drawBasis: 'REFERENCE_MINUTE' | 'FIRST_TRADED_MINUTE' | null;
-  buckets: SpotPathBucket[];
-  trades: SpotPathTrade[] | null;
-  tradesInRange: number | null;
+  line: SpotLine | null;
   gaps: Array<{ from: number; to: number; state: string }>;
-  beyond: Array<{ t: number; side: 'HIGH' | 'LOW' }>;
+  coverage: { minutesPresent: number; minutesTraded: number; minutesMissing: number };
 }
 
-/** One eligible LBank Futures observed quote: `t` = our response receipt, `s` = request sent. */
-export interface FuturesPathPoint {
-  t: number;
-  s: number;
-  p: string;
+/** Observed quotes as columns: t = receipt − window start (ms), lag = receipt − sent, src P/R/T. */
+export interface FuturesPoints {
+  t: number[];
+  lag: number[];
+  p: string[];
   src: string;
-  poll: string;
-}
-
-export interface FuturesPathBucket {
-  t: number;
-  u: number;
-  n: number;
-  first: { t: number; p: string };
-  last: { t: number; p: string };
-  hi: { t: number; p: string };
-  lo: { t: number; p: string };
 }
 
 export interface FuturesPath {
@@ -707,31 +679,32 @@ export interface FuturesPath {
   closed: boolean;
   contract: string | null;
   observedThrough: string | null;
-  observations: number;
-  reference: {
-    price: string;
-    observedAt: string;
-    requestStartedAt: string;
-    delayMs: number;
-    source: string;
-    pollId: string;
-  } | null;
-  highest: { price: string; observedAt: string; pct: string | null } | null;
-  lowest: { price: string; observedAt: string; pct: string | null } | null;
-  points: FuturesPathPoint[] | null;
-  buckets: FuturesPathBucket[] | null;
+  reference: (PathMarker & { sentAt: string; source: string; pollId: string }) | null;
+  highest: (PathMarker & { pct: string | null }) | null;
+  lowest: (PathMarker & { pct: string | null }) | null;
+  timeToHigh: TimeToHigh;
+  timeToLow: TimeToHigh;
+  points: FuturesPoints | null;
   gaps: Array<{ from: number; to: number; trailing: boolean }>;
 }
 
+/** GET /api/observations/:id/path: one event's whole-window price path (its Chart view). */
 export interface PricePath {
   observationId: string;
-  range: PathRange;
+  sig: string;
+  /** Only the tail after what the chart holds (its first spotFrom minutes / futuresFrom points). */
+  delta: { spotFrom: number; futuresFrom: number } | null;
   now: string;
   window: { start: string; end: string } | null;
   windowOpen: boolean;
-  domain: { from: string; to: string } | null;
-  /** 60 000 = one-minute candles and every observation; more = intervals. */
-  bucketMs: number;
+  /** t = 0 to the latest data-through (open window) or the window end (ended). */
+  available: { from: string; to: string } | null;
   spot: SpotPath;
   futures: FuturesPath;
+}
+
+export interface PricePathUnchanged {
+  observationId: string;
+  sig: string;
+  unchanged: true;
 }

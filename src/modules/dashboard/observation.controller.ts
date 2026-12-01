@@ -92,15 +92,17 @@ export class ObservationController {
   }
 
   /**
-   * The stored Spot and Futures price path behind this observation's values, for the Details charts
-   * (docs § 8a): its own window only, bounded per range (one-minute detail up to 6 h, intervals beyond).
+   * The stored Spot and Futures price path behind this observation's values, for its Chart view
+   * (docs § 8a): its own whole window up to each venue's data-through; `unless` = the signature the
+   * chart holds, answered with `{ unchanged: true }` while nothing behind it changed; `have` = what it
+   * holds, so only the new tail is sent when that prefix is unchanged.
    */
   @Get(':id/path')
   async path(
     @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
     @Query(new ZodValidationPipe(ObservationPathQuerySchema)) q: ObservationPathQueryDto,
   ) {
-    const p = await this.paths.path(id, q.range);
+    const p = await this.paths.path(id, new Date(), q.unless, q.have);
     if (!p)
       throw new NotFoundException({
         message: 'no observation with this id',

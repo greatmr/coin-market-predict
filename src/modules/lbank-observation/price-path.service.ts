@@ -11,25 +11,25 @@ import { FUTURES_QUOTE_RULES_VERSION, type QuoteSource } from './futures-quote-r
 import { FUTURES_TERMINAL, type FuturesStatus } from './futures-rules.js';
 import { MINUTE_MS, type ObservationStatus } from './observation.constants.js';
 import {
-  MAX_TRADES,
-  type PathDomain,
-  type PathRange,
   type PathWindow,
-  type QuoteBucket,
   type QuoteGap,
   type QuotePoint,
-  type SpotBucket,
   type SpotGap,
-  bucketMsFor,
+  type SpotLine,
+  lineAnchor,
+  lineTail,
   mergeQuotes,
-  pathDomain,
-  quoteBuckets,
+  parseHave,
+  pathSignature,
+  prefixHash,
+  quoteColumns,
   quoteGaps,
-  spotAnchor,
-  spotSeries,
+  spotGaps,
+  spotLine,
 } from './price-path.js';
+import { type TimeToHigh, timeToHigh } from './time-to-high.js';
 
-/** Why a venue has no price path to draw (docs § 8a). */
+/** Why a venue has no price path (docs § 8a). */
 export const SPOT_PATH_REASON = {
   startPending: 'START_PENDING',
   noPair: 'NO_PAIR',
@@ -51,16 +51,15 @@ export const FUTURES_PATH_REASON = {
   noObservation: 'NO_OBSERVATION',
 } as const;
 
-export interface SpotTradePoint {
-  /** Exact trade time (UTC ms). */
-  t: number;
-  p: string;
-  q: string;
-  id: string;
+/** A stored marker: price, exact instant, and the time from this window's own start. */
+interface Marker {
+  price: string;
+  at: string;
+  fromStartMs: number;
 }
 
 export interface SpotPathView {
-  /** A stored price after t = 0 exists (a verified trade, or candles after the first trade). */
+  /** A stored price after t = 0 exists (the reference trade, or minutes after the first trade). */
   available: boolean;
   reason: string | null;
   pair: string | null;
@@ -70,27 +69,21 @@ export interface SpotPathView {
   /** Exclusive end of the fetched 1-minute candles (the stored data-through). */
   dataThrough: string | null;
   referenceStatus: string;
-  reference: {
-    price: string;
-    at: string;
-    tradeId: string;
-    delayMs: number | null;
-    delayed: boolean | null;
-  } | null;
-  highest: { price: string; at: string; tradeId: string; pct: string | null } | null;
-  lowest: { price: string; at: string; tradeId: string; pct: string | null } | null;
+  reference: (Marker & { tradeId: string; delayed: boolean | null }) | null;
+  highest: (Marker & { tradeId: string; pct: string | null }) | null;
+  lowest: (Marker & { tradeId: string; pct: string | null }) | null;
+  /** HIGH_FIRST / LOW_FIRST by the trades' times; SAME_MS: unresolved; null: one trade or none. */
   order: string | null;
   extremesProven: boolean;
-  /** Candles are drawn from this minute on (UTC ISO); earlier minutes by their verified trades only. */
+  timeToHigh: TimeToHigh;
+  timeToLow: TimeToHigh;
+  /** Points are drawn from this minute on (its end-of-minute price is after t = 0). */
   drawFrom: string | null;
   drawBasis: 'REFERENCE_MINUTE' | 'FIRST_TRADED_MINUTE' | null;
-  buckets: SpotBucket[];
-  /** Verified trades in the range (one-minute resolution only); null when not listed. */
-  trades: SpotTradePoint[] | null;
-  /** Verified trades in the range when counted (listed, or more than MAX_TRADES). */
-  tradesInRange: number | null;
+  /** The minute line (see price-path.ts): null until a window start and a pair exist. */
+  line: SpotLine | null;
   gaps: SpotGap[];
-  beyond: Array<{ t: number; side: 'HIGH' | 'LOW' }>;
+  coverage: { minutesPresent: number; minutesTraded: number; minutesMissing: number };
 }
 
 export interface FuturesPathView {
@@ -104,56 +97,65 @@ export interface FuturesPathView {
   contract: string | null;
   /** Our latest eligible response's receipt (the stored data-through of the observed-quote method). */
   observedThrough: string | null;
-  /** Eligible observations in the window so far (stored). */
-  observations: number;
-  reference: {
-    price: string;
-    observedAt: string;
-    requestStartedAt: string;
-    delayMs: number;
-    source: string;
-    pollId: string;
-  } | null;
-  highest: { price: string; observedAt: string; pct: string | null } | null;
-  lowest: { price: string; observedAt: string; pct: string | null } | null;
-  /** Every eligible observation in the range (one-minute resolution); null when aggregated. */
-  points: QuotePoint[] | null;
-  /** Per interval when the range is coarser than one minute; null otherwise. */
-  buckets: QuoteBucket[] | null;
+  reference: (Marker & { sentAt: string; source: string; pollId: string }) | null;
+  highest: (Marker & { pct: string | null }) | null;
+  lowest: (Marker & { pct: string | null }) | null;
+  timeToHigh: TimeToHigh;
+  timeToLow: TimeToHigh;
+  /**
+   * Every eligible observation by receipt, as columns: `t` = receipt − window start (ms),
+   * `lag` = receipt − request sent (ms), `p` = observed lastPrice, `src` = P / R / T per observation
+   * (publication request, its retry, minute sampler).
+   */
+  points: { t: number[]; lag: number[]; p: string[]; src: string } | null;
   gaps: QuoteGap[];
 }
 
 export interface PricePathView {
   observationId: string;
-  range: PathRange;
-  /** When this was read (UTC); the charts leave later minutes blank. */
+  /** Changes whenever a stored value or data-through behind this chart changes. */
+  sig: string;
+  /**
+   * Set when only the tail is sent: the chart's first `spotFrom` minutes and `futuresFrom`
+   * observations are unchanged (their hash matched) and the arrays here follow them.
+   */
+  delta: { spotFrom: number; futuresFrom: number } | null;
+  /** When this was read (UTC). */
   now: string;
   window: { start: string; end: string } | null;
   windowOpen: boolean;
-  /** The shared time axis [from, to) of both charts; from = the window start (t = 0). */
-  domain: { from: string; to: string } | null;
-  /** Candle / interval width: 60 000 = one-minute candles and every observation. */
-  bucketMs: number;
+  /**
+   * The whole available timeline: from t = 0 to the latest data-through of either venue while the
+   * window runs (never past it), the whole window once it has ended.
+   */
+  available: { from: string; to: string } | null;
   spot: SpotPathView;
   futures: FuturesPathView;
+}
+
+export interface UnchangedPath {
+  observationId: string;
+  sig: string;
+  unchanged: true;
 }
 
 interface PathRow {
   id: string;
   status: ObservationStatus;
   rules_version: string;
-  mapping_status: string;
   pair_id: number | null;
   pair_symbol: string | null;
   observation_start: Date | null;
   observation_end: Date | null;
   data_through: Date | null;
   gaps: Array<{ from: string; to: string; state: string }> | null;
+  minutes_present: number;
+  minutes_traded: number;
+  minutes_missing: number;
   reference_status: string;
   reference_trade_id: string | null;
   reference_at: Date | null;
   reference_price: string | null;
-  reference_delay_ms: number | null;
   reference_delayed: boolean | null;
   highest_trade_id: string | null;
   highest_at: Date | null;
@@ -186,10 +188,11 @@ interface PathRow {
 }
 
 const ROW_SQL = `
-  SELECT o.id, o.status, o.rules_version, o.mapping_status, o.pair_id, o.pair_symbol,
+  SELECT o.id, o.status, o.rules_version, o.pair_id, o.pair_symbol,
          o.observation_start, o.observation_end, o.data_through, o.gaps,
+         o.minutes_present, o.minutes_traded, o.minutes_missing,
          o.reference_status, o.reference_trade_id, o.reference_at, o.reference_price::text AS reference_price,
-         o.reference_delay_ms, o.reference_delayed,
+         o.reference_delayed,
          o.highest_trade_id, o.highest_at, o.highest_price::text AS highest_price,
          o.highest_return_pct::text AS highest_pct,
          o.lowest_trade_id, o.lowest_at, o.lowest_price::text AS lowest_price,
@@ -210,11 +213,12 @@ const ROW_SQL = `
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 const plain = (v: string | null) => (v === null ? null : new D(v).toFixed());
+const floorMin = (ms: number) => Math.floor(ms / MINUTE_MS) * MINUTE_MS;
 const ceilMin = (ms: number) => Math.ceil(ms / MINUTE_MS) * MINUTE_MS;
 
 /**
- * Read-only price path of one observation for the Details charts (docs § 8a, ADR-0016): the stored
- * Spot candles and verified trades and the stored Futures observed quotes of the event's own
+ * Read-only price path of one observation for its Chart view (docs § 8a, ADR-0016): the stored Spot
+ * minute line (candles and verified trades) and the stored Futures observed quotes of the event's own
  * [start, end), each up to its venue's stored data-through, so the drawn series and the stored
  * reference, highest and lowest come from the same records. Writes nothing.
  */
@@ -226,68 +230,100 @@ export class PricePathService {
     private readonly candles: CandleStoreService,
   ) {}
 
-  /** `allPoints`: every Futures observation even when the range is aggregated (the read-only audit). */
+  /**
+   * The whole-window path; with `unless`, only `{ unchanged: true }` while the stored values behind it
+   * keep that signature (one row read, so an open chart can check on every page change notice).
+   */
   async path(
     id: string,
-    range: PathRange,
     now: Date = new Date(),
-    opts: { allPoints?: boolean } = {},
-  ): Promise<PricePathView | null> {
+    unless?: string,
+    have?: string,
+  ): Promise<PricePathView | UnchangedPath | null> {
     const [r] = (await this.db.query(ROW_SQL, [id, this.cfg.DATA_SOURCE])) as PathRow[];
     if (!r) return null;
+    const sig = pathSignature(r);
+    if (unless && unless === sig) return { observationId: r.id, sig, unchanged: true };
     const nowMs = now.getTime();
     const w: PathWindow | null =
       r.observation_start && r.observation_end
         ? { startMs: r.observation_start.getTime(), endMs: r.observation_end.getTime() }
         : null;
-    const domain = w ? pathDomain(range, w, nowMs) : null;
-    const bucketMs = domain ? bucketMsFor(domain) : MINUTE_MS;
+    const windowOpen = !!w && nowMs < w.endMs;
+    const spot = await this.spot(r, w, nowMs);
+    const futures = await this.futures(r, w, nowMs);
+    let available: PricePathView['available'] = null;
+    if (w) {
+      const through = Math.max(
+        w.startMs,
+        r.data_through?.getTime() ?? w.startMs,
+        futures.observedThrough ? Date.parse(futures.observedThrough) : w.startMs,
+      );
+      const to = windowOpen ? Math.min(w.endMs, through) : w.endMs;
+      available = { from: new Date(w.startMs).toISOString(), to: new Date(to).toISOString() };
+    }
+    // An open chart that holds an unchanged prefix gets only what follows it.
+    let delta: PricePathView['delta'] = null;
+    const h = parseHave(have);
+    const line = spot.line;
+    const pts = futures.points;
+    if (
+      h &&
+      h.spotMinutes <= (line?.kinds.length ?? 0) &&
+      h.futuresPoints <= (pts?.t.length ?? 0) &&
+      prefixHash(line, pts, h.spotMinutes, h.futuresPoints) === h.hash
+    ) {
+      delta = { spotFrom: h.spotMinutes, futuresFrom: h.futuresPoints };
+      if (line) spot.line = lineTail(line, h.spotMinutes);
+      if (pts)
+        futures.points = {
+          t: pts.t.slice(h.futuresPoints),
+          lag: pts.lag.slice(h.futuresPoints),
+          p: pts.p.slice(h.futuresPoints),
+          src: pts.src.slice(h.futuresPoints),
+        };
+    }
     return {
       observationId: r.id,
-      range,
+      sig,
+      delta,
       now: now.toISOString(),
       window: w
         ? { start: new Date(w.startMs).toISOString(), end: new Date(w.endMs).toISOString() }
         : null,
-      windowOpen: !!w && nowMs < w.endMs,
-      domain: domain
-        ? { from: new Date(domain.fromMs).toISOString(), to: new Date(domain.toMs).toISOString() }
-        : null,
-      bucketMs,
-      spot: await this.spot(r, w, domain, bucketMs, nowMs),
-      futures: await this.futures(r, w, domain, bucketMs, nowMs, opts.allPoints === true),
+      windowOpen,
+      available,
+      spot,
+      futures,
     };
   }
 
-  private async spot(
-    r: PathRow,
-    w: PathWindow | null,
-    domain: PathDomain | null,
-    bucketMs: number,
-    nowMs: number,
-  ): Promise<SpotPathView> {
-    const reference =
-      r.reference_status === 'VERIFIED' &&
-      r.reference_price !== null &&
-      r.reference_at &&
-      r.reference_trade_id
-        ? {
-            price: plain(r.reference_price)!,
-            at: r.reference_at.toISOString(),
-            tradeId: r.reference_trade_id,
-            delayMs: r.reference_delay_ms,
-            delayed: r.reference_delayed,
-          }
+  private async spot(r: PathRow, w: PathWindow | null, nowMs: number): Promise<SpotPathView> {
+    const startMs = w?.startMs ?? null;
+    const marker = (price: string | null, at: Date | null) =>
+      price !== null && at && startMs !== null
+        ? { price: plain(price)!, at: at.toISOString(), fromStartMs: at.getTime() - startMs }
         : null;
-    const extreme = (
-      price: string | null,
-      at: Date | null,
-      tradeId: string | null,
-      pct: string | null,
-    ) =>
-      price !== null && at && tradeId
-        ? { price: plain(price)!, at: at.toISOString(), tradeId, pct: plain(pct) }
+    const ref =
+      r.reference_status === 'VERIFIED' && r.reference_trade_id
+        ? marker(r.reference_price, r.reference_at)
         : null;
+    const hi = r.highest_trade_id ? marker(r.highest_price, r.highest_at) : null;
+    const lo = r.lowest_trade_id ? marker(r.lowest_price, r.lowest_at) : null;
+    // The same inputs as the table and Details (ObservationReadService), so the times agree.
+    const tth = (atMs: number | null, has: boolean) =>
+      timeToHigh({
+        basis: 'SPOT_TRADE_TIME',
+        startMs,
+        endMs: w?.endMs ?? null,
+        referenceMs:
+          r.reference_status === 'VERIFIED' && r.reference_price !== null && r.reference_at
+            ? r.reference_at.getTime()
+            : null,
+        hasHighest: has,
+        highestMs: atMs,
+        provisional: r.status !== 'FINAL',
+      });
     const view: SpotPathView = {
       available: false,
       reason: null,
@@ -297,53 +333,45 @@ export class PricePathService {
       rulesVersion: r.rules_version,
       dataThrough: iso(r.data_through),
       referenceStatus: r.reference_status,
-      reference,
-      highest: extreme(r.highest_price, r.highest_at, r.highest_trade_id, r.highest_pct),
-      lowest: extreme(r.lowest_price, r.lowest_at, r.lowest_trade_id, r.lowest_pct),
+      reference: ref
+        ? { ...ref, tradeId: r.reference_trade_id!, delayed: r.reference_delayed }
+        : null,
+      highest: hi ? { ...hi, tradeId: r.highest_trade_id!, pct: plain(r.highest_pct) } : null,
+      lowest: lo ? { ...lo, tradeId: r.lowest_trade_id!, pct: plain(r.lowest_pct) } : null,
       order: r.extremes_order,
       extremesProven: r.extremes_proven,
+      // The evidence is the identified trade: a time without its trade id is not evidence.
+      timeToHigh: tth(hi ? Date.parse(hi.at) : null, r.highest_price !== null),
+      timeToLow: tth(lo ? Date.parse(lo.at) : null, r.lowest_price !== null),
       drawFrom: null,
       drawBasis: null,
-      buckets: [],
-      trades: null,
-      tradesInRange: null,
+      line: null,
       gaps: [],
-      beyond: [],
+      coverage: {
+        minutesPresent: r.minutes_present,
+        minutesTraded: r.minutes_traded,
+        minutesMissing: r.minutes_missing,
+      },
     };
-    if (!w || !domain) return { ...view, reason: SPOT_PATH_REASON.startPending };
+    if (!w) return { ...view, reason: SPOT_PATH_REASON.startPending };
     if (r.pair_id === null) return { ...view, reason: SPOT_PATH_REASON.noPair };
     const throughMs = r.data_through?.getTime() ?? null;
-    const startMinute = Math.floor(w.startMs / MINUTE_MS) * MINUTE_MS;
-    // The first trade after t = 0 decides which candles can be drawn; without a reference it is
-    // searched over everything fetched so far, otherwise only the charted range is read.
-    const loadTo =
-      throughMs === null
-        ? startMinute
-        : Math.min(throughMs, ceilMin(w.endMs), reference ? domain.toMs + bucketMs : throughMs);
+    const startMinute = floorMin(w.startMs);
+    const loadTo = throughMs === null ? startMinute : Math.min(throughMs, ceilMin(w.endMs));
     const bars =
       loadTo > startMinute ? await this.candles.loadBars(r.pair_id, startMinute, loadTo) : [];
-    const anchor = spotAnchor(w, reference ? Date.parse(reference.at) : null, bars);
-    const series = spotSeries({
-      window: w,
-      domain,
-      bucketMs,
-      dataThroughMs: throughMs,
-      anchor,
-      bars,
-      storedGaps: (r.gaps ?? []).map((g) => ({
-        from: Date.parse(g.from),
-        to: Date.parse(g.to),
-        state: g.state,
-      })),
-      highest: view.highest ? new D(view.highest.price) : null,
-      lowest: view.lowest ? new D(view.lowest.price) : null,
-    });
-    const trades =
-      bucketMs === MINUTE_MS && throughMs !== null
-        ? await this.trades(r.pair_id, w.startMs, Math.min(w.endMs, domain.toMs, throughMs))
-        : { list: null, count: null };
-    const available = !!reference || !!anchor;
-    const windowOpen = nowMs < w.endMs;
+    const anchor = lineAnchor(w, ref ? Date.parse(ref.at) : null, bars);
+    const lastVerified =
+      anchor && throughMs !== null
+        ? await this.lastVerified(
+            r.pair_id,
+            anchor.fromMinuteMs,
+            Math.min(throughMs, floorMin(w.endMs)),
+          )
+        : new Map<number, { timeMs: number; price: string }>();
+    const line = spotLine({ window: w, dataThroughMs: throughMs, anchor, bars, lastVerified });
+    const available = !!ref || !!anchor;
+    const open = nowMs < w.endMs;
     return {
       ...view,
       available,
@@ -352,77 +380,80 @@ export class PricePathService {
         : r.unsupported_since && !bars.length
           ? SPOT_PATH_REASON.pairUnsupported
           : !bars.length
-            ? windowOpen
+            ? open
               ? SPOT_PATH_REASON.noDataYet
               : SPOT_PATH_REASON.noData
-            : windowOpen && r.status === 'ACTIVE'
+            : open && r.status === 'ACTIVE'
               ? SPOT_PATH_REASON.noTradeYet
               : SPOT_PATH_REASON.noTrade,
-      drawFrom: anchor ? new Date(anchor.drawFromMs).toISOString() : null,
+      drawFrom: anchor ? new Date(anchor.fromMinuteMs).toISOString() : null,
       drawBasis: anchor?.basis ?? null,
-      ...series,
-      trades: trades.list,
-      tradesInRange: trades.count,
+      line,
+      gaps: spotGaps(
+        line,
+        (r.gaps ?? []).map((g) => ({
+          from: Date.parse(g.from),
+          to: Date.parse(g.to),
+          state: g.state,
+        })),
+      ),
     };
   }
 
-  /** Verified trades (their minute's complete list checked) in [fromMs, toMs), by time. */
-  private async trades(pairId: number, fromMs: number, toMs: number) {
-    if (toMs <= fromMs) return { list: [] as SpotTradePoint[], count: 0 };
-    const where = `t.pair_id = $1 AND t.traded_at >= $2 AND t.traded_at < $3
-       AND EXISTS (SELECT 1 FROM lbank_spot_trade_minute c
-                    WHERE c.pair_id = t.pair_id AND c.status = 'VERIFIED'
-                      AND c.minute_at = date_trunc('minute', t.traded_at))`;
-    const params = [pairId, new Date(fromMs), new Date(toMs)];
+  /**
+   * The last trade of every verified minute in [fromMs, toMs) (by time, then LBank's same-ms order):
+   * the price at that minute's end when its trades were read completely.
+   */
+  private async lastVerified(pairId: number, fromMs: number, toMs: number) {
+    const out = new Map<number, { timeMs: number; price: string }>();
+    if (toMs <= fromMs) return out;
     const rows = (await this.db.query(
-      `SELECT t.trade_id, (extract(epoch FROM t.traded_at) * 1000)::bigint::text AS ms,
-              t.price::text AS price, t.qty::text AS qty
-         FROM lbank_spot_trade t WHERE ${where}
-        ORDER BY t.traded_at, t.ms_ord LIMIT ${MAX_TRADES + 1}`,
-      params,
-    )) as Array<{ trade_id: string; ms: string; price: string; qty: string }>;
-    if (rows.length > MAX_TRADES) {
-      const [c] = (await this.db.query(
-        `SELECT count(*)::int AS n FROM lbank_spot_trade t WHERE ${where}`,
-        params,
-      )) as Array<{ n: number }>;
-      return { list: null, count: c?.n ?? null };
-    }
-    return {
-      list: rows.map((x) => ({
-        t: Number(x.ms),
-        p: new D(x.price).toFixed(),
-        q: new D(x.qty).toFixed(),
-        id: x.trade_id,
-      })),
-      count: rows.length,
-    };
+      `SELECT DISTINCT ON (c.minute_at) (extract(epoch FROM c.minute_at) * 1000)::bigint::text AS minute,
+              (extract(epoch FROM t.traded_at) * 1000)::bigint::text AS ms, t.price::text AS price
+         FROM lbank_spot_trade_minute c
+         JOIN lbank_spot_trade t
+           ON t.pair_id = c.pair_id AND t.traded_at >= c.minute_at
+          AND t.traded_at < c.minute_at + interval '1 minute'
+        WHERE c.pair_id = $1 AND c.status = 'VERIFIED' AND c.minute_at >= $2 AND c.minute_at < $3
+        ORDER BY c.minute_at, t.traded_at DESC, t.ms_ord DESC`,
+      [pairId, new Date(fromMs), new Date(toMs)],
+    )) as Array<{ minute: string; ms: string; price: string }>;
+    for (const x of rows)
+      out.set(Number(x.minute), { timeMs: Number(x.ms), price: new D(x.price).toFixed() });
+    return out;
   }
 
-  private async futures(
-    r: PathRow,
-    w: PathWindow | null,
-    domain: PathDomain | null,
-    bucketMs: number,
-    nowMs: number,
-    allPoints: boolean,
-  ): Promise<FuturesPathView> {
+  private async futures(r: PathRow, w: PathWindow | null, nowMs: number): Promise<FuturesPathView> {
     const quote = r.f_rules_version === FUTURES_QUOTE_RULES_VERSION;
-    const reference =
-      quote && r.r_poll && r.r_sent && r.r_received && r.r_price !== null && w
+    const startMs = w?.startMs ?? null;
+    const marker = (price: string | null, at: Date | null) =>
+      quote && price !== null && at && startMs !== null
+        ? { price: plain(price)!, at: at.toISOString(), fromStartMs: at.getTime() - startMs }
+        : null;
+    const refMarker = r.r_poll && r.r_sent ? marker(r.r_price, r.r_received) : null;
+    const ref =
+      refMarker && r.r_sent && r.r_poll
         ? {
-            price: plain(r.r_price)!,
-            observedAt: r.r_received.toISOString(),
-            requestStartedAt: r.r_sent.toISOString(),
-            delayMs: r.r_received.getTime() - w.startMs,
+            ...refMarker,
+            sentAt: r.r_sent.toISOString(),
             source: r.r_source ?? 'TICK',
             pollId: r.r_poll,
           }
         : null;
-    const extreme = (price: string | null, at: Date | null, pct: string | null) =>
-      quote && price !== null && at
-        ? { price: plain(price)!, observedAt: at.toISOString(), pct: plain(pct) }
-        : null;
+    const hi = marker(r.f_highest_price, r.f_highest_at);
+    const lo = marker(r.f_lowest_price, r.f_lowest_at);
+    const closed = !!r.f_status && FUTURES_TERMINAL.includes(r.f_status);
+    const tth = (atMs: number | null, has: boolean) =>
+      timeToHigh({
+        basis: 'FUTURES_RESPONSE_RECEIVED',
+        startMs,
+        endMs: w?.endMs ?? null,
+        referenceMs: ref ? Date.parse(ref.at) : null,
+        hasHighest: has,
+        highestMs: atMs,
+        provisional: r.f_status !== 'CLOSED',
+        unavailable: r.f_rules_version && !quote ? 'FUTURES_OLD_METHOD' : null,
+      });
     const through = quote ? (r.f_through ?? r.r_received) : null;
     const view: FuturesPathView = {
       available: false,
@@ -430,20 +461,20 @@ export class PricePathService {
       method: r.f_rules_version ? (quote ? 'OBSERVED_QUOTE' : 'LEGACY_TURNOVER_BRACKET') : null,
       rulesVersion: r.f_rules_version,
       status: r.f_status,
-      closed: !!r.f_status && FUTURES_TERMINAL.includes(r.f_status),
+      closed,
       contract: r.f_contract,
       observedThrough: iso(through),
-      observations: r.f_samples ?? 0,
-      reference,
-      highest: extreme(r.f_highest_price, r.f_highest_at, r.f_highest_pct),
-      lowest: extreme(r.f_lowest_price, r.f_lowest_at, r.f_lowest_pct),
+      reference: ref,
+      highest: hi ? { ...hi, pct: plain(r.f_highest_pct) } : null,
+      lowest: lo ? { ...lo, pct: plain(r.f_lowest_pct) } : null,
+      timeToHigh: tth(r.f_highest_at?.getTime() ?? null, r.f_highest_price !== null),
+      timeToLow: tth(r.f_lowest_at?.getTime() ?? null, r.f_lowest_price !== null),
       points: null,
-      buckets: null,
       gaps: [],
     };
     const R = FUTURES_PATH_REASON;
     if (!r.f_status) return { ...view, reason: R.noRow };
-    if (!w || !domain) return { ...view, reason: R.startPending };
+    if (!w) return { ...view, reason: R.startPending };
     if (!quote) return { ...view, reason: R.oldMethod };
     if (r.f_status === 'NO_CONTRACT' || r.f_mapping_status === 'NONE')
       return { ...view, reason: R.noContract };
@@ -461,9 +492,9 @@ export class PricePathService {
                FROM lbank_futures_poll q
                JOIN lbank_futures_sample s ON s.poll_id = q.id AND s.contract = $1
               WHERE q.ok AND q.request_started_at >= $2 AND q.fetched_at < $3 AND s.last_price > 0
-                AND q.fetched_at < $4 AND q.fetched_at <= $5
+                AND q.fetched_at <= $4
               ORDER BY q.fetched_at, q.request_started_at, q.id`,
-            [r.f_contract, new Date(w.startMs), new Date(w.endMs), new Date(domain.toMs), through],
+            [r.f_contract, new Date(w.startMs), new Date(w.endMs), through],
           )) as Array<{
             poll: string;
             trigger: QuoteSource;
@@ -471,16 +502,6 @@ export class PricePathService {
             received: Date;
             price: string;
           }>);
-    const refPoint: QuotePoint | null =
-      reference && Date.parse(reference.observedAt) < domain.toMs
-        ? {
-            t: Date.parse(reference.observedAt),
-            s: Date.parse(reference.requestStartedAt),
-            p: reference.price,
-            src: reference.source as QuoteSource,
-            poll: reference.pollId,
-          }
-        : null;
     const points = mergeQuotes(
       samples.map((x) => ({
         t: x.received.getTime(),
@@ -489,17 +510,38 @@ export class PricePathService {
         src: x.trigger,
         poll: x.poll,
       })),
-      refPoint,
+      ref
+        ? {
+            t: Date.parse(ref.at),
+            s: Date.parse(ref.sentAt),
+            p: ref.price,
+            src: ref.source as QuoteSource,
+            poll: ref.pollId,
+          }
+        : null,
     );
-    const available = !!reference || view.observations > 0 || points.length > 0;
-    const until = Math.min(domain.toMs, view.closed ? w.endMs : Math.min(nowMs, w.endMs));
+    const available = points.length > 0;
+    const until = closed ? w.endMs : Math.min(nowMs, w.endMs);
     return {
       ...view,
       available,
-      reason: available ? null : view.closed ? R.noObservation : R.noObservationYet,
-      points: bucketMs === MINUTE_MS || allPoints ? points : null,
-      buckets: bucketMs === MINUTE_MS ? null : quoteBuckets(points, w, bucketMs),
+      reason: available ? null : closed ? R.noObservation : R.noObservationYet,
+      points: quoteColumns(points, w.startMs),
       gaps: quoteGaps(points, w.startMs, until),
     };
   }
+}
+
+/** Every eligible Futures observation of a view as points (absolute receipt and send times). */
+export function futuresPointsOf(v: PricePathView): Array<Omit<QuotePoint, 'poll'>> {
+  const c = v.futures.points;
+  if (!c || !v.window) return [];
+  const start = Date.parse(v.window.start);
+  const src = { P: 'PUBLICATION', R: 'RETRY', T: 'TICK' } as const;
+  return c.t.map((t, i) => ({
+    t: start + t,
+    s: start + t - c.lag[i]!,
+    p: c.p[i]!,
+    src: src[c.src[i] as keyof typeof src] ?? 'TICK',
+  }));
 }

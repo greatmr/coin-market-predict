@@ -80,6 +80,8 @@ export interface DialogOptions {
   info?: boolean;
   /** A wider box (tables). */
   wide?: boolean;
+  /** The largest box (charts). */
+  xl?: boolean;
   /** Runs on submit; a thrown error is shown in the dialog. */
   onSubmit: (data: FormData, form: HTMLFormElement) => Promise<void> | void;
 }
@@ -96,6 +98,7 @@ export function dialog({
   danger = false,
   info = false,
   wide = false,
+  xl = false,
   onSubmit,
 }: DialogOptions): Promise<boolean> {
   return new Promise((resolve) => {
@@ -106,6 +109,7 @@ export function dialog({
       danger,
       info,
       wide,
+      xl,
       onSubmit,
       close: (v) => {
         dialogs.set(null);
@@ -117,5 +121,17 @@ export function dialog({
 export const useDialog = () => useStore(dialogs);
 
 /** A read-only explanation or list in the modal box, closed with one button. */
-export const infoDialog = (title: string, body: ReactNode, opts: { wide?: boolean } = {}) =>
-  dialog({ title, body, ok: 'Close', info: true, wide: opts.wide, onSubmit: () => undefined });
+export const infoDialog = (
+  title: string,
+  body: ReactNode,
+  opts: { wide?: boolean; xl?: boolean } = {},
+) =>
+  dialog({
+    title,
+    body,
+    ok: 'Close',
+    info: true,
+    wide: opts.wide,
+    xl: opts.xl,
+    onSubmit: () => undefined,
+  });
