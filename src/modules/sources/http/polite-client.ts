@@ -26,6 +26,12 @@ export interface PoliteClientOptions {
   fetchImpl?: typeof fetch;
   /** Interpret providers that report application errors inside an HTTP 200 response. */
   responseStatus?: (response: Response, body: string) => number;
+  /**
+   * Requests awaiting their response at once (default 1). `routine` requests use at most
+   * `maxInFlight − 1` of them (at least 1), so one slot is always free for a `prompt` request;
+   * an `immediate` request may take one more. Starts stay paced by `requestsPerMinute`.
+   */
+  maxInFlight?: number;
 }
 
 /** How long an open circuit refuses requests before it allows one trial request. */
@@ -67,6 +73,12 @@ export interface RequestOptions {
   lane?: RequestLane;
 }
 const LANE_RANK: Record<RequestLane, number> = { immediate: 0, prompt: 1, routine: 2 };
+/** Requests of `lane` that may be awaiting a response before another of it is sent. */
+export function laneSlots(lane: RequestLane, maxInFlight: number): number {
+  const max = Math.max(1, Math.floor(maxInFlight));
+  return lane === 'immediate' ? max + 1 : lane === 'prompt' ? max : Math.max(1, max - 1);
+}
+
 /**
  * After this many requests of a higher lane were sent in a row while a routine request waited, the
  * oldest routine request goes next: a flood of urgent requests can delay routine work, never stop it.
@@ -88,9 +100,11 @@ interface Waiter {
  *
  * Requests wait in lanes (`RequestLane`): when the next send is allowed, the most urgent waiting
  * request goes first (FIFO within a lane), so a publication request never queues behind a batch of
- * routine requests. One request is in flight at a time, except that an `immediate` request may start
- * while one other request is still awaiting its response (at most two, still paced); a retry waits
- * out its backoff outside the queue. Before 2026-11-27 the client was one FIFO queue.
+ * routine requests. With the default `maxInFlight` 1, one request is in flight at a time, except that
+ * an `immediate` request may start while one other request is still awaiting its response (at most
+ * two, still paced); a larger `maxInFlight` lets routine work overlap its network latency while one
+ * slot stays free for `prompt` (`laneSlots`, ADR-0015). A retry waits out its backoff outside the
+ * queue. Before 2026-11-27 the client was one FIFO queue.
  */
 export class PoliteHttpClient {
   private readonly o: Required<
@@ -120,6 +134,7 @@ export class PoliteHttpClient {
   constructor(opts: PoliteClientOptions) {
     this.o = {
       maxAttempts: 4,
+      maxInFlight: 1,
       baseBackoffMs: 2_000,
       maxBackoffMs: 60_000,
       maxInlineRetryAfterMs: 120_000,
@@ -196,7 +211,7 @@ export class PoliteHttpClient {
       for (;;) {
         if (this.pending || !this.waiting.length) return;
         const next = this.pick()!;
-        if (this.inFlight > 0 && !(next.lane === 'immediate' && this.inFlight < 2)) return;
+        if (this.inFlight >= laneSlots(next.lane, this.o.maxInFlight)) return;
         const notBefore = Math.max(
           this.lastRequestAt + 60_000 / this.o.requestsPerMinute,
           this.blockedUntil,

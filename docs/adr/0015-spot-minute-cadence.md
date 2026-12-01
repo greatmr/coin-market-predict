@@ -52,3 +52,17 @@ untouched.
 - Rejected: a 1-minute `LBANK_OBSERVATION_CRON` alone (recomputes everything every minute, unbounded
   requests, can exhaust the shared budget); a second LBank client for Spot (splits pace, budget and
   circuit the operator configured); verifying with ticker or Futures prices (not trade evidence).
+
+## Addendum (2026-12-01, after the first production cycles)
+- Measured on production: the 30 Nov gap was the hourly interval plus a millisecond comparison
+  (08:45:00.044 → 09:45:00.031 is 13 ms short of 60 min, so the pair waited until 10:00).
+  The same comparison made the minute cycle skip each pair every other minute. Intervals are now
+  compared in whole minutes.
+- One request in flight at ~0.45 s per LBank response capped a 45 s cycle at ~100 requests for 113
+  pairs. `LBANK_MAX_IN_FLIGHT` (default 1, production 4) lets routine work use N − 1 slots, keeping
+  one for Futures samples, and the cycle works N − 1 pairs in parallel. This amends ADR-0013's
+  "one request in flight" for configured deployments; pacing, budget, circuit and Retry-After stay
+  shared. A pair fetch in progress counts against the allowance before another starts.
+- Operator decision (2026-12-01): the extra API load is accepted until a WebSocket source replaces
+  polling; production runs at 300 requests / min, a 12 M monthly budget and 4 in flight.
+

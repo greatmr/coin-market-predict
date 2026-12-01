@@ -84,6 +84,7 @@ export function createLbankSource(
     new PoliteHttpClient({
       providerId: LBANK_SPOT_PROVIDER_INFO.id,
       requestsPerMinute: cfg.LBANK_REQUESTS_PER_MINUTE,
+      maxInFlight: cfg.LBANK_MAX_IN_FLIGHT,
       monthlyBudget: cfg.LBANK_MONTHLY_REQUEST_BUDGET,
       maxAttempts: 3,
       userAgent: 'CoinsPredicts/0.1 (research; LBank public market data, read-only)',

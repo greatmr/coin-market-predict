@@ -2282,10 +2282,11 @@ describe('Spot minute cadence (docs § 7a)', () => {
     }
     expect(c1.cadence.spotThroughOldest).toBe('2030-01-02T06:08:00.000Z');
 
-    // 06:09:07: exactly the one new minute per pair (06:08, from what LBank answered).
+    // 06:09:06.990 (the cron 10 ms early, as measured on production): still due — intervals are
+    // whole minutes — and exactly the one new minute per pair (06:08, from what LBank answered).
     lbank.requests = [];
     lbank.tradeRequests = [];
-    const c2 = await minuteCycle('2030-01-02T06:09:07Z');
+    const c2 = await minuteCycle('2030-01-02T06:09:06.990Z');
     expect(klinesOf('abc_usdt').map((r) => [new Date(r.fromMs).toISOString(), r.size])).toEqual([
       ['2030-01-02T06:08:00.000Z', 2],
     ]);
@@ -2405,7 +2406,17 @@ describe('Spot minute cadence (docs § 7a)', () => {
     expect(after.cadence.pairsEvaluated).toBe(0);
   });
 
-  it('a busy cycle stays inside its allowance: the stalest pairs go first, the rest lead the next cycle', async () => {
+  for (const inFlight of [1, 4])
+    it(`a busy cycle stays inside its allowance: the stalest pairs go first, the rest lead the next cycle (${inFlight} in flight)`, async () => {
+      cfg().LBANK_MAX_IN_FLIGHT = inFlight;
+      try {
+        await busyCycle();
+      } finally {
+        cfg().LBANK_MAX_IN_FLIGHT = 1;
+      }
+    });
+
+  async function busyCycle() {
     await setCutover();
     for (const [id, sym] of [
       [1, 'abc'],
@@ -2448,7 +2459,7 @@ describe('Spot minute cadence (docs § 7a)', () => {
     const t2 = await through();
     expect(t2.filter(([, x]) => x === '06:34')).toHaveLength(2);
     expect(t2.every(([, x]) => x === '06:33' || x === '06:34')).toBe(true);
-  });
+  }
 
   it('change token: a re-evaluation that changes nothing keeps it; a new closed minute moves it', async () => {
     await setCutover();

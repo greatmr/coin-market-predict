@@ -313,7 +313,10 @@ export class ObservationUpdateService {
         })),
       );
       const cad = report.cadence;
-      for (const { id: pairId } of order) {
+      // Pair fetches started and not finished: counted against the allowance so parallel workers
+      // never all start on the last request left (single-threaded: check and count are atomic).
+      let syncing = 0;
+      const one = async (pairId: number) => {
         const pair = pairs.get(pairId)!;
         const list = byPair.get(pairId)!;
         const open = list.filter((o) => o.observationStart);
@@ -335,11 +338,16 @@ export class ObservationUpdateService {
             (o.observationStart && o.referenceStatus === 'PENDING') ||
             (o.observationEnd && o.observationEnd.getTime() <= now.getTime()),
         );
-        if (mode === 'minute' && !fresh && !timed) continue;
-        const inTime = canRequest();
+        if (mode === 'minute' && !fresh && !timed) return;
+        const inTime = canRequest() && (!allowance || used() + syncing < allowance.requests);
         if (inTime && (fresh || mode === 'full')) {
           // The sweep also re-requests known gaps (inside syncPair) when no new minute is due.
-          await this.syncPair(pair, list, now, report, mode);
+          syncing++;
+          try {
+            await this.syncPair(pair, list, now, report, mode);
+          } finally {
+            syncing--;
+          }
           if (fresh) cad.pairsSynced++;
         } else if (fresh) {
           cad.pairsDeferred++;
@@ -347,7 +355,7 @@ export class ObservationUpdateService {
             report.notes.push(
               `cycle bound reached (${allowance ? `${used()}/${allowance.requests} requests, ${allowance.limitedBy}` : `${this.cfg.LBANK_OBSERVATION_MAX_MINUTES} min`}): the remaining pairs are fetched next cycle, stalest first`,
             );
-          if (mode === 'minute' && !timed) continue;
+          if (mode === 'minute' && !timed) return;
         }
         await this.evaluatePair(pair, list, events, snapshots, now, report, {
           canRequest: inTime ? canRequest : () => false,
@@ -360,7 +368,16 @@ export class ObservationUpdateService {
             mode === 'minute' ? (c) => checkRetryDue(c, Math.max(Date.now(), now.getTime())) : null,
         });
         cad.pairsEvaluated++;
-      }
+      };
+      // Pairs in order (reference searches, then stalest), several at once when the client allows
+      // more than one request in flight: one slot stays free for Futures (ADR-0015).
+      const queue = order.map((p) => p.id);
+      const workers = Math.max(1, this.cfg.LBANK_MAX_IN_FLIGHT - 1);
+      await Promise.all(
+        Array.from({ length: Math.min(workers, queue.length) }, async () => {
+          for (let id = queue.shift(); id !== undefined; id = queue.shift()) await one(id);
+        }),
+      );
       // Observations without a pair (mapping ambiguous / none) are evaluated on their own.
       const unpaired = obs.filter((o) => o.pairId === null);
       if (unpaired.length && (mode === 'full' || unpaired.some((o) => !o.lastUpdateAt)))
@@ -769,8 +786,12 @@ export class ObservationUpdateService {
       )
     )
       return true;
+    // Whole minutes, not milliseconds: a cron that fires a few ms early must not skip a pair for a
+    // whole interval (2026-11-30: 08:45:00.044 → 09:45:00.031 was 13 ms short of 60 min; 2026-12-01:
+    // the minute cycle skipped every other minute the same way).
     return (
-      now.getTime() - pair.lastFetchAt.getTime() >= this.cfg.LBANK_SYNC_INTERVAL_MINUTES * 60_000
+      Math.floor(now.getTime() / MINUTE_MS) - Math.floor(pair.lastFetchAt.getTime() / MINUTE_MS) >=
+      this.cfg.LBANK_SYNC_INTERVAL_MINUTES
     );
   }
 

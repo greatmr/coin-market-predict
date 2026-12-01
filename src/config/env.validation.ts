@@ -159,6 +159,12 @@ const schema = z
     LBANK_FUTURES_SAMPLE_CRON: z.string().default('* * * * *'),
     /** Our own pace (LBank allows 200 requests / 10 s on public endpoints). */
     LBANK_REQUESTS_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(60),
+    /**
+     * LBank requests awaiting a response at once (1: strictly one after another). Above 1, Spot work
+     * uses all but one slot (the last stays free for Futures samples) and the Spot job advances that
+     * many pairs in parallel; starts stay paced by LBANK_REQUESTS_PER_MINUTE (ADR-0015).
+     */
+    LBANK_MAX_IN_FLIGHT: z.coerce.number().int().min(1).max(8).default(1),
     LBANK_MONTHLY_REQUEST_BUDGET: z.coerce.number().int().min(100).default(400_000),
     /**
      * Shared raw 1-minute candles older than this many days, once no unfinished observation of their

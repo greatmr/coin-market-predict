@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { MAX_PRIORITY_STREAK, PoliteHttpClient, type RequestLane } from './polite-client.js';
+import {
+  MAX_PRIORITY_STREAK,
+  PoliteHttpClient,
+  type RequestLane,
+  laneSlots,
+} from './polite-client.js';
 import { InMemorySourceHealthStore } from './source-health.js';
 
 /**
@@ -17,12 +22,19 @@ interface Sent {
   at: number;
 }
 
-function harness(latency: (url: string) => number, statusFor?: (url: string, n: number) => number) {
+function harness(
+  latency: (url: string) => number,
+  statusFor?: (url: string, n: number) => number,
+  opts: { requestsPerMinute?: number; maxInFlight?: number } = {},
+) {
   const sent: Sent[] = [];
   const counts = new Map<string, number>();
+  let inFlight = 0;
+  const peak = { all: 0 };
   const http = new PoliteHttpClient({
     providerId: 'lbank_test',
-    requestsPerMinute: 60,
+    requestsPerMinute: opts.requestsPerMinute ?? 60,
+    maxInFlight: opts.maxInFlight,
     monthlyBudget: 1_000_000,
     maxAttempts: 3,
     store: new InMemorySourceHealthStore(),
@@ -31,7 +43,10 @@ function harness(latency: (url: string) => number, statusFor?: (url: string, n: 
       sent.push({ url, at });
       const n = (counts.get(url) ?? 0) + 1;
       counts.set(url, n);
+      inFlight++;
+      peak.all = Math.max(peak.all, inFlight);
       await new Promise((r) => setTimeout(r, latency(url)));
+      inFlight--;
       const status = statusFor?.(url, n) ?? 200;
       return new Response('{}', {
         status,
@@ -50,7 +65,7 @@ function harness(latency: (url: string) => number, statusFor?: (url: string, n: 
         () => ({ url, queuedAt, startedAt: startedAt!, doneAt: Date.now(), ok: false }),
       );
   };
-  return { http, sent, get };
+  return { http, sent, get, peak };
 }
 
 const gaps = (s: Sent[]) => s.slice(1).map((x, i) => x.at - s[i]!.at);
@@ -230,5 +245,39 @@ describe('request lanes under a Spot verification workload', () => {
     const pos = h2.sent.findIndex((s) => s.url === 'spot/kline/1');
     expect(pos).toBeLessThanOrEqual(MAX_PRIORITY_STREAK + 1);
     expect(Math.min(...gaps(h2.sent))).toBeGreaterThanOrEqual(1_000);
+  });
+});
+
+describe('several requests in flight (maxInFlight, ADR-0015)', () => {
+  it('slots per lane: routine leaves one free for prompt; the default keeps one in flight', () => {
+    expect(
+      [1, 4].map((m) =>
+        ['routine', 'prompt', 'immediate'].map((l) => laneSlots(l as RequestLane, m)),
+      ),
+    ).toEqual([
+      [1, 1, 2],
+      [3, 4, 5],
+    ]);
+  });
+
+  it('routine work overlaps its latency; starts stay paced; a minute sample never waits for it', async () => {
+    // 300 / min (starts ≥ 200 ms apart), Spot answers in ~450 ms (measured 2026-12-01).
+    const h = harness((u) => (u.includes('futures') ? 400 : 450), undefined, {
+      requestsPerMinute: 300,
+      maxInFlight: 4,
+    });
+    const spot = Array.from({ length: 120 }, (_, i) => h.get(`spot/kline/${i}`, 'routine'));
+    let tick: Promise<{ queuedAt: number; startedAt: number }> | null = null;
+    setTimeout(() => (tick = h.get('futures/tick', 'prompt')), 10_100);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const done = await Promise.all(spot);
+    const t = await tick!;
+    expect(done.every((r) => r.ok)).toBe(true);
+    expect(Math.min(...gaps(h.sent))).toBeGreaterThanOrEqual(200);
+    // 120 requests of 450 ms: one at a time would take 54 s; overlapped, about the pacing (24 s).
+    expect(Math.max(...done.map((r) => r.doneAt)) - T0).toBeLessThan(26_000);
+    expect(h.peak.all).toBeLessThanOrEqual(4);
+    // The sample waits for the pacing only: a slot is kept free for it.
+    expect(t.startedAt - t.queuedAt).toBeLessThanOrEqual(200);
   });
 });

@@ -269,11 +269,12 @@ inside a minute (a future stop / target study needs the trades themselves; not i
 09:25 UTC). Futures is sampled by its own 1-minute cron on the `prompt` lane. Spot candles were fetched
 only by the 15-minute job, and each pair at most every `LBANK_SYNC_INTERVAL_MINUTES` = 60 (sooner only
 while a reference was pending), so a pair's data-through moved in hourly steps and the oldest open
-window was 0–75 min behind (ADR-0013 measured ~60–75 min). A pair fetched by the 08:45 UTC run is
-through 08:44–08:45 until its next due run at ~09:45: 41 min behind at 09:25. That is the code path;
-the production run records for that instant are read with
-`observation:cadence --at 2026-11-30T09:25:00Z` (the per-pair "through at" column reconstructs each
-open window's data-through then, from when its candles were stored).
+window was 0–75 min behind (ADR-0013 measured ~60–75 min). Measured on production (2026-12-01, run
+records and candle storage times): at 09:25 UTC, 18 open pairs were through 08:44, stored by the
+08:45:00.044 scheduled run; 67 were through ~09:08 (a follow-up run); 2 had no candles (LBank 10008
+since 25 / 26 Nov). Futures had polled at 09:25:00.478. The 09:45:00.031 run fetched none of the 18:
+13 ms short of 60 min since 08:45:00.044, so they waited for 10:00:00.027 (75 min). The interval is
+now compared in whole minutes. `observation:cadence --at <ISO>` reconstructs such an instant.
 
 **Minute cycle** (`LBANK_SPOT_MINUTE_CRON`, `7 * * * * *`: 7 s past each minute, after the minute
 that just closed is final under the 5 s closed-bar margin, judged by LBank's own server time in the
@@ -313,6 +314,13 @@ zero-volume candles; gaps, coverage counters, `[start, end)`, FINAL eligibility 
 (`…:MM:00–02`). Right after a cycle they differ by about 0–2 s; just before the next cycle finishes,
 by about 60–70 s (one minute + 5 s margin + 2 s offset + the cycle's own time). More than that means
 Spot is a cycle or more behind; the page shows the remaining lag as closed minutes not yet fetched.
+
+**Requests in flight** (`LBANK_MAX_IN_FLIGHT`, default 1; production 4). Measured after the first
+deploy (2026-12-01 08:50–08:55, 113 open pairs, 300 / min): one request at a time took ~0.45 s each,
+so a 45 s cycle sent only ~100 requests (92–105) and deferred 20–41 pairs; with the cron a few ms
+early, every pair was also skipped every other minute (fixed above). With N > 1 the client lets
+`routine` work use N − 1 slots (one stays free for the Futures sample; `immediate` may take one more)
+and the cycle advances N − 1 pairs in parallel; starts stay paced by `LBANK_REQUESTS_PER_MINUTE`.
 
 **Capacity** (`sustainableCadenceMinutes`): a one-minute cadence needs about one candle request per
 active pair per minute plus the trade pages of that minute's candidates. With P open pairs:
