@@ -24,7 +24,9 @@ import {
  *  3. Futures: every point requested at or after the start and received before the end and by the
  *     stored data-through; the series' highest and lowest observed prices (earliest receipt on ties)
  *     and its latest receipt are the stored ones.
- *  4. Both: the chart's time to observed high is the value the table and Details serve.
+ *  4. Both: the chart's time to observed high is the value the table and Details serve, and each
+ *     venue's time to high / low (the summary) is its highest / lowest marker's time after t = 0
+ *     (the readout of a selected marker); a Spot extreme's minute is drawn from verified trades.
  *  5. Context: partial start minutes whose candle reaches beyond the verified extremes (it holds
  *     trades from before t = 0); points by kind (verified trade, candle close, no trade).
  *
@@ -126,6 +128,27 @@ function spotProblems(v: PricePathView, o: Obs): { problems: string[]; pending: 
     if (x && at !== null && x.fromStartMs !== at - start)
       out.push(`${name} time from start is not at − start`);
   }
+  for (const [name, x, tt] of [
+    ['high', s.highest, s.timeToHigh],
+    ['low', s.lowest, s.timeToLow],
+  ] as const)
+    if (x && tt.status === 'AVAILABLE' && tt.ms !== x.fromStartMs)
+      out.push(`time to ${name} ${tt.ms} ms ≠ the ${name} marker's ${x.fromStartMs} ms`);
+  // An extreme is a verified trade inside a drawn minute, so that minute's point is the price of
+  // its last verified trade: a candle close or a no-trade point there contradicts the extreme.
+  for (const [name, x] of [
+    ['highest', s.highest],
+    ['lowest', s.lowest],
+  ] as const) {
+    const at = ms(x?.at);
+    const k = at === null ? undefined : L.kinds[Math.floor((at - L.m0) / MIN)];
+    if (k !== MINUTE_KIND.close && k !== MINUTE_KIND.quiet) continue;
+    if (o.reasons.includes(OBS_REASON.verificationPending)) pending = true;
+    else
+      out.push(
+        `${name} trade's minute is drawn as ${k === MINUTE_KIND.close ? 'a candle close' : 'a minute without trades'}`,
+      );
+  }
   if (s.highest && s.lowest) {
     const beyond = vals.filter(
       (x) => new D(x.p).gt(s.highest!.price) || new D(x.p).lt(s.lowest!.price),
@@ -180,6 +203,12 @@ function futuresProblems(v: PricePathView): string[] {
     out.push(
       `series lowest ${lo.p} at ${new Date(lo.t).toISOString()} ≠ stored ${f.lowest?.price ?? '—'} at ${f.lowest?.at ?? '—'}`,
     );
+  for (const [name, x, tt] of [
+    ['high', f.highest, f.timeToHigh],
+    ['low', f.lowest, f.timeToLow],
+  ] as const)
+    if (x && tt.status === 'AVAILABLE' && tt.ms !== x.fromStartMs)
+      out.push(`time to ${name} ${tt.ms} ms ≠ the ${name} marker's ${x.fromStartMs} ms`);
   const last = pts.at(-1)!;
   if (through !== null && last.t !== through)
     out.push(

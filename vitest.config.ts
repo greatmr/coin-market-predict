@@ -8,8 +8,12 @@ const plugins = [swc.vite({ module: { type: "es6" } })];
 export default defineConfig({
   test: {
     projects: [
-      // Unit tests sit next to the code (`src/**/*.spec.ts`): pure logic, no database, no network.
-      { plugins, test: { name: "unit", include: ["src/**/*.spec.ts"], environment: "node" } },
+      // Unit tests sit next to the code (`src/**/*.spec.ts`, and the dashboard's pure modules in
+      // `front/src/**/*.spec.ts`): pure logic, no database, no network.
+      {
+        plugins,
+        test: { name: "unit", include: ["src/**/*.spec.ts", "front/src/**/*.spec.ts"], environment: "node" },
+      },
       {
         plugins,
         test: {

@@ -409,7 +409,25 @@ nothing is collected for it.
   are the stored returns; time to high is § 5a's value, time to low the same measure for the lowest.
   The order is the stored Spot order (`SAME_MS` = unresolved) and, for Futures, the order of our
   observations (labelled "observed"; the market's order between two observations is not known).
-  An extreme outside the visible time range is a small edge chip that brings it into view.
+  An extreme outside the visible time range is a small edge chip that brings it into view. Each
+  marker is a dot at its exact time and price, ▲ above a high and ▼ below a low (so they never cover
+  the line there) with the stored %.
+- **The readout names what it reads** (amended 2026-12-01, after BLESS, NIL and CASHCAT arrows were
+  read against a different number above the chart). The line above each chart is either **one
+  plotted point**, "Hovered minute close" (Spot: the minute, then "last verified trade" with its
+  time, "LBank candle close" or "no trade (previous close)") or "Hovered observed quote" (Futures:
+  received and sent times, what sent the request), "Latest …" with no crosshair, each with its own
+  price and its % against the venue's reference computed exactly as the stored returns (so a point at
+  an extreme's price shows the extreme's %); **or a stored marker**: pointing at a marker, Tab-focusing
+  it, clicking or tapping it (it stays selected until clicked again, Esc or a click elsewhere), its
+  edge chip or a % in the summary shows "▲ Highest verified trade" (etc.), the stored price, the
+  stored %, the exact trade or receipt time and the time after t = 0, i.e. what the summary shows. A
+  plotted point that is a marker itself (the Spot reference trade, a Futures observation that is the
+  reference, highest or lowest) reads as that marker, and a Spot minute whose last verified trade is
+  the extreme says so. A Spot extreme is one trade inside its minute, so the minute's close (the
+  plotted point) is usually below a high and above a low: the examples were a hovered minute close or
+  another observed quote, never a wrong extreme (`docs/adr/0016-price-path-charts.md`, second
+  amendment).
 - **Navigation.** Wheel or pinch zooms at the pointer, drag or a sideways swipe pans, the − + ‹ ›
   buttons and the keyboard (Shift + arrows pan, + − zoom, 0 fits, arrows step between observations)
   do the same; **Fit whole window** (or a double click) returns to the full available timeline. The
@@ -432,7 +450,9 @@ nothing is collected for it.
   (or fitted) it follows new data.
 - **Check** (read-only): `observation:path-check` reads every event's path and reports coverage (both,
   Spot only, Futures only, neither, with reasons), point kinds, and any disagreement between a drawn
-  series and the stored reference, highest, lowest, times or data-through (exit 1);
+  series and the stored reference, highest, lowest, times or data-through, between a venue's time to
+  high / low and its marker's time after t = 0, or a Spot extreme whose minute is drawn as a candle
+  close or a minute without trades (exit 1);
   `observation:path --id <observation> | --latest` prints one event's chart data. Production of
   2026-12-01 12:08 UTC (389 events, every window still open): both 288, Spot only 93 (no Futures
   contract), Futures only 4 and neither 4 (LBank answers 10008 for the Spot pair); no disagreement;

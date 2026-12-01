@@ -6,9 +6,11 @@
 // the new tail while what it holds is unchanged), keeps the user's zoom and position, and follows new
 // data while its right edge is at the latest data.
 import {
+  type Dispatch,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
+  type SetStateAction,
   useCallback,
   useEffect,
   useMemo,
@@ -32,6 +34,7 @@ import {
   SPOT_PATH_TEXT,
   STATUS,
 } from './labels';
+import { type MarkKind, type Readout, pctVsRef, readoutOf } from './readout';
 import type {
   FuturesPath,
   ObservationRow,
@@ -120,10 +123,13 @@ function stepDecimals(step: number): number {
 const tickText = (v: number, dp: number) =>
   v.toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
 
-/** % against the venue's reference, for the readout only (stored extremes carry their own %). */
+/**
+ * A plotted point's % against the venue's reference (stored extremes carry their own %): exact, as
+ * the stored percentages are computed, so a point at an extreme's price reads the extreme's %.
+ */
 function vsRef(price: string, ref: string | null | undefined): string {
-  const r = ref ? Number(ref) : 0;
-  return r > 0 ? fmtPct((Number(price) / r - 1) * 100) : '';
+  const pct = ref ? pctVsRef(price, ref) : null;
+  return pct === null ? '' : fmtPct(pct);
 }
 
 // ── The refresh protocol (same hash as the server's price-path.ts) ───────────────────────────
@@ -357,70 +363,65 @@ function polylines(
 
 // ── Markers ──────────────────────────────────────────────────────────────────────────────────
 
-type MarkKind = 'ref' | 'high' | 'low';
+type VenueKey = 'spot' | 'futures';
+/** A stored reference / highest / lowest, exactly as the summary states it. */
 interface Mark {
+  /** "spot:high", "futures:ref", … */
+  id: string;
+  venue: VenueKey;
   kind: MarkKind;
+  /** Spot: the trade's time; Futures: our receipt of the observation. */
   t: number;
   price: string;
+  /** The stored % against the venue's reference; null for the reference itself. */
+  pct: string | null;
+  fromStartMs: number;
   /** The short label: "ref", "+45.8%", "−13.0%". */
   label: string;
 }
 
+const markId = (venue: VenueKey, kind: MarkKind) => `${venue}:${kind}`;
+
+function mark(
+  venue: VenueKey,
+  kind: MarkKind,
+  x: { at: string; price: string; fromStartMs: number; pct?: string | null },
+): Mark {
+  const pct = kind === 'ref' ? null : (x.pct ?? null);
+  return {
+    id: markId(venue, kind),
+    venue,
+    kind,
+    t: Date.parse(x.at),
+    price: x.price,
+    pct,
+    fromStartMs: x.fromStartMs,
+    label: kind === 'ref' ? 'ref' : fmtPct(pct),
+  };
+}
+
 function spotMarks(s: SpotPath): Mark[] {
   const out: Mark[] = [];
-  if (s.reference)
-    out.push({
-      kind: 'ref',
-      t: Date.parse(s.reference.at),
-      price: s.reference.price,
-      label: 'ref',
-    });
+  if (s.reference) out.push(mark('spot', 'ref', s.reference));
   // A high or low that is the reference trade itself is the reference's ring.
   if (s.highest && s.highest.tradeId !== s.reference?.tradeId)
-    out.push({
-      kind: 'high',
-      t: Date.parse(s.highest.at),
-      price: s.highest.price,
-      label: fmtPct(s.highest.pct),
-    });
+    out.push(mark('spot', 'high', s.highest));
   if (
     s.lowest &&
     s.lowest.tradeId !== s.reference?.tradeId &&
     s.lowest.tradeId !== s.highest?.tradeId
   )
-    out.push({
-      kind: 'low',
-      t: Date.parse(s.lowest.at),
-      price: s.lowest.price,
-      label: fmtPct(s.lowest.pct),
-    });
+    out.push(mark('spot', 'low', s.lowest));
   return out;
 }
 
 function futuresMarks(f: FuturesPath): Mark[] {
   const out: Mark[] = [];
-  if (f.reference)
-    out.push({
-      kind: 'ref',
-      t: Date.parse(f.reference.at),
-      price: f.reference.price,
-      label: 'ref',
-    });
+  if (f.reference) out.push(mark('futures', 'ref', f.reference));
   const isRef = (at: string) => at === f.reference?.at;
-  if (f.highest && !isRef(f.highest.at))
-    out.push({
-      kind: 'high',
-      t: Date.parse(f.highest.at),
-      price: f.highest.price,
-      label: fmtPct(f.highest.pct),
-    });
+  if (f.highest && !isRef(f.highest.at)) out.push(mark('futures', 'high', f.highest));
   if (f.lowest && !isRef(f.lowest.at) && f.lowest.at !== f.highest?.at)
-    out.push({
-      kind: 'low',
-      t: Date.parse(f.lowest.at),
-      price: f.lowest.price,
-      label: fmtPct(f.lowest.pct),
-    });
+    out.push(mark('futures', 'low', f.lowest));
   return out;
 }
 
@@ -481,37 +482,71 @@ interface View {
   to: number;
 }
 
+/** The crosshair: a time, and the marker it is on (pointed at, focused or stepped to), if any. */
+interface Hover {
+  t: number;
+  mark: string | null;
+}
+
 interface StageProps {
   path: PricePath;
   spot: Series | null;
   futures: Series | null;
+  marks: Mark[];
   view: View;
   domain: View;
   /** Applies a change to the latest view (so a burst of wheel events composes). */
   updateView: (fn: (v: View) => View) => void;
-  hover: number | null;
-  setHover: (t: number | null) => void;
+  hover: Hover | null;
+  setHover: Dispatch<SetStateAction<Hover | null>>;
+  /** A marker selected by a click or tap, Enter, its off-view chip or the summary. */
+  pinned: string | null;
+  setPinned: Dispatch<SetStateAction<string | null>>;
+  /** Selects a marker and brings it into view. */
+  pick: (id: string) => void;
+  /** The crosshair's time: the pointer (or keyboard), else the selected marker. */
+  cross: number | null;
 }
 
-function Stage({ path, spot, futures, view, domain, updateView, hover, setHover }: StageProps) {
+/** The marker an event target belongs to. */
+function markUnder(target: EventTarget | null, marks: Mark[]): Mark | null {
+  const el = target instanceof Element ? target.closest('[data-mark]') : null;
+  const id = el?.getAttribute('data-mark');
+  return id ? (marks.find((m) => m.id === id) ?? null) : null;
+}
+
+function Stage({
+  path,
+  spot,
+  futures,
+  marks,
+  view,
+  domain,
+  updateView,
+  hover,
+  setHover,
+  pinned,
+  setPinned,
+  pick,
+  cross,
+}: StageProps) {
   const [boxRef, w] = useWidth<HTMLDivElement>();
   const start = Date.parse(path.window!.start);
   const end = Date.parse(path.window!.end);
   const narrow = w > 0 && w < 600;
-  const sMarks = useMemo(() => spotMarks(path.spot), [path.spot]);
-  const fMarks = useMemo(() => futuresMarks(path.futures), [path.futures]);
   const panels: Panel[] = [];
-  for (const [key, series, marks, venue] of [
-    ['spot', spot, sMarks, path.spot.available],
-    ['futures', futures, fMarks, path.futures.available],
+  for (const [key, series, venue] of [
+    ['spot', spot, path.spot.available],
+    ['futures', futures, path.futures.available],
   ] as const) {
     if (!venue) continue;
-    const r = yRange(series, marks, view.from, view.to) ?? [0, 1];
+    const own = marks.filter((m) => m.venue === key);
+    const r = yRange(series, own, view.from, view.to) ?? [0, 1];
     const ticks = niceTicks(r[0], r[1], narrow ? 3 : 4);
     panels.push({
       key,
       series,
-      marks,
+      marks: own,
       lo: r[0],
       hi: r[1],
       ticks,
@@ -538,7 +573,14 @@ function Stage({ path, spot, futures, view, domain, updateView, hover, setHover 
   const plotW = fx.w - fx.left - fx.right;
 
   // Drag to pan, wheel / pinch to zoom at the pointer, swipe sideways to pan.
-  const drag = useRef<{ id: number; x: number; v: View; moved: boolean } | null>(null);
+  const drag = useRef<{
+    id: number;
+    x: number;
+    v: View;
+    moved: boolean;
+    /** The marker the press began on: a click on it selects it. */
+    mark: string | null;
+  } | null>(null);
   const pinch = useRef(new Map<number, number>());
   const pinch0 = useRef<{ d: number; v: View; mid: number } | null>(null);
   const fxRef = useRef(fx);
@@ -587,6 +629,12 @@ function Stage({ path, spot, futures, view, domain, updateView, hover, setHover 
     return () => el.removeEventListener('wheel', onWheel);
   }, [boxRef, panByPx, zoomAtFrac]);
 
+  /** Moves the crosshair (same object while unchanged, so a still pointer re-renders nothing). */
+  const hoverTo = useCallback(
+    (t: number | null, mark: string | null = null) =>
+      setHover((h) => (t === null ? null : h && h.t === t && h.mark === mark ? h : { t, mark })),
+    [setHover],
+  );
   /** Pointer x in the panels' own coordinates (inside the stage's border). */
   const localX = (e: ReactPointerEvent<HTMLDivElement>) =>
     e.clientX - e.currentTarget.getBoundingClientRect().left - e.currentTarget.clientLeft;
@@ -616,7 +664,8 @@ function Stage({ path, spot, futures, view, domain, updateView, hover, setHover 
       return;
     }
     if (e.button !== 0) return;
-    drag.current = { id: e.pointerId, x, v: view, moved: false };
+    const m = markUnder(e.target, marks);
+    drag.current = { id: e.pointerId, x, v: view, moved: false, mark: m?.id ?? null };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -642,7 +691,10 @@ function Stage({ path, spot, futures, view, domain, updateView, hover, setHover 
         return;
       }
     }
-    setHover(inPlot(x) ? snap(tOf(fx, x)) : null);
+    // On a marker the readout is that marker's stored values, at its exact time.
+    const m = d ? null : markUnder(e.target, marks);
+    if (m) hoverTo(m.t, m.id);
+    else hoverTo(inPlot(x) ? snap(tOf(fx, x)) : null);
   };
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     pinch.current.delete(e.pointerId);
@@ -650,21 +702,29 @@ function Stage({ path, spot, futures, view, domain, updateView, hover, setHover 
     const d = drag.current;
     if (d && d.id === e.pointerId) {
       drag.current = null;
-      if (!d.moved) {
+      if (d.moved) return;
+      // A click or tap on a marker selects it (again: clears it); elsewhere it clears the selection.
+      const m = d.mark ? marks.find((x) => x.id === d.mark) : undefined;
+      if (m) {
+        setPinned((p) => (p === m.id ? null : m.id));
+        hoverTo(m.t, m.id);
+      } else {
+        setPinned(null);
         const x = localX(e);
-        setHover(inPlot(x) ? snap(tOf(fx, x)) : null);
+        hoverTo(inPlot(x) ? snap(tOf(fx, x)) : null);
       }
     }
   };
-  // Keyboard: ← → step between points, Shift+← → pan, + − zoom, 0 fit, Esc clears.
+  // Keyboard: ← → step between points and markers, Shift+← → pan, + − zoom, 0 fit, Enter selects
+  // the marker under the crosshair, Esc clears the crosshair, then the selection.
   const stops = useMemo(() => {
-    const all: number[] = [];
+    const all: number[] = marks.map((m) => m.t);
     for (const sr of [spot, futures]) if (sr) for (const x of sr.t) all.push(x);
     return [...new Set(all)].sort((a, b) => a - b);
-  }, [spot, futures]);
+  }, [spot, futures, marks]);
   const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const span = view.to - view.from;
-    const at = hover ?? (view.from + view.to) / 2;
+    const at = cross ?? (view.from + view.to) / 2;
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       e.preventDefault();
       const dir = e.key === 'ArrowRight' ? 1 : -1;
@@ -675,7 +735,7 @@ function Stage({ path, spot, futures, view, domain, updateView, hover, setHover 
       const i = lowerBound(Float64Array.from(stops), at + dir);
       const next = dir > 0 ? stops[i] : stops[i - 1];
       if (next === undefined) return;
-      setHover(next);
+      hoverTo(next, marks.find((m) => m.t === next)?.id ?? null);
       if (next < view.from || next > view.to)
         setView({ from: next - span / 2, to: next + span / 2 });
     } else if (e.key === '+' || e.key === '=') {
@@ -687,9 +747,16 @@ function Stage({ path, spot, futures, view, domain, updateView, hover, setHover 
     } else if (e.key === '0' || e.key === 'Home') {
       e.preventDefault();
       setView(domain);
-    } else if (e.key === 'Escape' && hover !== null) {
+    } else if ((e.key === 'Enter' || e.key === ' ') && hover?.mark) {
       e.preventDefault();
-      setHover(null);
+      const id = hover.mark;
+      setPinned((p) => (p === id ? null : id));
+    } else if (e.key === 'Escape' && (hover !== null || pinned !== null)) {
+      // Consumed here, so the dialog stays open.
+      e.preventDefault();
+      e.stopPropagation();
+      if (hover !== null) setHover(null);
+      else setPinned(null);
     }
   };
 
@@ -712,7 +779,7 @@ function Stage({ path, spot, futures, view, domain, updateView, hover, setHover 
         className="pc-stage"
         data-view={`${Math.round(view.from)}:${Math.round(view.to)}`}
         role="group"
-        aria-label="Price charts. Scroll or pinch to zoom, drag to pan; with the keyboard: arrow keys step between observations, Shift and an arrow pans, plus and minus zoom, 0 fits the whole window."
+        aria-label="Price charts. Scroll or pinch to zoom, drag to pan; point at, tap or Tab to a reference, highest or lowest marker to read its stored value. Keyboard: arrow keys step between observations and markers, Enter selects the marker under the crosshair, Shift and an arrow pans, plus and minus zoom, 0 fits the whole window."
         tabIndex={0}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -732,12 +799,15 @@ function Stage({ path, spot, futures, view, domain, updateView, hover, setHover 
                 fx={fx}
                 xTicks={xTicks}
                 hover={hover}
+                cross={cross}
+                pinned={pinned}
+                setHover={setHover}
+                pick={pick}
                 start={start}
                 end={end}
-                setView={setView}
               />
             ))}
-            <TimeAxis fx={fx} ticks={xTicks} start={start} multiDay={multiDay} hover={hover} />
+            <TimeAxis fx={fx} ticks={xTicks} start={start} multiDay={multiDay} cross={cross} />
           </>
         ) : null}
       </div>
@@ -750,13 +820,28 @@ interface PanelProps {
   panel: Panel;
   fx: XFrame;
   xTicks: number[];
-  hover: number | null;
+  hover: Hover | null;
+  cross: number | null;
+  pinned: string | null;
+  setHover: Dispatch<SetStateAction<Hover | null>>;
+  pick: (id: string) => void;
   start: number;
   end: number;
-  setView: (v: View) => void;
 }
 
-function PanelView({ path, panel: p, fx, xTicks, hover, start, end, setView }: PanelProps) {
+function PanelView({
+  path,
+  panel: p,
+  fx,
+  xTicks,
+  hover,
+  cross,
+  pinned,
+  setHover,
+  pick,
+  start,
+  end,
+}: PanelProps) {
   const top = 10;
   const bottom = p.height - 6;
   const fy = (v: number) => top + (1 - (v - p.lo) / (p.hi - p.lo)) * (bottom - top);
@@ -786,34 +871,52 @@ function PanelView({ path, panel: p, fx, xTicks, hover, start, end, setView }: P
     .join(' ');
   const gaps = isSpot ? path.spot.gaps : path.futures.gaps;
   const refPrice = venue.reference ? Number(venue.reference.price) : null;
-  // The readout follows the pointer to this venue's nearest point (each states its own time).
+  // This venue's plotted point nearest the crosshair (each readout states its own time).
   const hoverIdx = useMemo(() => {
-    if (hover === null || !sr || !sr.t.length) return null;
-    const i = Math.min(sr.t.length - 1, lowerBound(sr.t, hover));
-    return i > 0 && Math.abs(sr.t[i - 1]! - hover) <= Math.abs(sr.t[i]! - hover) ? i - 1 : i;
-  }, [hover, sr]);
-  const hx = hover !== null ? xOf(fx, hover) : null;
+    if (cross === null || !sr || !sr.t.length) return null;
+    const i = Math.min(sr.t.length - 1, lowerBound(sr.t, cross));
+    return i > 0 && Math.abs(sr.t[i - 1]! - cross) <= Math.abs(sr.t[i]! - cross) ? i - 1 : i;
+  }, [cross, sr]);
+  const ownKind = (id: string | null | undefined): MarkKind | null =>
+    id?.startsWith(`${p.key}:`) ? (id.slice(p.key.length + 1) as MarkKind) : null;
+  // A marker pointed at, focused or stepped to wins; with no pointer, the selected one.
+  const readout = readoutOf(
+    p.key,
+    sr,
+    p.marks,
+    hover ? ownKind(hover.mark) : ownKind(pinned),
+    hoverIdx,
+  );
+  const activeId = readout.type === 'mark' ? markId(p.key, readout.kind) : null;
+  const pointIdx =
+    (readout.type === 'spot-minute' || readout.type === 'futures-quote') && !readout.latest
+      ? readout.index
+      : null;
+  const hx = cross !== null ? xOf(fx, cross) : null;
   const plotRight = fx.w - fx.right;
   const clip = `pcclip-${p.key}`;
   const inX = (t: number) => t >= fx.from && t <= fx.to;
   const offLeft = p.marks.filter((m) => m.t < fx.from);
   const offRight = p.marks.filter((m) => m.t > fx.to);
-  const goTo = (t: number) => {
-    const span = fx.to - fx.from;
-    setView({ from: t - span / 2, to: t + span / 2 });
-  };
   return (
     <div className={`pc-panel ${p.key}`}>
-      <Legend path={path} venueKey={p.key} series={sr} idx={hoverIdx} left={fx.left}>
+      <Legend
+        path={path}
+        venueKey={p.key}
+        readout={readout}
+        marks={p.marks}
+        series={sr}
+        left={fx.left}
+      >
         {[...offLeft, ...offRight].map((m) => {
           const right = m.t > fx.to;
           return (
             <button
               key={`${right ? 'r' : 'l'}${m.kind}`}
               type="button"
-              className="pc-off"
-              title={`${markName(m.kind, isSpot)} at ${relExact(m.t - start)}, outside this view: show it`}
-              onClick={() => goTo(m.t)}
+              className={`pc-off${pinned === m.id ? ' on' : ''}`}
+              title={`${markName(m.kind, isSpot)} at ${relExact(m.fromStartMs)}, outside this view: show it`}
+              onClick={() => pick(m.id)}
             >
               {right ? `${glyph(m.kind)} ${m.label} ›` : `‹ ${glyph(m.kind)} ${m.label}`}
             </button>
@@ -825,7 +928,7 @@ function PanelView({ path, panel: p, fx, xTicks, hover, start, end, setView }: P
         width={fx.w}
         height={p.height}
         viewBox={`0 0 ${fx.w} ${p.height}`}
-        role="img"
+        role="group"
         aria-label={`${isSpot ? 'LBank Spot' : 'LBank Futures'} price from t = 0`}
       >
         <defs>
@@ -920,6 +1023,15 @@ function PanelView({ path, panel: p, fx, xTicks, hover, start, end, setView }: P
             y2={bottom}
           />
         ) : null}
+        {hx !== null ? <line className="pc-cross" x1={hx} x2={hx} y1={top} y2={bottom} /> : null}
+        {pointIdx !== null && sr ? (
+          <circle
+            className={`pc-hover-dot ${p.key}`}
+            cx={xOf(fx, sr.t[pointIdx]!)}
+            cy={fy(sr.y[pointIdx]!)}
+            r={4}
+          />
+        ) : null}
         {p.marks
           .filter((m) => inX(m.t))
           .map((m) => (
@@ -929,17 +1041,14 @@ function PanelView({ path, panel: p, fx, xTicks, hover, start, end, setView }: P
               x={xOf(fx, m.t)}
               y={fy(Number(m.price))}
               right={xOf(fx, m.t) > plotRight - 70}
+              active={activeId === m.id}
+              pinned={pinned === m.id}
+              onFocus={() =>
+                setHover((h) => (h && h.t === m.t && h.mark === m.id ? h : { t: m.t, mark: m.id }))
+              }
+              onBlur={() => setHover((h) => (h?.mark === m.id ? null : h))}
             />
           ))}
-        {hx !== null ? <line className="pc-cross" x1={hx} x2={hx} y1={top} y2={bottom} /> : null}
-        {hoverIdx !== null && sr ? (
-          <circle
-            className={`pc-hover-dot ${p.key}`}
-            cx={xOf(fx, sr.t[hoverIdx]!)}
-            cy={fy(sr.y[hoverIdx]!)}
-            r={4}
-          />
-        ) : null}
       </svg>
     </div>
   );
@@ -959,79 +1068,157 @@ const markName = (k: MarkKind, spot: boolean) =>
         ? 'Lowest verified trade'
         : 'Lowest observed quote';
 
-function MarkGlyph({ m, x, y, right }: { m: Mark; x: number; y: number; right: boolean }) {
+/**
+ * A stored marker: the dot is the exact time and price; ▲ / ▼ sit beside it (so they never cover
+ * the line at the extreme) with the stored %. Pointing at it, focusing it or selecting it makes the
+ * readout show these stored values.
+ */
+function MarkGlyph({
+  m,
+  x,
+  y,
+  right,
+  active,
+  pinned,
+  onFocus,
+  onBlur,
+}: {
+  m: Mark;
+  x: number;
+  y: number;
+  right: boolean;
+  active: boolean;
+  pinned: boolean;
+  onFocus: () => void;
+  onBlur: () => void;
+}) {
+  const spot = m.venue === 'spot';
   const shape =
     m.kind === 'ref' ? (
       <circle className="pc-mark ref" cx={x} cy={y} r={5} />
     ) : m.kind === 'high' ? (
-      <path
-        className="pc-mark"
-        d={`M${x} ${y - 6.5} L${x + 6} ${y + 3.5} L${x - 6} ${y + 3.5} Z`}
-      />
+      <path className="pc-mark" d={`M${x} ${y - 16} L${x + 5.5} ${y - 6} L${x - 5.5} ${y - 6} Z`} />
     ) : (
-      <path
-        className="pc-mark"
-        d={`M${x} ${y + 6.5} L${x + 6} ${y - 3.5} L${x - 6} ${y - 3.5} Z`}
-      />
+      <path className="pc-mark" d={`M${x} ${y + 16} L${x + 5.5} ${y + 6} L${x - 5.5} ${y + 6} Z`} />
     );
-  if (m.kind === 'ref') return shape;
+  const what = `${markName(m.kind, spot)} ${m.price}${m.pct !== null ? `, ${fmtPct(m.pct)}` : ''}, ${spot ? 'traded' : 'received'} ${clockExact(m.t, true)}, ${relExact(m.fromStartMs)} after t = 0`;
   return (
-    <g>
+    <g
+      className={`pc-mark-g${active ? ' active' : ''}${pinned ? ' pinned' : ''}`}
+      data-mark={m.id}
+      data-t={m.t}
+      data-price={m.price}
+      tabIndex={0}
+      role="button"
+      aria-pressed={pinned}
+      aria-label={what}
+      onFocus={onFocus}
+      onBlur={onBlur}
+    >
+      <circle className="pc-mark-hit" cx={x} cy={y} r={12} />
+      {active || pinned ? (
+        <circle className="pc-mark-ring" cx={x} cy={y} r={m.kind === 'ref' ? 8.5 : 6.5} />
+      ) : null}
       {shape}
-      <text
-        className="pc-mark-label"
-        x={x + (right ? -9 : 9)}
-        y={m.kind === 'high' ? y - 4 : y + 12}
-        textAnchor={right ? 'end' : 'start'}
-      >
-        {m.label}
-      </text>
+      {m.kind === 'ref' ? null : (
+        <>
+          <circle className="pc-mark-dot" cx={x} cy={y} r={2.6} />
+          <text
+            className="pc-mark-label"
+            x={x + (right ? -9 : 9)}
+            y={m.kind === 'high' ? y - 7 : y + 16}
+            textAnchor={right ? 'end' : 'start'}
+          >
+            {m.label}
+          </text>
+        </>
+      )}
     </g>
   );
 }
 
-/** The value line inside a panel: the hovered point, else the latest. */
+/**
+ * The readout line above a panel: either a stored marker (the values the summary shows) or one
+ * plotted point, named as such ("Hovered minute close", "Hovered observed quote"; "Latest …" with
+ * no crosshair), each with its own time and price.
+ */
 function Legend({
   path,
   venueKey,
+  readout: r,
+  marks,
   series: sr,
-  idx,
   left,
   children,
 }: {
   path: PricePath;
-  venueKey: 'spot' | 'futures';
+  venueKey: VenueKey;
+  readout: Readout;
+  marks: Mark[];
   series: Series | null;
-  idx: number | null;
   left: number;
   /** Chips for markers outside the visible time range (kept off the plot). */
   children?: ReactNode;
 }) {
   const isSpot = venueKey === 'spot';
-  const venue = isSpot ? path.spot : path.futures;
-  const ref = venue.reference?.price;
-  const i = idx ?? (sr && sr.t.length ? sr.t.length - 1 : null);
-  const what = (() => {
-    if (i === null || !sr) return null;
-    const k = sr.kind[i];
-    if (isSpot) {
-      if (k === 'R') return `reference trade ${clockExact(sr.t[i]!, false)}`;
-      const minute = `minute ${fmtClock(iso(sr.t[i]! - MIN))}–${fmtClock(iso(sr.t[i]!))}`;
-      if (k === 'V') return `${minute} · last verified trade ${clockExact(sr.extra[i]!, false)}`;
-      if (k === 'C') return `${minute} · candle close`;
-      return `${minute} · no trade (unchanged)`;
+  const ref = (isSpot ? path.spot : path.futures).reference?.price;
+  const source = (i: number | null) =>
+    i === null || !sr ? '' : (QUOTE_SOURCE_SHORT[SRC[sr.kind[i] ?? ''] ?? ''] ?? '');
+  let what = '';
+  let value: string | null = null;
+  let pct = '';
+  let detail = '';
+  if (r.type === 'mark') {
+    const m = marks.find((x) => x.kind === r.kind);
+    if (m) {
+      what = `${glyph(m.kind)} ${markName(m.kind, isSpot)}`;
+      value = m.price;
+      pct = m.pct !== null ? fmtPct(m.pct) : '';
+      const when = `${clockExact(m.t, false)} (t ${relExact(m.fromStartMs)})`;
+      if (isSpot) detail = `trade ${when}`;
+      else {
+        const sent =
+          m.kind === 'ref' && path.futures.reference
+            ? Date.parse(path.futures.reference.sentAt)
+            : r.index !== null && sr
+              ? sr.extra[r.index]!
+              : NaN;
+        detail = [
+          `received ${when}`,
+          Number.isFinite(sent) ? `sent ${clockExact(sent, false)}` : '',
+          source(r.index),
+        ]
+          .filter(Boolean)
+          .join(' · ');
+      }
     }
-    return `observed ${clockExact(sr.t[i]!, false)} · ${QUOTE_SOURCE_SHORT[SRC[k ?? 'T'] ?? 'TICK'] ?? ''}`;
-  })();
+  } else if (r.type === 'spot-minute' && sr) {
+    what = `${r.latest ? 'Latest' : 'Hovered'} minute close`;
+    value = sr.s[r.index]!;
+    pct = vsRef(value, ref);
+    const minute = `minute ${fmtClock(iso(r.from))}–${fmtClock(iso(r.to))}`;
+    detail =
+      r.source === 'LAST_VERIFIED_TRADE'
+        ? `${minute} · last verified trade ${clockExact(r.tradeAt!, false)}${r.isMark ? ` = the ${glyph(r.isMark)} ${markName(r.isMark, true).toLowerCase()}` : ''}`
+        : r.source === 'CANDLE_CLOSE'
+          ? `${minute} · LBank candle close`
+          : `${minute} · no trade (previous close)`;
+  } else if (r.type === 'futures-quote' && sr) {
+    what = `${r.latest ? 'Latest' : 'Hovered'} observed quote`;
+    value = sr.s[r.index]!;
+    pct = vsRef(value, ref);
+    detail = `received ${clockExact(r.receivedAt, false)} · sent ${clockExact(r.sentAt, false)} · ${source(r.index)}`;
+  }
   return (
     <div className="pc-legend" style={{ paddingLeft: left }}>
       <span className={`pc-key ${venueKey}`} aria-hidden="true" />
       <b>{isSpot ? 'Spot' : 'Futures'}</b>
-      {i !== null && sr ? (
+      {value !== null ? (
         <>
-          <span className="pc-legend-v mono">{sr.s[i]}</span>
-          {ref ? <span className="pc-legend-p">{vsRef(sr.s[i]!, ref)}</span> : null}
-          <span className="muted">{idx === null ? `latest · ${what}` : what}</span>
+          <span className={`pc-legend-what${r.type === 'mark' ? ' stored' : ''}`}>{what}</span>
+          <span className="pc-legend-v mono">{value}</span>
+          {pct ? <span className="pc-legend-p">{pct}</span> : null}
+          <span className="muted">{detail}</span>
         </>
       ) : (
         <span className="muted">no point in view</span>
@@ -1046,19 +1233,19 @@ function TimeAxis({
   ticks,
   start,
   multiDay,
-  hover,
+  cross,
 }: {
   fx: XFrame;
   ticks: number[];
   start: number;
   multiDay: boolean;
-  hover: number | null;
+  cross: number | null;
 }) {
   const h = 40;
   // Ticks less than a minute apart are labelled to the second.
   const fine = ticks.length > 1 && ticks[1]! - ticks[0]! < MIN;
-  const hx = hover !== null ? xOf(fx, hover) : null;
-  const tag = hover !== null ? `${relExact(hover - start)} · ${clockExact(hover, true)}` : '';
+  const hx = cross !== null ? xOf(fx, cross) : null;
+  const tag = cross !== null ? `${relExact(cross - start)} · ${clockExact(cross, true)}` : '';
   const tagW = tag.length * 6.4 + 14;
   const tagX = hx === null ? 0 : Math.max(fx.left, Math.min(fx.w - fx.right - tagW, hx - tagW / 2));
   return (
@@ -1166,11 +1353,37 @@ function futuresOrder(f: FuturesPath): { text: string; title: string } {
   };
 }
 
-function Summary({ path }: { path: PricePath }) {
-  const rows: Array<{ key: 'spot' | 'futures'; label: string; v: SpotPath | FuturesPath }> = [
+function Summary({
+  path,
+  marks,
+  pinned,
+  pick,
+}: {
+  path: PricePath;
+  marks: Mark[];
+  pinned: string | null;
+  pick: (id: string) => void;
+}) {
+  const rows: Array<{ key: VenueKey; label: string; v: SpotPath | FuturesPath }> = [
     { key: 'spot', label: 'Spot', v: path.spot },
     { key: 'futures', label: 'Futures', v: path.futures },
   ];
+  /** A stored value that selects its marker on the chart (when one is drawn for it). */
+  const onChart = (id: string, node: ReactNode) => {
+    const m = marks.find((x) => x.id === id);
+    if (!m) return node;
+    return (
+      <button
+        type="button"
+        className={`pc-pick${pinned === id ? ' on' : ''}`}
+        aria-pressed={pinned === id}
+        title={`Show on the chart: ${markName(m.kind, m.venue === 'spot')} ${m.price} at ${fmtExact(iso(m.t))}`}
+        onClick={() => pick(id)}
+      >
+        {node}
+      </button>
+    );
+  };
   return (
     <div className="pc-summary" role="table" aria-label="Reference, high, low and order per venue">
       <div className="pc-sum-row head" role="row">
@@ -1213,7 +1426,8 @@ function Summary({ path }: { path: PricePath }) {
             <span role="cell" title={hi.title}>
               {v.highest ? (
                 <>
-                  <b className="pc-up">{fmtPct(v.highest.pct)}</b> {hi.text}
+                  {onChart(markId(key, 'high'), <b className="pc-up">{fmtPct(v.highest.pct)}</b>)}{' '}
+                  {hi.text}
                 </>
               ) : (
                 '—'
@@ -1222,7 +1436,8 @@ function Summary({ path }: { path: PricePath }) {
             <span role="cell" title={lo.title}>
               {v.lowest ? (
                 <>
-                  <b className="pc-down">{fmtPct(v.lowest.pct)}</b> {lo.text}
+                  {onChart(markId(key, 'low'), <b className="pc-down">{fmtPct(v.lowest.pct)}</b>)}{' '}
+                  {lo.text}
                 </>
               ) : (
                 '—'
@@ -1333,8 +1548,18 @@ function Methodology({
             trades is shown.
           </li>
           <li>
-            Spot ● reference, ▲ highest and ▼ lowest: the stored verified trades at their exact
-            times (rules {s.rulesVersion}); a candle does not order its trades.
+            Spot ● reference, ▲ highest and ▼ lowest: the stored verified trades, each a dot at its
+            exact trade time and price (rules {s.rulesVersion}); a candle does not order its trades.
+            An extreme is one trade inside a minute while the line plots the minute’s close, so a
+            high usually stands above the line and a low below it.
+          </li>
+          <li>
+            The line above each chart names what it reads. “Hovered minute close” and “Hovered
+            observed quote” are the plotted point nearest the crosshair, with that point’s own time
+            and its % against the venue’s reference (exact, like the stored percentages); “Latest …”
+            is the newest point. Pointing at a marker, Tab-focusing it, clicking or tapping it, or
+            clicking a % in the summary reads the stored value instead (▲ / ▼ / ●, its price, the
+            stored %, its exact time and its time after t = 0), which is what the summary shows.
           </li>
           <li>
             Futures: each eligible observed quote (LBank’s lastPrice in the response to a request
@@ -1466,7 +1691,12 @@ function ChartView({ row }: { row: ObservationRow }) {
     [aFrom, aTo],
   );
   const [view, setViewState] = useState<View | null>(null);
-  const [hover, setHover] = useState<number | null>(null);
+  const [hover, setHover] = useState<Hover | null>(null);
+  const [pinned, setPinned] = useState<string | null>(null);
+  const marks = useMemo(
+    () => (path ? [...spotMarks(path.spot), ...futuresMarks(path.futures)] : []),
+    [path],
+  );
   // Following: the view's right edge is at the latest data, so new data scrolls it along.
   const follow = useRef(true);
   const prevTo = useRef<number | null>(null);
@@ -1483,6 +1713,22 @@ function ChartView({ row }: { row: ObservationRow }) {
     });
   }, []);
   const setView = useCallback((v: View) => updateView(() => v), [updateView]);
+  // Selects a marker (from the plot, its off-view chip or the summary) and brings it into view.
+  const pick = useCallback(
+    (id: string) => {
+      const m = marks.find((x) => x.id === id);
+      const d = domainRef.current;
+      if (!m || !d) return;
+      setPinned(id);
+      setHover(null);
+      updateView((v) =>
+        m.t >= v.from && m.t <= v.to
+          ? v
+          : clamp(m.t - (v.to - v.from) / 2, m.t + (v.to - v.from) / 2, d),
+      );
+    },
+    [marks, updateView],
+  );
   const dFrom = domain?.from ?? null;
   const dTo = domain?.to ?? null;
   useEffect(() => {
@@ -1518,8 +1764,9 @@ function ChartView({ row }: { row: ObservationRow }) {
   const day = Math.min(7, Math.floor((Math.min(now, end) - start) / 86_400_000) + 1);
   const isWhole = view.from <= domain.from + 1 && view.to >= domain.to - 1;
   const center = (view.from + view.to) / 2;
+  const cross = hover?.t ?? marks.find((m) => m.id === pinned)?.t ?? null;
   const zoom = (factor: number) => {
-    const at = hover ?? center;
+    const at = cross ?? center;
     updateView((v) => clamp(at - (at - v.from) * factor, at + (v.to - at) * factor, domain));
   };
   const pan = (frac: number) =>
@@ -1543,7 +1790,7 @@ function ChartView({ row }: { row: ObservationRow }) {
           {path.windowOpen ? `day ${day} of 7 · live` : 'window complete'}
         </span>
       </div>
-      <Summary path={path} />
+      <Summary path={path} marks={marks} pinned={pinned} pick={pick} />
       {path.spot.available || path.futures.available ? (
         <div className="pc-toolbar">
           <button
@@ -1602,11 +1849,16 @@ function ChartView({ row }: { row: ObservationRow }) {
           path={path}
           spot={spot}
           futures={futures}
+          marks={marks}
           view={view}
           domain={domain}
           updateView={updateView}
           hover={hover}
           setHover={setHover}
+          pinned={pinned}
+          setPinned={setPinned}
+          pick={pick}
+          cross={cross}
         />
       ) : (
         <p className="pc-missing">Neither venue has a stored price after t = 0 for this event.</p>

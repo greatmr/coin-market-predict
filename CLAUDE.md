@@ -84,7 +84,8 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   Futures price paths over its whole window (read-only `GET /api/observations/:id/path`,
   `PricePathService`, pure `price-path.ts`; `unless` / `have` for light live refreshes). Spot = one
   point per minute (last verified trade, else candle close; nothing before the reference minute);
-  Futures = the rule's eligible observed quotes; markers = stored values. Never a rule input;
+  Futures = the rule's eligible observed quotes; markers = stored values (selectable; the readout
+  names a hovered minute close / observed quote, never as an extreme). Never a rule input;
   `observation:path-check` audits it.
 - **Storage scope** (`docs/adr/0008-storage-scope.md`, D4): every coin is screened hourly and kept
   in the registry, but only ranks 1–1200 are stored as snapshots and only Review Queue rows as

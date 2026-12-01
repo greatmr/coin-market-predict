@@ -90,3 +90,27 @@ refinement, same day:
   position and follows new data only while at the right edge or fitted.
 - Still read-only and rule-free: no stored value, cadence or method changes; `observation:path-check`
   audits every drawn series against the stored values.
+
+## Amendment 2026-12-01 (2): the readout names what it reads; markers are selectable
+
+The operator read the high / low arrows against the number above the chart and found them different
+(BLESS 1★ Spot ▲ +8.55% vs 0.015989 / +7.92%; NIL 1★ Spot ▼ −5.34% vs 0.04418 / −5.27%; CASHCAT 2★
+Spot ▲ +5.96% vs 0.06078 / +5.87%; Futures likewise). Investigation on production: every arrow is the
+stored extreme at its exact time and price (drawn 0 px from it), every stored % equals
+100 × (price / reference − 1) recomputed exactly, every Futures extreme is a stored eligible
+observation of that event's own window; the number above the chart was the plotted point nearest the
+pointer — a Spot minute close (the minute's last verified trade or candle close, plotted at the
+minute's end) or another Futures observation — but it was not named as such, and the arrows could not
+be pointed at. A Spot extreme is one trade inside its minute, so it is not a point of the minute line.
+
+- The readout says what it is: "Hovered minute close" / "Hovered observed quote" ("Latest …" without a
+  crosshair) with that point's own time, price and exact % (`pctVsRef`: the stored returns'
+  arithmetic, 30 places, half away from zero), or, for a marker pointed at, focused, clicked / tapped
+  (selected until cleared), reached through its edge chip or a summary %, the marker's stored price,
+  %, exact time and time after t = 0. A point that is a marker itself reads as that marker
+  (`front/src/features/observation/readout.ts`, unit-tested with the production values).
+- Markers: a dot at the exact time and price, ▲ / ▼ beside it, a ring when it is what the readout
+  shows (dashed when selected while the pointer reads another point). Spot extremes stay the verified
+  trades: no candle-based extreme and no price inside a minute is drawn.
+- `observation:path-check` also checks that each venue's time to high / low equals its marker's time
+  after t = 0 and that a Spot extreme's minute is drawn from verified trades.

@@ -5227,10 +5227,9 @@ td.num .obs-two {
 }
 .pc-summary {
   display: grid;
-  grid-template-columns: max-content max-content minmax(150px, max-content) minmax(
-      150px,
-      max-content
-    ) max-content 1fr;
+  grid-template-columns:
+    max-content max-content minmax(150px, max-content) minmax(150px, max-content)
+    max-content 1fr;
   border: 1px solid var(--edge);
   border-radius: 12px;
   overflow-x: auto;
@@ -5435,6 +5434,56 @@ td.num .obs-two {
   fill: var(--bg-1);
   stroke: var(--text);
 }
+.pc-mark-g {
+  cursor: pointer;
+  outline: none;
+}
+.pc-mark-hit {
+  fill: transparent;
+  pointer-events: all;
+}
+.pc-mark-dot {
+  fill: var(--text);
+  stroke: var(--bg-1);
+  stroke-width: 1.5;
+  paint-order: stroke;
+}
+.pc-mark-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+/* Selected but not what the readout shows now (the pointer is elsewhere). */
+.pc-mark-g.pinned:not(.active) .pc-mark-ring {
+  stroke-dasharray: 2.5 2;
+  opacity: 0.8;
+}
+.pc-legend-what {
+  color: var(--text-2);
+  font-weight: 600;
+}
+.pc-legend-what.stored {
+  color: var(--text);
+}
+.pc-pick {
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.pc-pick:hover,
+.pc-pick.on {
+  background: var(--track);
+}
+.pc-off.on {
+  border-color: var(--accent);
+  color: var(--text);
+}
 .pc-mark-label {
   font-size: 11px;
   font-weight: 600;
@@ -5453,6 +5502,7 @@ td.num .obs-two {
   fill: var(--bg-1);
   stroke-width: 2;
   stroke: var(--pc-spot);
+  pointer-events: none;
 }
 .pc-hover-dot.futures {
   stroke: var(--pc-futures);
