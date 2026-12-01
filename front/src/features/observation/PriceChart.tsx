@@ -7,6 +7,7 @@
 // data while its right edge is at the latest data.
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
@@ -72,15 +73,21 @@ function relExact(ms: number): string {
   const h = Math.floor(v / 3_600_000) % 24;
   const m = Math.floor(v / MIN) % 60;
   const s = ((v % MIN) / 1000).toFixed(3).padStart(6, '0');
-  return `${sign}${d ? `${d} d ${pad2(h)} h ` : h ? `${h} h ` : ''}${pad2(m)} min ${s} s`;
+  return `${sign}${d ? `${d} d ${pad2(h)} h ` : h ? `${h} h ` : ''}${d || h ? pad2(m) : m} min ${s} s`;
 }
 
-/** Axis label, time after t = 0: "t = 0", "+5 min", "+1 h 30", "+2 d 4 h". */
-function relTick(ms: number): string {
+/** Axis label, time after t = 0: "t = 0", "+5 min", "+1 h 30", "+2 d 4 h"; `fine`: "+3 min 30 s". */
+function relTick(ms: number, fine = false): string {
   if (Math.abs(ms) < 500) return 't = 0';
   const sign = ms < 0 ? '−' : '+';
   const v = Math.abs(ms);
   if (v < MIN) return `${sign}${Math.round(v / 1000)} s`;
+  if (fine && v < 3_600_000) {
+    const sec = Math.round(v / 1000);
+    return sec % 60
+      ? `${sign}${Math.floor(sec / 60)} min ${pad2(sec % 60)} s`
+      : `${sign}${sec / 60} min`;
+  }
   const m = Math.round(v / MIN);
   if (m < 60) return `${sign}${m} min`;
   const h = Math.floor(m / 60);
@@ -779,13 +786,12 @@ function PanelView({ path, panel: p, fx, xTicks, hover, start, end, setView }: P
     .join(' ');
   const gaps = isSpot ? path.spot.gaps : path.futures.gaps;
   const refPrice = venue.reference ? Number(venue.reference.price) : null;
+  // The readout follows the pointer to this venue's nearest point (each states its own time).
   const hoverIdx = useMemo(() => {
     if (hover === null || !sr || !sr.t.length) return null;
     const i = Math.min(sr.t.length - 1, lowerBound(sr.t, hover));
-    let best = i;
-    if (i > 0 && Math.abs(sr.t[i - 1]! - hover) <= Math.abs(sr.t[i]! - hover)) best = i - 1;
-    return Math.abs(xOf(fx, sr.t[best]!) - xOf(fx, hover)) <= 14 ? best : null;
-  }, [hover, sr, fx]);
+    return i > 0 && Math.abs(sr.t[i - 1]! - hover) <= Math.abs(sr.t[i]! - hover) ? i - 1 : i;
+  }, [hover, sr]);
   const hx = hover !== null ? xOf(fx, hover) : null;
   const plotRight = fx.w - fx.right;
   const clip = `pcclip-${p.key}`;
@@ -798,7 +804,22 @@ function PanelView({ path, panel: p, fx, xTicks, hover, start, end, setView }: P
   };
   return (
     <div className={`pc-panel ${p.key}`}>
-      <Legend path={path} venueKey={p.key} series={sr} idx={hoverIdx} left={fx.left} />
+      <Legend path={path} venueKey={p.key} series={sr} idx={hoverIdx} left={fx.left}>
+        {[...offLeft, ...offRight].map((m) => {
+          const right = m.t > fx.to;
+          return (
+            <button
+              key={`${right ? 'r' : 'l'}${m.kind}`}
+              type="button"
+              className="pc-off"
+              title={`${markName(m.kind, isSpot)} at ${relExact(m.t - start)}, outside this view: show it`}
+              onClick={() => goTo(m.t)}
+            >
+              {right ? `${glyph(m.kind)} ${m.label} ›` : `‹ ${glyph(m.kind)} ${m.label}`}
+            </button>
+          );
+        })}
+      </Legend>
       <svg
         className="pc-svg"
         width={fx.w}
@@ -920,40 +941,6 @@ function PanelView({ path, panel: p, fx, xTicks, hover, start, end, setView }: P
           />
         ) : null}
       </svg>
-      {offLeft.length || offRight.length ? (
-        <div className="pc-offs" aria-label="Markers outside the visible time range">
-          {offLeft.map((m) => (
-            <button
-              key={`l${m.kind}`}
-              type="button"
-              className="pc-off left"
-              style={{
-                top: Math.max(top, Math.min(bottom - 18, fy(Number(m.price)) - 9)),
-                left: fx.left + 4,
-              }}
-              title={`${markName(m.kind, isSpot)} at ${relExact(m.t - start)}: show it`}
-              onClick={() => goTo(m.t)}
-            >
-              {`‹ ${glyph(m.kind)} ${m.label}`}
-            </button>
-          ))}
-          {offRight.map((m) => (
-            <button
-              key={`r${m.kind}`}
-              type="button"
-              className="pc-off right"
-              style={{
-                top: Math.max(top, Math.min(bottom - 18, fy(Number(m.price)) - 9)),
-                right: fx.right + 4,
-              }}
-              title={`${markName(m.kind, isSpot)} at ${relExact(m.t - start)}: show it`}
-              onClick={() => goTo(m.t)}
-            >
-              {`${glyph(m.kind)} ${m.label} ›`}
-            </button>
-          ))}
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -1010,12 +997,15 @@ function Legend({
   series: sr,
   idx,
   left,
+  children,
 }: {
   path: PricePath;
   venueKey: 'spot' | 'futures';
   series: Series | null;
   idx: number | null;
   left: number;
+  /** Chips for markers outside the visible time range (kept off the plot). */
+  children?: ReactNode;
 }) {
   const isSpot = venueKey === 'spot';
   const venue = isSpot ? path.spot : path.futures;
@@ -1046,6 +1036,7 @@ function Legend({
       ) : (
         <span className="muted">no point in view</span>
       )}
+      {children ? <span className="pc-offs">{children}</span> : null}
     </div>
   );
 }
@@ -1064,6 +1055,8 @@ function TimeAxis({
   hover: number | null;
 }) {
   const h = 40;
+  // Ticks less than a minute apart are labelled to the second.
+  const fine = ticks.length > 1 && ticks[1]! - ticks[0]! < MIN;
   const hx = hover !== null ? xOf(fx, hover) : null;
   const tag = hover !== null ? `${relExact(hover - start)} · ${clockExact(hover, true)}` : '';
   const tagW = tag.length * 6.4 + 14;
@@ -1086,7 +1079,7 @@ function TimeAxis({
         return (
           <g key={t}>
             <text className="tick pc-tick" x={ax} y={15} textAnchor={anchor}>
-              {relTick(t - start)}
+              {relTick(t - start, fine)}
             </text>
             <text className="tick pc-tick pc-clock" x={ax} y={29} textAnchor={anchor}>
               {multiDay
@@ -1098,7 +1091,9 @@ function TimeAxis({
                     minute: '2-digit',
                     hour12: false,
                   })
-                : fmtClock(iso(t))}
+                : fine
+                  ? clockExact(t, false).slice(0, 8)
+                  : fmtClock(iso(t))}
             </text>
           </g>
         );

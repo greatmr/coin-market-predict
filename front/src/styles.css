@@ -5227,7 +5227,10 @@ td.num .obs-two {
 }
 .pc-summary {
   display: grid;
-  grid-template-columns: max-content max-content minmax(150px, max-content) minmax(150px, max-content) max-content 1fr;
+  grid-template-columns: max-content max-content minmax(150px, max-content) minmax(
+      150px,
+      max-content
+    ) max-content 1fr;
   border: 1px solid var(--edge);
   border-radius: 12px;
   overflow-x: auto;
@@ -5350,7 +5353,7 @@ td.num .obs-two {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 2px 8px;
-  min-height: 20px;
+  min-height: 22px;
   padding: 2px 18px 0;
   font-size: 12px;
 }
@@ -5454,9 +5457,13 @@ td.num .obs-two {
 .pc-hover-dot.futures {
   stroke: var(--pc-futures);
 }
+.pc-offs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+}
 .pc-off {
-  position: absolute;
-  z-index: 2;
   padding: 1px 7px;
   border: 1px solid var(--edge-strong);
   border-radius: 999px;
