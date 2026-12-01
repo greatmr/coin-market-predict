@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 
 import { NestFactory } from '@nestjs/core';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { DataSource } from 'typeorm';
 
@@ -39,6 +39,7 @@ import { PipelineService } from './modules/pipeline/pipeline.service.js';
 import { ReadModelService } from './modules/read-model/read-model.service.js';
 import { isCmcIdProvider } from './modules/sources/cmc-id-providers.js';
 import { SourceHealthService } from './modules/sources/source-health.service.js';
+import { TIER1_SOURCE, type Tier1Source } from './modules/sources/source.types.js';
 import { CutoverError, CutoverService } from './modules/star-events/cutover.service.js';
 import { formatTier1Report } from './modules/telegram/format.js';
 import { ReportService } from './modules/telegram/report.service.js';
@@ -117,6 +118,8 @@ const HELP = `Coins Predicts CLI — Two-Tier VMC strategy (docs/strategy-two-ti
   source:reset [--provider ID] Clear a suspended/open circuit breaker after you resolved the cause
 
   Dashboard users (passwords are asked at a hidden prompt, or read from stdin when piped)
+  daily:probe --ids 1,2,3 [--date D] [--out F]
+                               Read-only: append one UTC date's daily rows (default yesterday) to a JSONL file
   users:list                   Usernames, roles, status and last sign-in
   users:add --username U --role owner|analyzer|reviewer
                                Add a user with a temporary password (changed at first sign-in)
@@ -507,6 +510,53 @@ async function main() {
             `SELECT fetched_at, server_at, ok, contracts, stored, error FROM lbank_futures_poll ORDER BY fetched_at DESC LIMIT 3`,
           ),
         });
+        break;
+      }
+      case 'daily:probe': {
+        // Read-only measurement: one UTC date's daily row for fixed coins, appended
+        // to a JSONL file. Writes nothing to the pipeline's tables; used to learn when a completed
+        // daily row stops changing.
+        const src = ctx.get<Tier1Source>(TIER1_SOURCE);
+        const ids = (arg('--ids') ?? '')
+          .split(',')
+          .map((x) => Number(x))
+          .filter((x) => Number.isInteger(x) && x > 0);
+        if (!ids.length) throw new Error('daily:probe needs --ids 1,2,3');
+        const now = new Date();
+        const date =
+          arg('--date') ?? new Date(now.getTime() - 86_400_000).toISOString().slice(0, 10);
+        const file = arg('--out') ?? 'var/daily-probe.jsonl';
+        let ok = 0;
+        for (const cmcId of ids) {
+          const at = new Date();
+          let rec: Record<string, unknown>;
+          try {
+            const r = await src.dailyHistory({ cmcId, slug: null }, date, date, at);
+            const row = r.rows.find((x) => x.dateUtc === date) ?? null;
+            rec = {
+              row: row && {
+                volume: row.volume,
+                marketCap: row.marketCap,
+                close: row.close,
+                high: row.high,
+                low: row.low,
+                sourceCloseAt: row.sourceCloseAt?.toISOString() ?? null,
+                invalidReasons: row.invalidReasons,
+              },
+              incompleteSkipped: r.incompleteSkipped,
+              retrievedAt: r.retrievedAt.toISOString(),
+              responseSha256: r.responseSha256,
+            };
+            if (row) ok++;
+          } catch (err) {
+            rec = { error: redact(err).slice(0, 200) };
+          }
+          appendFileSync(
+            file,
+            `${JSON.stringify({ probeAt: at.toISOString(), targetDate: date, cmcId, ...rec })}\n`,
+          );
+        }
+        out({ date, requested: ids.length, withRow: ok, file });
         break;
       }
       case 'observation:probe': {
