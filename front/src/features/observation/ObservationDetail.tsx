@@ -18,6 +18,7 @@ import {
   FLAG,
   FUTURES_QUOTE_LABEL,
   FUTURES_TEXT,
+  FUTURES_TO_HIGH_NOTE,
   FUT_EVIDENCE,
   FUT_STATUS,
   FUT_STATUS_TEXT,
@@ -32,10 +33,20 @@ import {
   TRADING_TEXT,
   delayText,
   diffText,
+  exactSpanText,
   obsReasonText,
   spanText,
+  toHighFinality,
+  toHighTitle,
+  toHighValue,
 } from './labels';
-import type { ExtremeEvidence, ObservationDetail, ObservationRow, Timeline } from './types';
+import type {
+  ExtremeEvidence,
+  ObservationDetail,
+  ObservationRow,
+  TimeToHigh,
+  Timeline,
+} from './types';
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json => (v && typeof v === 'object' ? (v as Json) : {});
@@ -131,6 +142,26 @@ function Extreme({
       ) : null}
     </div>
   );
+}
+
+/** One venue's time to observed high in a summary card; the exact span and instants on hover. */
+const ToHighValue = ({ t, status }: { t: TimeToHigh; status: string }) => (
+  <span title={toHighTitle(t, status)}>{toHighValue(t, status)}</span>
+);
+
+/** The exact time to observed high with both instants (display zone), for a venue's section. */
+function toHighRows(t: TimeToHigh, status: string): Array<readonly [ReactNode, ReactNode] | false> {
+  if (t.status !== 'AVAILABLE' || t.ms === null) return [['Time to observed high', toHighValue(t)]];
+  const futures = t.basis === 'FUTURES_RESPONSE_RECEIVED';
+  return [
+    ['Time to observed high', `${exactSpanText(t.ms)} · ${toHighFinality(t, status)[1]}`],
+    [
+      'Time to high: measured',
+      futures
+        ? `from this window’s start ${fmtExact(t.from)} to the response that carried the highest observed price, received ${fmtExact(t.evidenceAt)} (equal highs: the earliest response). ${FUTURES_TO_HIGH_NOTE}`
+        : `from this window’s start ${fmtExact(t.from)} to the highest verified trade at ${fmtExact(t.evidenceAt)} (equal highs: the earliest trade)`,
+    ],
+  ];
 }
 
 /** The chain from the CMC crawl to this dialog: three different delays, never one number. */
@@ -309,6 +340,7 @@ function VenueCards({ d }: { d: ObservationDetail }) {
               'Highest',
               d.highest ? `${fmtPct(d.highest.pct)} · ${fmtPrice(d.highest.price)}` : '—',
             ],
+            ['Time to observed high', <ToHighValue key="th" t={d.timeToHigh} status={d.status} />],
             ['Lowest', d.lowest ? `${fmtPct(d.lowest.pct)} · ${fmtPrice(d.lowest.price)}` : '—'],
             [
               'Data through (1-min candles)',
@@ -344,6 +376,10 @@ function VenueCards({ d }: { d: ObservationDetail }) {
                     f.highest ? `${fmtPct(f.highest.pct)} · ${fmtPrice(f.highest.price)}` : '—',
                   ],
                   [
+                    'Time to observed high',
+                    <ToHighValue key="th" t={f.timeToHigh} status={f.status} />,
+                  ],
+                  [
                     'Lowest observed',
                     f.lowest ? `${fmtPct(f.lowest.pct)} · ${fmtPrice(f.lowest.price)}` : '—',
                   ],
@@ -363,6 +399,10 @@ function VenueCards({ d }: { d: ObservationDetail }) {
                   [
                     'Highest ≥ (old)',
                     f.highest ? `${fmtPct(f.highest.pct)} · ${fmtPrice(f.highest.price)}` : '—',
+                  ],
+                  [
+                    'Time to observed high',
+                    <ToHighValue key="th" t={f.timeToHigh} status={f.status} />,
                   ],
                   [
                     'Lowest ≤ (old)',
@@ -541,6 +581,7 @@ function Detail({ id }: { id: string }) {
         hint={d.extremesProven ? 'proven for the whole window' : 'provisional'}
       >
         <Extreme label="Highest" ev={xe.highest ?? null} pct={d.highest?.pct ?? null} />
+        <Kv pairs={toHighRows(d.timeToHigh, d.status)} />
         <Extreme label="Lowest" ev={xe.lowest ?? null} pct={d.lowest?.pct ?? null} />
         <Kv
           pairs={[
@@ -614,6 +655,7 @@ function Detail({ id }: { id: string }) {
                   'Highest observed',
                   `${fmtPrice(f.highest.price)} (${fmtPct(f.highest.pct)}) at ${fmtExact(f.highest.observedAt)}`,
                 ],
+              ...toHighRows(f.timeToHigh, f.status),
               f.method === 'OBSERVED_QUOTE' &&
                 f.lowest && [
                   'Lowest observed',

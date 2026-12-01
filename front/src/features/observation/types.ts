@@ -97,6 +97,8 @@ export interface FuturesSampled {
     after?: string;
     before?: string;
   } | null;
+  /** Window start → our response receipt of the highest observed quote (unavailable: old method). */
+  timeToHigh: TimeToHigh;
   postFixQuote: ObservedQuote | null;
   /** Read once after the first quote: a later book, never the book at the quote's moment. */
   book: {
@@ -127,6 +129,23 @@ export interface FuturesSampled {
 }
 
 export type TimeBasis = 'OUR_RESPONSE_RECEIVED' | 'LBANK_SNAPSHOT_TIME';
+
+/**
+ * Time to observed high (docs § 5a): this window's own start → the evidence of its highest price,
+ * from stored instants. Spot: the highest verified trade; Futures: our response receipt of the highest
+ * observed quote. Unavailable (with a reason) instead of an estimate.
+ */
+export interface TimeToHigh {
+  status: 'AVAILABLE' | 'UNAVAILABLE';
+  /** Evidence − window start (ms, ≥ 0); null when unavailable. */
+  ms: number | null;
+  from: string | null;
+  evidenceAt: string | null;
+  basis: 'SPOT_TRADE_TIME' | 'FUTURES_RESPONSE_RECEIVED';
+  /** A later, higher price can still change the high and this time. */
+  provisional: boolean;
+  reason: string | null;
+}
 
 export type FuturesEvidenceClass =
   | 'IMMEDIATE_QUOTE'
@@ -228,6 +247,8 @@ export interface ObservationRow {
     delayed: boolean | null;
   };
   highest: Extreme | null;
+  /** Window start → the highest verified Spot trade. */
+  timeToHigh: TimeToHigh;
   lowest: Extreme | null;
   lowBeforeHighest: { price: string; at: string; tradeId: string | null } | null;
   order: 'HIGH_FIRST' | 'LOW_FIRST' | 'SAME_MS' | null;

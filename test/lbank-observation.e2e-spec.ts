@@ -62,6 +62,10 @@ import {
   cycleAllowance,
 } from '../src/modules/lbank-observation/spot-cadence.js';
 import { SpotQuoteService } from '../src/modules/lbank-observation/spot-quote.service.js';
+import {
+  renderTimeToHighAudit,
+  timeToHighAudit,
+} from '../src/modules/lbank-observation/time-to-high-audit.js';
 import { TradeStoreService } from '../src/modules/lbank-observation/trade-store.service.js';
 import { PipelineRun } from '../src/modules/pipeline/entities/pipeline-run.entity.js';
 import { PipelineStage } from '../src/modules/pipeline/entities/pipeline-stage.entity.js';
@@ -1927,6 +1931,20 @@ describe('LBank Futures observed quote (lbank-futures-quote-1)', () => {
       .futuresSampled!;
     expect(v.method).toBe('LEGACY_TURNOVER_BRACKET');
     expect(v.postFixQuote?.delayMs).toBe(3 * H);
+    // Time to observed high: never derived from an old-method bracket (LBank's snapshot clock).
+    await db.query(
+      `UPDATE lbank_futures_observation SET highest_price = 0.95, highest_after = $2, highest_before = $3 WHERE id = $1`,
+      [legacy.id, new Date(S + 60_000), new Date(S + 121_000)],
+    );
+    const old = (await app.get(ObservationReadService).list({ search: 'abc' })).rows[0]!
+      .futuresSampled!;
+    expect(old.highest).toMatchObject({ price: '0.95' });
+    expect(old.timeToHigh).toMatchObject({
+      status: 'UNAVAILABLE',
+      ms: null,
+      evidenceAt: null,
+      reason: 'FUTURES_OLD_METHOD',
+    });
   });
 
   // ── Publication requests, freshness and evidence (M020) ──────────────────────────────────
@@ -2653,5 +2671,289 @@ describe('deleted observation cohort (M021)', () => {
     await expect(db.query(`UPDATE lbank_obs_cohort_deletion SET reason = 'x'`)).rejects.toThrow(
       /immutable/,
     );
+  });
+});
+
+describe('time to observed high (docs § 5a)', () => {
+  const read = () => app.get(ObservationReadService);
+  const quotes = () => app.get(FuturesQuoteService);
+  const sampler = () => app.get(FuturesSamplerService);
+  const at = (msAt: number) => {
+    lbank.nowMs = msAt;
+    const clock = { now: () => new Date(lbank.nowMs) };
+    quotes().clock = clock;
+    sampler().clock = clock;
+  };
+  const tick = async (msAt: number) => {
+    at(msAt);
+    return sampler().tick();
+  };
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const pick = (
+    r: { timeToHigh: unknown; futuresSampled: { timeToHigh: unknown } | null } | null | undefined,
+    venue: 'spot' | 'futures',
+  ) => (venue === 'spot' ? r?.timeToHigh : r?.futuresSampled?.timeToHigh);
+  const idOf = async (cmcId: number, stars: number) => (await obsOf(cmcId, stars)).id;
+
+  /** The value the table serves, after checking Details, every overlap list and the CSV agree. */
+  async function served(id: string, venue: 'spot' | 'futures') {
+    const rows = (await read().list({})).rows;
+    const value = pick(
+      rows.find((r) => r.id === id),
+      venue,
+    ) as {
+      status: string;
+      ms: number | null;
+      reason: string | null;
+    };
+    expect(pick(await read().detail(id), venue)).toEqual(value);
+    for (const r of rows.filter((x) => x.overlapping && x.id !== id)) {
+      const x = (await read().overlaps(r.id))!.overlaps.find((o) => o.id === id);
+      if (x) expect(pick(x, venue)).toEqual(value);
+    }
+    const [head, ...lines] = (await read().csv({})).trim().split('\n').map(csvCells);
+    const line = lines.find((c) => c[head!.indexOf('observation_id')] === id)!;
+    const c = (k: string) => line[head!.indexOf(`${venue === 'spot' ? '' : 'futures_'}${k}`)];
+    expect([
+      c('time_to_observed_high_status'),
+      c('time_to_observed_high_ms'),
+      c('time_to_observed_high_reason'),
+    ]).toEqual([value.status, value.ms === null ? '' : String(value.ms), value.reason ?? '']);
+    return value;
+  }
+
+  it('Spot: the earliest verified trade at the highest price, from each overlapping event’s own start; moves while Active, stable once Final; the same on every surface', async () => {
+    await setCutover();
+    await futuresList('2030-01-01T20:00:00Z');
+    const SA = t('2030-01-02T00:07:05.000Z').getTime();
+    const SB = t('2030-01-02T06:07:04.000Z').getTime();
+    const m = (s: string) => t(s).getTime();
+    // Only A's window holds the 2 (B starts later); both hold three equal 1.5 highs: the earliest counts.
+    minute('abc_usdt', m('2030-01-02T01:00:00Z'), [[20_000, '2']]);
+    minute('abc_usdt', m('2030-01-02T08:00:00Z'), [
+      [10_000, '1.5'],
+      [40_000, '1.5'],
+    ]);
+    minute('abc_usdt', m('2030-01-02T09:00:00Z'), [[5_000, '1.5']]);
+    // Later a 1.8 (below A's 2): B's high and its time move, A's do not.
+    minute('abc_usdt', m('2030-01-03T00:00:00Z'), [[30_000, '1.8']]);
+    lbank.unsupported.add('def_usdt');
+    await intake(row(1, 'abc', 1, '2030-01-02T00:07:00Z'), {
+      scanCommitAt: '2030-01-02T00:07:05.000Z',
+    });
+    await intake(row(1, 'abc', 2, '2030-01-02T06:07:00Z'), {
+      scanCommitAt: '2030-01-02T06:07:04.000Z',
+    });
+    await intake(row(2, 'def', 1, '2030-01-02T00:07:00Z'), {
+      scanCommitAt: '2030-01-02T00:07:05.000Z',
+    });
+    const [a, b, d] = [await idOf(1, 1), await idOf(1, 2), await idOf(2, 1)];
+
+    // Before any LBank data: no reference yet, so no time (never estimated).
+    expect(await served(a, 'spot')).toMatchObject({
+      status: 'UNAVAILABLE',
+      ms: null,
+      reason: 'NO_REFERENCE',
+      provisional: true,
+    });
+
+    await runJob('2030-01-02T12:00:00Z');
+    const a1 = await served(a, 'spot');
+    expect(a1).toEqual({
+      status: 'AVAILABLE',
+      ms: m('2030-01-02T01:00:20Z') - SA, // 53 min 15 s
+      from: iso(SA),
+      evidenceAt: '2030-01-02T01:00:20.000Z',
+      basis: 'SPOT_TRADE_TIME',
+      provisional: true,
+      reason: null,
+    });
+    const b1 = await served(b, 'spot');
+    expect(b1).toMatchObject({
+      status: 'AVAILABLE',
+      ms: m('2030-01-02T08:00:10Z') - SB, // the first of the equal highs, from B's own start
+      from: iso(SB),
+      evidenceAt: '2030-01-02T08:00:10.000Z',
+      provisional: true,
+    });
+    expect(
+      (await read().list({ search: '1' })).rows.find((r) => r.id === b)!.highest,
+    ).toMatchObject({
+      price: '1.5',
+      at: '2030-01-02T08:00:10.000Z',
+    });
+    // Data unavailable (LBank 10008): no reference, so no time.
+    expect(await served(d, 'spot')).toMatchObject({
+      status: 'UNAVAILABLE',
+      reason: 'NO_REFERENCE',
+    });
+
+    // The audit agrees; a later equal high put in place of the earliest is caught, and the next
+    // recomputation puts the earliest back.
+    let audit = await timeToHighAudit(db, read(), P);
+    expect(audit.problems).toEqual([]);
+    expect(audit.spot).toMatchObject({ available: 2, settled: 0, provisional: 2 });
+    expect(audit.unavailable.map((f) => [f.symbol, f.venue, f.timeToHigh.reason])).toEqual(
+      expect.arrayContaining([['DEF', 'spot', 'NO_REFERENCE']]),
+    );
+    // As on production (2026-12-01, BLESS): a run stamps its rows with its start clock
+    // (`last_update_at`), fetches the highest trade about 10 s later and writes the row right after
+    // it (`updated_at`). That trade was seen by the recomputation and still counts.
+    const [hb] = await db.query(
+      `SELECT t.fetched_at FROM lbank_spot_trade t JOIN lbank_observation o
+          ON o.pair_id = t.pair_id AND t.trade_id = o.highest_trade_id WHERE o.id = $1`,
+      [b],
+    );
+    const fetchedMs = (hb.fetched_at as Date).getTime();
+    await db.query(
+      `UPDATE lbank_observation SET last_update_at = $2, updated_at = $3 WHERE id = $1`,
+      [b, new Date(fetchedMs - 9_918), new Date(fetchedMs + 31)],
+    );
+    expect((await obsOf(1, 2)).lastUpdateAt!.getTime()).toBeLessThan(fetchedMs);
+    expect((await timeToHighAudit(db, read(), P)).problems).toEqual([]);
+    const m08 = m('2030-01-02T08:00:00Z');
+    await db.query(
+      `UPDATE lbank_observation SET highest_at = $2, highest_trade_id = $3 WHERE id = $1`,
+      [b, new Date(m08 + 40_000), `abc_usdt-${m08}-1`],
+    );
+    audit = await timeToHighAudit(db, read(), P);
+    expect(audit.ok).toBe(false);
+    expect(audit.problems.map((f) => [f.observationId, f.venue])).toEqual([[b, 'spot']]);
+    expect(audit.problems[0]!.problems.join(' ')).toMatch(
+      /not the earliest verified trade at that price \(earliest 2030-01-02T08:00:10\.000Z\)/,
+    );
+    expect(renderTimeToHighAudit(audit)).toMatch(/NOT RELIABLE \(1\)/);
+    await runJob('2030-01-02T12:15:00Z');
+    expect((await served(b, 'spot')).ms).toBe(b1.ms);
+
+    // A later, higher trade inside B's window: B's high and its time move; A keeps its own.
+    await runJob('2030-01-03T01:00:00Z');
+    expect(await served(a, 'spot')).toEqual(a1);
+    const b2 = await served(b, 'spot');
+    expect(b2).toMatchObject({
+      ms: m('2030-01-03T00:00:30Z') - SB,
+      evidenceAt: '2030-01-03T00:00:30.000Z',
+      provisional: true,
+    });
+
+    // Final: same high, same time, no longer provisional; frozen, so it never changes again.
+    await runJob(iso(SB + 168 * H + 10 * MIN));
+    expect((await obsOf(1, 1)).status).toBe('FINAL');
+    expect((await obsOf(1, 2)).status).toBe('FINAL');
+    const aF = await served(a, 'spot');
+    const bF = await served(b, 'spot');
+    expect(aF).toEqual({ ...a1, provisional: false });
+    expect(bF).toEqual({ ...b2, provisional: false });
+    expect((await runJob(iso(SB + 168 * H + 70 * MIN))).finalized).toBe(0);
+    expect([await served(a, 'spot'), await served(b, 'spot')]).toEqual([aF, bF]);
+    audit = await timeToHighAudit(db, read(), P);
+    expect(audit.ok).toBe(true);
+    expect(audit.spot).toMatchObject({ available: 2, settled: 2, provisional: 0 });
+    expect(renderTimeToHighAudit(audit)).toMatch(/^Reliable: every surface/m);
+  });
+
+  it('Futures: the earliest response carrying the highest observed price, the reference included; each overlapping event from its own start; stable once Closed', async () => {
+    await setCutover();
+    await futuresList('2030-01-01T20:00:00Z'); // CMC: ABCUSDT is CMC id 1 (URL-pinned)
+    sampler().clearBuffer();
+    const SA = t('2030-01-02T00:15:32.457Z').getTime();
+    const SB = t('2030-01-02T06:07:05.457Z').getTime();
+    lbank.futuresPath.set('ABCUSDT', [
+      { atMs: SA - 1, price: '1', turnover: '5' },
+      { atMs: SB + 30 * MIN, price: '1.3', turnover: '6' },
+    ]);
+    const batchOf = async (cmcId: number, stars: number) =>
+      (await db.getRepository(ObsEvent).findOneByOrFail({ cmcId, starCount: stars })).sourceBatchId;
+    await intake(row(1, 'abc', 3, '2030-01-02T00:07:00.078Z'), {
+      scanCommitAt: '2030-01-02T00:15:32.457Z',
+    });
+    await intake(row(2, 'def', 1, '2030-01-02T00:07:00.078Z'), {
+      scanCommitAt: '2030-01-02T00:15:32.457Z',
+    });
+    at(SA + 10);
+    await quotes().capture(await batchOf(1, 3), 'PUBLICATION', 99);
+    await tick(SA + MIN);
+    await intake(row(1, 'abc', 2, '2030-01-02T06:07:00.000Z'), {
+      scanCommitAt: '2030-01-02T06:07:05.457Z',
+    });
+    // A minute tick 200 ms before B's start stores LBank's snapshot of that second (A needs the
+    // contract). B's publication request in the same second gets the same snapshot, so its own row
+    // cannot be stored: the sample table only holds later observations of B's reference price.
+    await tick(SB - 200);
+    at(SB + 10);
+    await quotes().capture(await batchOf(1, 2), 'PUBLICATION', 99);
+    await tick(SB + MIN);
+    await tick(SB + 2 * MIN);
+    const [a, b, d] = [await idOf(1, 3), await idOf(1, 2), await idOf(2, 1)];
+    const ref = await db.query(
+      `SELECT r.response_received_at FROM lbank_futures_reference r
+         JOIN lbank_futures_observation f ON f.id = r.futures_observation_id
+        WHERE f.observation_id = $1 AND r.kind = 'ENTRY'`,
+      [b],
+    );
+    expect(ref[0].response_received_at.getTime()).toBe(SB + 10);
+
+    // B's price never rose above its reference: the earliest observation of it is the reference.
+    expect(await served(b, 'futures')).toEqual({
+      status: 'AVAILABLE',
+      ms: 10,
+      from: iso(SB),
+      evidenceAt: iso(SB + 10),
+      basis: 'FUTURES_RESPONSE_RECEIVED',
+      provisional: true,
+      reason: null,
+    });
+    expect(await served(a, 'futures')).toMatchObject({ ms: 10, evidenceAt: iso(SA + 10) });
+    // No Futures contract: no reference, so no time.
+    expect((await read().detail(d))!.futuresSampled!.status).toBe('NO_CONTRACT');
+    expect(await served(d, 'futures')).toMatchObject({
+      status: 'UNAVAILABLE',
+      reason: 'NO_REFERENCE',
+    });
+    let audit = await timeToHighAudit(db, read(), P);
+    expect(audit.problems).toEqual([]);
+    expect(audit.futures).toMatchObject({ available: 2, provisional: 2 });
+    // A later observation of the same price stored in its place is caught; the next minute's
+    // evaluation puts the earliest back.
+    await db.query(
+      `UPDATE lbank_futures_observation SET highest_observed_at = $2 WHERE observation_id = $1`,
+      [b, new Date(SB + 2 * MIN)],
+    );
+    audit = await timeToHighAudit(db, read(), P);
+    expect(audit.problems.map((f) => [f.observationId, f.venue])).toEqual([[b, 'futures']]);
+    expect(audit.problems[0]!.problems.join(' ')).toMatch(
+      new RegExp(`not the earliest eligible quote at that price \\(earliest ${iso(SB + 10)}\\)`),
+    );
+    await tick(SB + 3 * MIN);
+    expect((await served(b, 'futures')).ms).toBe(10);
+
+    // A higher price observed twice: the first response carrying it, each event from its own start.
+    await tick(SB + 31 * MIN);
+    await tick(SB + 32 * MIN);
+    expect(await served(b, 'futures')).toMatchObject({
+      ms: 31 * MIN,
+      evidenceAt: iso(SB + 31 * MIN),
+      provisional: true,
+    });
+    const aOpen = await served(a, 'futures');
+    expect(aOpen).toMatchObject({ ms: SB + 31 * MIN - SA, evidenceAt: iso(SB + 31 * MIN) });
+
+    // Closed (a request sent after both windows ended): same values, no longer provisional, frozen.
+    await tick(SB + 168 * H + 1_000);
+    expect((await read().detail(b))!.futuresSampled!.status).toBe('CLOSED');
+    const bC = await served(b, 'futures');
+    expect(bC).toMatchObject({ ms: 31 * MIN, provisional: false });
+    expect(await served(a, 'futures')).toEqual({ ...aOpen, provisional: false });
+    await tick(SB + 168 * H + MIN);
+    expect(await served(b, 'futures')).toEqual(bC);
+    await expect(
+      db.query(
+        `UPDATE lbank_futures_observation SET highest_observed_at = now() WHERE observation_id = $1`,
+        [b],
+      ),
+    ).rejects.toThrow();
+    audit = await timeToHighAudit(db, read(), P);
+    expect(audit.ok).toBe(true);
+    expect(audit.futures).toMatchObject({ available: 2, settled: 2, provisional: 0 });
   });
 });

@@ -61,6 +61,8 @@ import {
   diffText,
   obsReasonText,
   spanText,
+  toHighLine,
+  toHighTitle,
 } from './labels';
 import type {
   FuturesSampled,
@@ -248,21 +250,24 @@ const ObsCoin = ({ r }: { r: ObservationRow }) => (
   </div>
 );
 
-/** A value on top, its context underneath (two lines instead of one crowded line). */
+/** A value on top, its context underneath (two lines instead of one crowded line), and an optional note. */
 const Two = ({
   v,
   s,
+  x,
   title,
   tone,
 }: {
   v: ReactNode;
   s?: ReactNode;
+  x?: ReactNode;
   title?: string;
   tone?: string;
 }) => (
   <div className={`obs-two${tone ? ` ${tone}` : ''}`} title={title}>
     <span className="v">{v}</span>
     {s ? <span className="s">{s}</span> : null}
+    {x ? <span className="x">{x}</span> : null}
   </div>
 );
 
@@ -305,13 +310,20 @@ function SpotReference({ r, now }: { r: ObservationRow; now: number }) {
 
 function SpotExtreme({ r, kind }: { r: ObservationRow; kind: 'highest' | 'lowest' }) {
   const v = r[kind];
-  if (!v) return <span className="muted">{r.status === 'NO_TRADES' ? 'no trade' : '—'}</span>;
+  const high = kind === 'highest';
+  if (!v)
+    return (
+      <span className="muted" title={high ? toHighTitle(r.timeToHigh, r.status) : undefined}>
+        {r.status === 'NO_TRADES' ? 'no trade' : '—'}
+      </span>
+    );
   return (
     <Two
       v={pctText(v.pct)}
       s={fmtPrice(v.price)}
+      x={high ? toHighLine(r.timeToHigh) : undefined}
       tone={r.provisional ? 'prov' : undefined}
-      title={`${kind === 'highest' ? 'Highest' : 'Lowest'} verified LBank Spot trade ${v.price} at ${fmtExact(v.at)} (trade ${v.tradeId})\n${pctText(v.pct)} vs the Spot reference trade. An observed price, not profit${kind === 'lowest' ? ', not a stop' : ''}.${r.provisional ? '\nProvisional: the window is running or data is still being verified.' : ''}`}
+      title={`${high ? 'Highest' : 'Lowest'} verified LBank Spot trade ${v.price} at ${fmtExact(v.at)} (trade ${v.tradeId})\n${pctText(v.pct)} vs the Spot reference trade. An observed price, not profit${high ? '' : ', not a stop'}.${r.provisional ? '\nProvisional: the window is running or data is still being verified.' : ''}${high ? `\n\n${toHighTitle(r.timeToHigh, r.status)}` : ''}`}
     />
   );
 }
@@ -372,23 +384,28 @@ function FuturesReference({ r }: { r: ObservationRow }) {
 function FuturesExtreme({ r, kind }: { r: ObservationRow; kind: 'highest' | 'lowest' }) {
   const f = r.futuresSampled;
   const v = f?.[kind];
+  const high = kind === 'highest';
   if (!f || !v)
     return (
-      <span className="muted" title={futMissing(f)}>
+      <span
+        className="muted"
+        title={`${futMissing(f)}${f && high ? `\n${toHighTitle(f.timeToHigh, f.status)}` : ''}`}
+      >
         —
       </span>
     );
   const observed = f.method === 'OBSERVED_QUOTE';
   return (
     <Two
-      v={`${observed ? '' : kind === 'highest' ? '≥ ' : '≤ '}${pctText(v.pct)}`}
+      v={`${observed ? '' : high ? '≥ ' : '≤ '}${pctText(v.pct)}`}
       s={fmtPrice(v.price)}
+      x={high ? toHighLine(f.timeToHigh) : undefined}
       tone={f.provisional ? 'prov' : undefined}
-      title={
+      title={`${
         observed
-          ? `${kind === 'highest' ? 'Highest' : 'Lowest'} Futures price our requests observed in the window: ${v.price} at ${fmtExact(v.observedAt)}, vs the first observed Futures price. Observed quotes at our sampling times, not verified trades; LBank’s 24 h high/low is not used.`
-          : `Old method: ${kind === 'highest' ? 'highest' : 'lowest'} price from turnover-rise snapshot pairs (${fmtExact(v.after)} – ${fmtExact(v.before)}); a bound, vs the old-method reference.`
-      }
+          ? `${high ? 'Highest' : 'Lowest'} Futures price our requests observed in the window: ${v.price} at ${fmtExact(v.observedAt)}, vs the first observed Futures price. Observed quotes at our sampling times, not verified trades; LBank’s 24 h high/low is not used.`
+          : `Old method: ${high ? 'highest' : 'lowest'} price from turnover-rise snapshot pairs (${fmtExact(v.after)} – ${fmtExact(v.before)}); a bound, vs the old-method reference.`
+      }${high ? `\n\n${toHighTitle(f.timeToHigh, f.status)}` : ''}`}
     />
   );
 }
@@ -927,7 +944,7 @@ export default function Observation() {
           label: head('futuresHighest', 'Highest'),
           num: true,
           title:
-            'Highest Futures price our requests observed in the window, vs the first observed price (old method: a bound, marked ≥)',
+            'Highest Futures price our requests observed in the window, vs the first observed price (old method: a bound, marked ≥). Underneath: time to observed high, from the window start to the response that carried it. Prices are observed about once a minute, so it is the time until we observed this high, not when the market first reached it.',
           render: (r) => <FuturesExtreme r={r} kind="highest" />,
         },
         {
@@ -973,11 +990,11 @@ export default function Observation() {
           label: (
             <span className="obs-th2">
               {head('highest', 'Highest')}
-              <small>Spot verified · Fut sampled</small>
+              <small>Spot verified · Fut sampled · time to high</small>
             </span>
           ),
           title:
-            'Spot: verified trades. Futures: the highest price our once-a-minute requests observed (a move between samples can be missed). Each vs its own reference, each through its own time (Status · data through).',
+            'Spot: verified trades. Futures: the highest price our once-a-minute requests observed (a move between samples can be missed). Each vs its own reference, each through its own time (Status · data through). Under each: time to observed high from this window’s start, per venue (Spot: to the trade; Futures: to the response that carried it).',
           render: (r) => (
             <div className="obs-pair">
               <span className="venue">Spot</span>
@@ -1026,7 +1043,7 @@ export default function Observation() {
         label: head('highest', 'Highest'),
         num: true,
         title:
-          'Maximum rise vs the reference: 100 × (highest verified trade ÷ reference − 1). Not profit.',
+          'Maximum rise vs the reference: 100 × (highest verified trade ÷ reference − 1). Not profit. Underneath: time to observed high, from the window start to that trade (* provisional).',
         render: (r) => <SpotExtreme r={r} kind="highest" />,
       },
       {

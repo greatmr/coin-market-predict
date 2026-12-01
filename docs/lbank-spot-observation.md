@@ -182,6 +182,38 @@ max decline %  = 100 × (lowest / reference − 1)    ≤ 0
   count and statistic.
 - Exact decimals throughout (prices with the API's own digits in unconstrained `numeric`).
 
+## 5a. Time to observed high (2026-12-01)
+
+Operator request 2026-12-01: for every event, the time from **its own** window start to the evidence
+of its highest price, per venue. Derived when read (`time-to-high.ts`, pure) from stored instants in
+UTC and never stored, so it changes no reference, extreme, coverage, status, finality or rules
+version.
+
+```
+time to observed high = evidence − observation_start            (ms, ≥ 0)
+Spot     evidence = highest_at: the verified trade that set the highest (ties: the earliest trade)
+Futures  evidence = highest_observed_at: our receipt of the response carrying the highest observed
+                    lastPrice (ties: the earliest receipt, the reference included; lbank-futures-quote-1)
+```
+
+- **Futures is sampled.** Prices are observed about once a minute, so the Futures value is the time
+  until **we observed** that high, not the moment the market first reached it. Old-method rows
+  (`lbank-futures-sampled-1`) are unavailable: their highest is a turnover-rise bracket timed by
+  LBank's snapshot clock, not an observed time.
+- **Unavailable, never estimated** (`reason`): `NO_WINDOW_START`, `NO_REFERENCE`, `NO_HIGHEST`,
+  `NO_EVIDENCE_TIME`, `EVIDENCE_OUTSIDE_WINDOW` (not in `[start, end)`), `EVIDENCE_BEFORE_REFERENCE`,
+  `FUTURES_OLD_METHOD`.
+- **Provisional** with its venue's result: while a Spot row is not FINAL, or a Futures row not
+  CLOSED, a later, higher price can change both the high and its time. FINAL and CLOSED rows are
+  frozen (triggers), so their value no longer changes. A Spot PARTIAL row is frozen too but not
+  Final: its time covers only the verified part of the window and is labelled _Partial_.
+- **Each event its own.** Overlapping events of one coin share the price path but each is measured
+  from its own start against its own highest; Spot and Futures are never mixed.
+- **Shown** under each Highest (Spot, Futures and Compare tabs: `2 h 13 m to high`, `*` while
+  provisional), in Details (exact span and both instants in the display zone), in the overlap list,
+  and in the CSV (`time_to_observed_high_ms|status|reason`, `futures_time_to_observed_high_*`).
+  `observation:time-to-high` checks every event against the stored evidence (read-only, § 8).
+
 ## 6. Statuses, gaps and retries
 
 | Status              | When                                                                                                                                                                                    |
@@ -342,7 +374,7 @@ cycle, so the freshness bar updates without a reload. An open Details dialog rel
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Dashboard | **LBank Spot price observation** (`/lbank-spot`): filters (search, status, Spot / Futures class, coverage, flags, CMC crawl date from / to, stars) and the sortable table (coin, stars, points, CMC crawl, window start and its proof, pair, reference price + delay + _delayed_, highest and lowest (% · price · trade time), status with reasons, coverage with gaps and data freshness, Spot / Futures evidence, flags, _N overlapping_, _Details_: every piece of evidence, gaps, flags with context, results and rules history, rules-v1 audit values). Sorting and filtering use the displayed v2 values. The summary (cutover, Final-only statistics with event and coin denominators, flagged counts, data freshness, the last update and whether it fetched data), CSV export and _Update now_ are on the **Data** page, which also shows the dashboard's and the API's build commit; the rules behind the page's **?** button. |
 | API       | `GET /api/observations` (filters `status`, `futures`, `eligibility`, `stars`, `coverage`, `flags`, `from`, `to`, `search`, `sort` incl. `futuresHighest` / `futuresLowest`, `dir`, `limit`, `offset`; each row carries `futuresSampled`), `GET /api/observations/version` (Spot and Futures change tokens, § 13b), the detail's `timeline` (crawl → publication → reference trade → verified → stored) and `futuresEvidence`, `GET /api/observations/summary`, `GET /api/observations/:id` (all evidence, result versions, rules changes, v1 audit, the displayed rules version), `GET /api/observations/:id/overlaps`, `GET /api/observations/runs`, `GET /api/observations/routing-check` (`health:read`), `GET /api/observations/export.csv` (`exports:read`; `rules_version` per row), `POST /api/observations/update` (`scan:operate`); legacy: `GET /api/forward/legacy`, `GET /api/forward/legacy/closures.csv`; `/healthz` names the build |
-| CLI       | `observation:cutover [--at ISO] [--note]`, `observation:status`, `observation:update`, `observation:futures [--tick]`, `observation:probe`, `observation:list`, `observation:check`, `forward:legacy`                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| CLI       | `observation:cutover [--at ISO] [--note]`, `observation:status`, `observation:update`, `observation:futures [--tick]`, `observation:probe`, `observation:list`, `observation:check`, `observation:time-to-high [--json]` (§ 5a: the same value on the table, Details, overlap list and CSV, resting on the earliest stored evidence of the highest inside its own window; lists the events where it cannot be established; exit 1 when a value is not reliable), `forward:legacy`                                                                                                                                                                                       |
 
 **Statistics**: FINAL observations of the current rules only; median, mean and 25th–75th percentile
 of the highest and lowest return, overall, per star count and per Spot / Futures class; denominators
@@ -530,6 +562,16 @@ highest / lowest = the highest / lowest lastPrice our requests observed in [star
   `futures_*_observed_*`, `futures_post_fix_*` and `futures_book_*` columns.
 - **What these numbers measure.** Data collection only: publication → request and request → response.
   They are not order submission, acknowledgement or fill latency.
+- **Equal observed prices (fixed 2026-12-01).** The rule always kept the first observation of a tie,
+  the reference included (`windowValues`). The stored `highest_observed_at` / `lowest_observed_at`
+  could still name a later observation of the reference's price: when another request had stored the
+  same LBank snapshot first (same `(contract, server_at)`, e.g. a minute tick in the same second for an
+  overlapping event), the reference's own sample row was missing and the reference replaced the
+  sample table's pick only when strictly higher (lower). It now also replaces it on an equal price
+  received earlier. Prices, returns and statuses are unchanged (no rules version change); open rows
+  take the earlier time at their next minute evaluation. Checked on a production copy (2026-12-01
+  10:20 UTC, 284 open rows, none closed yet): no reference lacked its own snapshot row, and
+  re-evaluating every open row with the fix changed nothing, so no stored value was affected.
 
 ## 13b. Freshness, time bases, publication requests and evidence classes (M020)
 

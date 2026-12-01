@@ -38,6 +38,7 @@ import {
   PRICE_SOURCE,
   WINDOW_HOURS,
 } from './observation.constants.js';
+import { TIME_TO_HIGH_REASON, type TimeToHigh, timeToHigh } from './time-to-high.js';
 
 export interface ObservationQuery {
   status?: ObservationStatus;
@@ -97,6 +98,8 @@ export interface ObservationRow {
     delayed: boolean | null;
   };
   highest: { price: string; at: string; tradeId: string; pct: string | null } | null;
+  /** Window start → the highest verified trade (docs § 5a); read-time, never stored. */
+  timeToHigh: TimeToHigh;
   lowest: { price: string; at: string; tradeId: string; pct: string | null } | null;
   lowBeforeHighest: { price: string; at: string; tradeId: string | null } | null;
   order: string | null;
@@ -231,6 +234,12 @@ export interface FuturesView {
     after?: string;
     before?: string;
   } | null;
+  /**
+   * Window start → our response receipt of the highest observed quote (docs § 5a): the time until we
+   * observed that price (sampled about once a minute), not when the market first reached it.
+   * Unavailable for old-method rows.
+   */
+  timeToHigh: TimeToHigh;
   lowest: {
     price: string;
     pct: string | null;
@@ -469,6 +478,16 @@ function futuresView(r: RawRow): FuturesView {
     highest: observed
       ? quote && obsExt(r.f_highest_price, r.f_highest_observed_at, r.f_highest_return_pct)
       : legacyHi && { ...legacyHi, pct: plainText(r.f_highest_return_pct) },
+    timeToHigh: timeToHigh({
+      basis: 'FUTURES_RESPONSE_RECEIVED',
+      startMs: r.observation_start?.getTime() ?? null,
+      endMs: r.observation_end?.getTime() ?? null,
+      referenceMs: quote ? Date.parse(quote.observedAt) : null,
+      hasHighest: r.f_highest_price !== null,
+      highestMs: r.f_highest_observed_at?.getTime() ?? null,
+      provisional: r.f_status !== 'CLOSED',
+      unavailable: observed ? null : TIME_TO_HIGH_REASON.oldMethod,
+    }),
     lowest: observed
       ? quote && obsExt(r.f_lowest_price, r.f_lowest_observed_at, r.f_lowest_return_pct)
       : legacyLo && { ...legacyLo, pct: plainText(r.f_lowest_return_pct) },
@@ -592,6 +611,9 @@ function futuresCells(f: FuturesView | null): unknown[] {
     legacy ? null : f.highest?.price,
     legacy ? null : f.highest?.observedAt,
     legacy ? null : f.highest?.pct,
+    f.timeToHigh.ms,
+    f.timeToHigh.status,
+    f.timeToHigh.reason,
     legacy ? null : f.lowest?.price,
     legacy ? null : f.lowest?.observedAt,
     legacy ? null : f.lowest?.pct,
@@ -701,6 +723,11 @@ export const FUTURES_CSV_HEADER = [
   'futures_highest_observed_price',
   'futures_highest_observed_response_utc',
   'futures_highest_observed_return_pct',
+  // Window start → that response's receipt: the time until we observed the high (sampled about
+  // once a minute), not when the market first reached it; empty with a reason when unavailable.
+  'futures_time_to_observed_high_ms',
+  'futures_time_to_observed_high_status',
+  'futures_time_to_observed_high_reason',
   'futures_lowest_observed_price',
   'futures_lowest_observed_response_utc',
   'futures_lowest_observed_return_pct',
@@ -906,6 +933,19 @@ export class ObservationReadService {
               pct: plainText(r.highest_return_pct),
             }
           : null,
+      timeToHigh: timeToHigh({
+        basis: 'SPOT_TRADE_TIME',
+        startMs: r.observation_start?.getTime() ?? null,
+        endMs: r.observation_end?.getTime() ?? null,
+        referenceMs:
+          r.reference_status === 'VERIFIED' && r.reference_price !== null && r.reference_at
+            ? r.reference_at.getTime()
+            : null,
+        hasHighest: r.highest_price !== null,
+        // The evidence is the identified trade; a time without its trade id is not evidence.
+        highestMs: r.highest_at && r.highest_trade_id ? r.highest_at.getTime() : null,
+        provisional: r.status !== 'FINAL',
+      }),
       lowest:
         r.lowest_price !== null && r.lowest_at && r.lowest_trade_id
           ? {
@@ -1891,6 +1931,10 @@ export class ObservationReadService {
       'highest_time_utc',
       'highest_trade_id',
       'highest_return_pct',
+      // Window start → the highest verified trade (highest_time_utc); empty with a reason when unavailable.
+      'time_to_observed_high_ms',
+      'time_to_observed_high_status',
+      'time_to_observed_high_reason',
       'lowest_price',
       'lowest_time_utc',
       'lowest_trade_id',
@@ -1971,6 +2015,9 @@ export class ObservationReadService {
             r.highest?.at,
             r.highest?.tradeId,
             r.highest?.pct,
+            r.timeToHigh.ms,
+            r.timeToHigh.status,
+            r.timeToHigh.reason,
             r.lowest?.price,
             r.lowest?.at,
             r.lowest?.tradeId,

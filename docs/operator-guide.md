@@ -332,7 +332,9 @@ evidence around the signal. Rules, evidence and statuses: [lbank-spot-observatio
   midnight at least 2 h ahead. Check it with `observation:cutover`; it cannot change once passed.
   Runbook with backup, checks and rollback: [lbank-spot-observation.md § 10](lbank-spot-observation.md#10-runbook).
 - **Daily check**: `observation:status` (and `observation:check` after each day: routing ok, no batch
-  without intake, no event in both trackers); the _LBank Spot observation_ page; `forward:legacy` for
+  without intake, no event in both trackers; `observation:time-to-high` after a deploy: every event's
+  time to observed high served the same everywhere and backed by its stored evidence, with the events
+  where it cannot be established); the _LBank Spot observation_ page; `forward:legacy` for
   the legacy events still finishing. The legacy page disappears from the navigation by itself once
   every legacy event has a terminal outcome; its data and exports stay.
 - **Settings**: `LBANK_OBSERVATION_CRON` (15 min full sweep), `LBANK_SPOT_MINUTE_CRON`

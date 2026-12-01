@@ -3,8 +3,11 @@
 // flags and reason codes in plain words. Codes without an entry fall back to `humanize`, never to
 // the raw code.
 import { type StatusMap, humanize } from '../../lib/constants';
+import { fmtExact } from '../../lib/format';
 
 import { LISTING_REASON } from '../forward/labels';
+
+import type { TimeToHigh } from './types';
 
 export const STATUS: StatusMap = {
   ACTIVE: ['accent', 'Active'],
@@ -274,4 +277,106 @@ export function delayText(ms: number): string {
   return h
     ? `+${h} h ${String(m).padStart(2, '0')} min`
     : `+${m} min ${String(s).padStart(2, '0')} s`;
+}
+
+// ── Time to observed high (docs § 5a) ───────────────────────────────────────────────────────
+
+/**
+ * A short elapsed time for a table cell: "2 h 13 m", "41 m 07 s", "12 s", "0.6 s". Truncated, never
+ * rounded up, so it never shows more time than passed; the exact value is in tooltips and Details.
+ */
+export function toHighText(ms: number): string {
+  const v = Math.max(0, ms);
+  if (v < 10_000) return `${(Math.floor(v / 100) / 10).toFixed(1)} s`;
+  const t = Math.floor(v / 1000);
+  if (t < 60) return `${t} s`;
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  return h
+    ? `${h} h ${String(m).padStart(2, '0')} m`
+    : `${m} m ${String(t % 60).padStart(2, '0')} s`;
+}
+
+/** The exact elapsed time: "2 h 13 m 12.345 s", "41 m 07.000 s", "0.660 s". */
+export function exactSpanText(ms: number): string {
+  const v = Math.max(0, Math.floor(ms));
+  const h = Math.floor(v / 3_600_000);
+  const m = Math.floor((v % 3_600_000) / 60_000);
+  const s = ((v % 60_000) / 1000).toFixed(3);
+  if (h) return `${h} h ${String(m).padStart(2, '0')} m ${s.padStart(6, '0')} s`;
+  return m ? `${m} m ${s.padStart(6, '0')} s` : `${s} s`;
+}
+
+/** Why a time to observed high is unavailable (never estimated). */
+export const TIME_TO_HIGH_REASON: Record<string, string> = {
+  NO_WINDOW_START: 'the window start is not proven yet',
+  NO_REFERENCE: 'no valid reference, so there is no observed high to time',
+  NO_HIGHEST: 'no highest price yet',
+  NO_EVIDENCE_TIME: 'the highest price has no recorded evidence time',
+  EVIDENCE_OUTSIDE_WINDOW:
+    'the recorded evidence time lies outside this window (a data inconsistency, so no time is shown)',
+  EVIDENCE_BEFORE_REFERENCE:
+    'the recorded evidence time is earlier than the reference (a data inconsistency, so no time is shown)',
+  FUTURES_OLD_METHOD:
+    'an old-method row: its highest is a bound between two LBank snapshots, timed by LBank’s clock, not a price we observed at a known moment',
+};
+
+/** Futures caveat wherever its time to high is shown (tooltip, Details, help). */
+export const FUTURES_TO_HIGH_NOTE =
+  'Futures prices are observed about once a minute, so this is the time until we observed this high, not the moment the market first reached that price.';
+
+const TO_HIGH_EVIDENCE: Record<TimeToHigh['basis'], string> = {
+  SPOT_TRADE_TIME: 'the highest verified LBank Spot trade (equal highs: the earliest trade)',
+  FUTURES_RESPONSE_RECEIVED:
+    'our response that carried the highest observed Futures price (equal highs: the earliest response)',
+};
+
+/** "2 h 13 m to high" (provisional: marked *), or "to high: Unavailable". */
+export function toHighLine(t: TimeToHigh): string {
+  return t.status === 'AVAILABLE' && t.ms !== null
+    ? `${toHighText(t.ms)} to high${t.provisional ? '*' : ''}`
+    : 'to high: Unavailable';
+}
+
+/**
+ * How settled the value is, from its venue's status: [short word, explanation]. A Spot PARTIAL row is
+ * not Final but is frozen (its window and retries are over), so it is not "still changing".
+ */
+export function toHighFinality(t: TimeToHigh, status?: string): [string, string] {
+  if (!t.provisional)
+    return t.basis === 'SPOT_TRADE_TIME'
+      ? ['Final', 'Final: this time no longer changes.']
+      : [
+          'Closed',
+          'Closed: the window is over; this time no longer changes (as observed, never Final).',
+        ];
+  if (status === 'PARTIAL')
+    return [
+      'Partial',
+      'Partial: measured over the verified part of the window only (some minutes could not be fetched or verified); not Final, and no longer updated.',
+    ];
+  return [
+    'Provisional',
+    'Provisional: a later, higher price can still change both the high and this time.',
+  ];
+}
+
+/** "2 h 13 m · Provisional", "· Partial", "· Final" (Spot) / "· Closed" (Futures), or "Unavailable (why)". */
+export function toHighValue(t: TimeToHigh, status?: string): string {
+  if (t.status !== 'AVAILABLE' || t.ms === null)
+    return `Unavailable (${TIME_TO_HIGH_REASON[t.reason ?? ''] ?? humanize(t.reason ?? 'unknown').toLowerCase()})`;
+  return `${toHighText(t.ms)} · ${toHighFinality(t, status)[0]}`;
+}
+
+/** Tooltip text: the exact span, both instants (display zone), finality and caveats. */
+export function toHighTitle(t: TimeToHigh, status?: string): string {
+  if (t.status !== 'AVAILABLE' || t.ms === null) return `Time to observed high: ${toHighValue(t)}.`;
+  const futures = t.basis === 'FUTURES_RESPONSE_RECEIVED';
+  return [
+    `Time to observed high: ${exactSpanText(t.ms)}, from this window’s start ${fmtExact(t.from)} to ${TO_HIGH_EVIDENCE[t.basis]} at ${fmtExact(t.evidenceAt)}.`,
+    toHighFinality(t, status)[1],
+    futures ? FUTURES_TO_HIGH_NOTE : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }

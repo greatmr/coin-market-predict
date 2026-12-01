@@ -36,6 +36,10 @@ import {
 } from './modules/lbank-observation/lbank-market.source.js';
 import { ObservationReadService } from './modules/lbank-observation/observation-read.service.js';
 import { ObservationService } from './modules/lbank-observation/observation.service.js';
+import {
+  renderTimeToHighAudit,
+  timeToHighAudit,
+} from './modules/lbank-observation/time-to-high-audit.js';
 import { PipelineService } from './modules/pipeline/pipeline.service.js';
 import { ReadModelService } from './modules/read-model/read-model.service.js';
 import { isCmcIdProvider } from './modules/sources/cmc-id-providers.js';
@@ -108,6 +112,12 @@ const HELP = `Coins Predicts CLI — Two-Tier VMC strategy (docs/strategy-two-ti
                                Observations, newest signal first
   observation:check            Routing check: every post-cutover queue row accounted for, no event in
                                both trackers, none without its observation (exit 1 when not ok)
+  observation:time-to-high [--json]
+                               Read-only check of each event's time to observed high (Spot and
+                               Futures): the same value on every surface (table, Details, overlaps,
+                               CSV), resting on the earliest stored evidence of the highest inside
+                               its own window; lists the events where it cannot be established
+                               (exit 1 when a value is not reliable)
 
   Storage (docs/operator-guide.md § Storage cleanup; take a backup before --apply)
   storage:prune [--apply] [--vacuum]
@@ -641,7 +651,7 @@ async function main() {
                 `${r.total} observations (prices: LBank Spot trades; provisional unless FINAL)`,
                 ...r.rows.map(
                   (o) =>
-                    `${o.crawlAt}  start ${o.window?.start ?? 'pending'} (${o.window?.source ?? '—'})  ${o.symbol.padEnd(10)} ${o.stars}★  ${(o.pair.symbol ?? '—').padEnd(14)} ${o.status.padEnd(16)} ref ${o.reference.price ?? '—'}${o.reference.delayMs !== null ? ` +${(o.reference.delayMs / 1000).toFixed(3)}s` : ''}  highest ${o.highest?.pct ? `${Number(o.highest.pct).toFixed(3)}%` : '—'}  lowest ${o.lowest?.pct ? `${Number(o.lowest.pct).toFixed(3)}%` : '—'}  minutes ${o.coverage.minutesPresent}/${o.coverage.minutesExpected ?? '—'}${o.flags.length ? `  flags ${o.flags.join(',')}` : ''}`,
+                    `${o.crawlAt}  start ${o.window?.start ?? 'pending'} (${o.window?.source ?? '—'})  ${o.symbol.padEnd(10)} ${o.stars}★  ${(o.pair.symbol ?? '—').padEnd(14)} ${o.status.padEnd(16)} ref ${o.reference.price ?? '—'}${o.reference.delayMs !== null ? ` +${(o.reference.delayMs / 1000).toFixed(3)}s` : ''}  highest ${o.highest?.pct ? `${Number(o.highest.pct).toFixed(3)}%` : '—'}${o.timeToHigh.ms !== null ? ` after ${(o.timeToHigh.ms / 1000).toFixed(3)}s` : ''}  lowest ${o.lowest?.pct ? `${Number(o.lowest.pct).toFixed(3)}%` : '—'}  minutes ${o.coverage.minutesPresent}/${o.coverage.minutesExpected ?? '—'}${o.flags.length ? `  flags ${o.flags.join(',')}` : ''}`,
                 ),
               ].join('\n'),
         );
@@ -651,6 +661,16 @@ async function main() {
         const c = await ctx.get(ObservationReadService).routingCheck();
         out(c);
         if (!c.ok) process.exitCode = 1;
+        break;
+      }
+      case 'observation:time-to-high': {
+        const a = await timeToHighAudit(
+          ctx.get(DataSource),
+          ctx.get(ObservationReadService),
+          cfg.DATA_SOURCE,
+        );
+        out(process.argv.includes('--json') ? a : renderTimeToHighAudit(a));
+        if (!a.ok) process.exitCode = 1;
         break;
       }
       default:

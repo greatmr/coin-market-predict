@@ -776,10 +776,19 @@ export class FuturesQuoteService implements OnApplicationShutdown {
     let highest = ext(x?.hi ?? null);
     let lowest = ext(x?.lo ?? null);
     if (reference) {
-      const rp = reference.price!.toFixed();
-      const ro = { price: rp, observedMs: reference.responseMs, pollId: reference.pollId };
-      if (!highest || new D(rp).gt(highest.price)) highest = ro;
-      if (!lowest || new D(rp).lt(lowest.price)) lowest = ro;
+      const rp = reference.price!;
+      const ro = {
+        price: rp.toFixed(),
+        observedMs: reference.responseMs,
+        pollId: reference.pollId,
+      };
+      // Ties go to the earliest receipt (windowValues), the reference included: its own snapshot row
+      // is missing when another request stored the same LBank snapshot first, so the SQL above can
+      // only offer a later observation of the same price.
+      const earlierTie = (e: { price: string; observedMs: number }) =>
+        rp.eq(e.price) && ro.observedMs < e.observedMs;
+      if (!highest || rp.gt(highest.price) || earlierTie(highest)) highest = ro;
+      if (!lowest || rp.lt(lowest.price) || earlierTie(lowest)) lowest = ro;
     }
     return {
       count: x?.n ?? 0,

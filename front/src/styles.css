@@ -4944,6 +4944,13 @@ fieldset.plain {
   color: var(--muted);
   white-space: nowrap;
 }
+/* A third, quieter line: e.g. the time to observed high under a Highest. */
+.obs-two .x {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 .obs-two.muted .v {
   color: var(--muted);
 }

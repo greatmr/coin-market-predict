@@ -10,7 +10,7 @@ import { infoDialog } from '../../lib/feedback';
 import { fmtExact, fmtPct, fmtPrice, fmtTime } from '../../lib/format';
 
 import { onObservationChange } from './changes';
-import { FUT_STATUS, STATUS, spanText } from './labels';
+import { FUT_STATUS, STATUS, spanText, toHighLine, toHighTitle } from './labels';
 import type { ObservationOverlaps, ObservationRow } from './types';
 
 const pct = (v: string | null | undefined, provisional: boolean) =>
@@ -105,7 +105,11 @@ function OverlapList({ id }: { id: string }) {
                 <th scope="col" className="num">
                   Spot ref.
                 </th>
-                <th scope="col" className="num">
+                <th
+                  scope="col"
+                  className="num"
+                  title="Each event’s own Spot highest and lowest, and its time to observed high measured from its own window start"
+                >
                   Spot high / low
                 </th>
                 <th scope="col">Status (Spot · Futures)</th>
@@ -124,7 +128,12 @@ function OverlapList({ id }: { id: string }) {
                   </td>
                   <td className="wrap">{why(me, winOf(x), x.relation)}</td>
                   <td className="num">{x.reference.price ? fmtPrice(x.reference.price) : '—'}</td>
-                  <td className="num">{`${pct(x.highest?.pct, x.provisional)} / ${pct(x.lowest?.pct, x.provisional)}`}</td>
+                  <td className="num" title={toHighTitle(x.timeToHigh, x.status)}>
+                    {`${pct(x.highest?.pct, x.provisional)} / ${pct(x.lowest?.pct, x.provisional)}`}
+                    {x.highest ? (
+                      <div className="muted small">{toHighLine(x.timeToHigh)}</div>
+                    ) : null}
+                  </td>
                   <td>
                     <Lab map={STATUS} k={x.status} />
                     {x.futuresSampled ? (
