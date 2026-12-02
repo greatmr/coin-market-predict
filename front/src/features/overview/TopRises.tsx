@@ -185,7 +185,11 @@ function CoinsFoot({ data, market }: { data: TopRiseCoins; market: string }) {
   const c = data.counts;
   return (
     <p>
-      {`${fmtInt(c.matchingEvents)} ${market} events match the market and filters; ${fmtInt(c.rankEligibleEvents)} are rank-eligible, from ${fmtInt(c.eligibleAssets)} distinct coins. Showing the top ${fmtInt(data.coins.length)} of ${fmtInt(c.eligibleAssets)} coins, ranked by each coin’s highest eligible observed rise, then the earlier signal start, then the observation id. Rules ${data.rulesVersion}.`}
+      {`${fmtInt(c.matchingEvents)} ${market} events match the market and filters; ${fmtInt(c.rankEligibleEvents)} are rank-eligible, from ${fmtInt(c.eligibleAssets)} distinct coins. `}
+      {data.coins.length
+        ? `Showing the top ${fmtInt(data.coins.length)} of ${fmtInt(c.eligibleAssets)} coins, ranked by each coin’s highest eligible observed rise, then the earlier signal start, then the observation id. `
+        : 'No coin qualifies, so none is shown. '}
+      {`Rules ${data.rulesVersion}.`}
       {c.assetsWithoutEligible
         ? ` ${fmtInt(c.assetsWithoutEligible)} coin${c.assetsWithoutEligible === 1 ? '' : 's'} with matching events but none rank-eligible (not ranked).`
         : ''}
