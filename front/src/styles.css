@@ -6228,26 +6228,45 @@ a.ov-id {
   font-weight: 600;
 }
 
-/* Pipeline status */
+/* Pipeline status: the stages lay out by the panel's own width (one row of 10, 5 + 5, or 2 per row);
+   arrows only between stages of the same row; every line stays on one line. */
+.ov-pipe {
+  container-type: inline-size;
+}
 .ov-stages {
   list-style: none;
   margin: 8px 0 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(10, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+@container (min-width: 620px) {
+  .ov-stages {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+@container (min-width: 1450px) {
+  .ov-stages {
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+  }
 }
 .ov-stage {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 10px;
+  gap: 4px;
+  padding: 9px 10px;
   border: 1px solid var(--edge);
   border-radius: var(--r-sm);
   background: var(--glass);
   font-size: 12px;
   min-width: 0;
+}
+.ov-stage > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ov-stage.failed {
   border-color: var(--bad);
@@ -6263,6 +6282,45 @@ a.ov-id {
   font-weight: 600;
   color: var(--text);
 }
+.ov-stage-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.ov-stage-status i {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  font: 700 9px/1 var(--font);
+  font-style: normal;
+  background: var(--track);
+}
+.ov-stage-status.good {
+  color: var(--accent);
+}
+.ov-stage-status.good i {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.ov-stage-status.bad {
+  color: var(--bad);
+}
+.ov-stage-status.bad i {
+  background: var(--bad);
+  color: var(--secondary-100);
+}
+.ov-stage-status.info {
+  color: var(--mean);
+}
+.ov-stage-status.info i {
+  background: var(--mean);
+  color: var(--secondary-800);
+}
 .ov-stage-time {
   font-variant-numeric: tabular-nums;
 }
@@ -6273,10 +6331,29 @@ a.ov-id {
 .ov-arrow {
   position: absolute;
   left: -8px;
-  top: 12px;
+  top: 10px;
   transform: translateX(-50%);
   color: var(--muted);
   font-size: 11px;
+}
+.ov-stage:nth-child(2n + 1) .ov-arrow {
+  display: none;
+}
+@container (min-width: 620px) {
+  .ov-stage:nth-child(2n + 1) .ov-arrow {
+    display: inline;
+  }
+  .ov-stage:nth-child(5n + 1) .ov-arrow {
+    display: none;
+  }
+}
+@container (min-width: 1450px) {
+  .ov-stage:nth-child(5n + 1) .ov-arrow {
+    display: inline;
+  }
+  .ov-stage:first-child .ov-arrow {
+    display: none;
+  }
 }
 .ov-pipe-foot {
   display: flex;
@@ -6287,14 +6364,6 @@ a.ov-id {
   margin-top: 12px;
 }
 
-@media (max-width: 1400px) {
-  .ov-stages {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-  }
-  .ov-stage:nth-child(5n + 1) .ov-arrow {
-    display: none;
-  }
-}
 @media (max-width: 1100px) {
   .ov-cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -6310,12 +6379,6 @@ a.ov-id {
   .ov-cards,
   .ov-qlist {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .ov-stages {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .ov-stage .ov-arrow {
-    display: none;
   }
   .ov-kv {
     grid-template-columns: repeat(2, minmax(0, 1fr));

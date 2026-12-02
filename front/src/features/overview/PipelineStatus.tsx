@@ -128,11 +128,20 @@ export default function PipelineStatus({ ov, now }: { ov: Overview; now: number 
                 </span>
               ) : null}
               <span className="ov-stage-name">{label}</span>
-              {s ? (
-                <Badge tone={STAGE_TONE[s.status] ?? 'none'}>{state}</Badge>
-              ) : (
-                <span className="muted small">{state}</span>
-              )}
+              <span className={`ov-stage-status ${s ? (STAGE_TONE[s.status] ?? 'none') : 'none'}`}>
+                <i aria-hidden="true">
+                  {!s
+                    ? '–'
+                    : s.status === 'succeeded'
+                      ? '✓'
+                      : s.status === 'failed'
+                        ? '✕'
+                        : s.status === 'running'
+                          ? '…'
+                          : '•'}
+                </i>
+                {state}
+              </span>
               <span className="ov-stage-time">
                 {s?.finishedAt && d !== null
                   ? `took ${fmtMs(d)}`
