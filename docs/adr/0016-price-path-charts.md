@@ -114,3 +114,14 @@ be pointed at. A Spot extreme is one trade inside its minute, so it is not a poi
   trades: no candle-based extreme and no price inside a minute is drawn.
 - `observation:path-check` also checks that each venue's time to high / low equals its marker's time
   after t = 0 and that a Spot extreme's minute is drawn from verified trades.
+
+## Amendment 2026-12-02 (3): later published signals as chart annotations
+
+Each Chart view marks the same coin's (CMC id) other published star events whose actionable
+publication lies strictly inside its window, at that publication, in both panels, with each event's
+own Spot and Futures observation references on hover / tap and a click (or second tap) to its own
+Details (docs § 8b). Read-only: one new endpoint (`GET /api/observations/:id/subsequent`) over the
+existing tables, no stored data, no rule, cadence or value change; the markers are outside the price
+scales, the readout and every stored value. Alternatives not taken: adding the list to the `/path`
+answer (its `unless` signature covers only this event's values, so a new publication or another
+event's reference would not refresh it); matching by ticker (two coins can share one).

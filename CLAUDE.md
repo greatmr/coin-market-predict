@@ -94,6 +94,8 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   Futures = the rule's eligible observed quotes; markers = stored values (selectable; the readout
   names a hovered minute close / observed quote, never as an extreme). Never a rule input;
   `observation:path-check` audits it.
+  Later published signals of the same CMC id inside the window (actionable_at strictly between
+  start and end, µs) are annotation markers (`GET /api/observations/:id/subsequent`, docs § 8b).
 - **Storage scope** (`docs/adr/0008-storage-scope.md`, D4): every coin is screened hourly and kept
   in the registry, but only ranks 1–1200 are stored as snapshots and only Review Queue rows as
   `scan_result`; other coins are counted on `scan_run.counts` and traced on request

@@ -1714,6 +1714,48 @@ describe('LBank Futures observed quote (lbank-futures-quote-1)', () => {
     expect({ ...(await obsOf(1)), updatedAt: null }).toEqual({ ...spotBefore, updatedAt: null });
   });
 
+  it('later signals in a window: each carries its own observed quote, delays from its own publication', async () => {
+    await setup();
+    const S2 = t('2030-01-02T06:07:04.250Z').getTime();
+    lbank.futuresPath.set('ABCUSDT', [
+      { atMs: S - 30_000, price: '1.000', turnover: '100' },
+      { atMs: S2 - 1_000, price: '1.250', turnover: '140' },
+    ]);
+    await intakeAbc(3);
+    await publishAt(S + 15);
+    await intake(row(1, 'abc', 2, '2030-01-02T06:07:00.000Z', { price: new D('1.25') }), {
+      scanCommitAt: new Date(S2).toISOString(),
+    });
+    lbank.futuresSendDelayMs = 100;
+    lbank.futuresLatencyMs = 400;
+    at(S2 + 20);
+    const e2 = await db.getRepository(ObsEvent).findOneByOrFail({ cmcId: 1, starCount: 2 });
+    await quotes().capture(e2.sourceBatchId, 'PUBLICATION', 99);
+
+    const base = await obsOf(1, 3);
+    const s = (await app.get(ObservationReadService).subsequentSignals(base.id))!;
+    expect(s.signals).toHaveLength(1);
+    const x = s.signals[0]!;
+    const r = (await refOf(1, 'ENTRY', 2))!;
+    const baseRef = (await refOf(1, 'ENTRY', 3))!;
+    expect(x.row.futuresSampled).toMatchObject({
+      method: 'OBSERVED_QUOTE',
+      rulesVersion: 'lbank-futures-quote-1',
+      quote: { price: '1.25', pollId: r.poll_id },
+    });
+    expect(r.poll_id).not.toBe(baseRef.poll_id);
+    // Request sent / response received / stored − this signal's own publication (our clock).
+    expect(x.times).toMatchObject({
+      futuresRequestDelayMs: r.request_started_at.getTime() - S2,
+      futuresResponseDelayMs: r.response_received_at.getTime() - S2,
+      futuresStorageDelayMs: r.stored_at.getTime() - S2,
+    });
+    expect(x.times.futuresRequestDelayMs).toBe(120);
+    expect(x.times.futuresResponseDelayMs).toBe(520);
+    // The marker stays at the publication, never at the response time.
+    expect(x.publishedAt).toBe('2030-01-02T06:07:04.250000Z');
+  });
+
   it('a request sent before the start never qualifies, even when answered after it; old snapshots never do', async () => {
     await setup();
     lbank.futuresPath.set('ABCUSDT', [
@@ -4083,5 +4125,139 @@ describe('price path for the Chart view (docs § 8a)', () => {
     expect(bad.problems.map((x) => x.problems.join(' '))).toContainEqual(
       expect.stringMatching(/outside their LBank minute's traded-price candle/),
     );
+  });
+});
+
+describe('later published signals in a window (docs § 8b)', () => {
+  const read = () => app.get(ObservationReadService);
+  const obsIdOf = async (cmcId: number, date: string, stars: number) => {
+    const e = await db
+      .getRepository(ObsEvent)
+      .findOneByOrFail({ cmcId, detectedUtcDate: date, starCount: stars });
+    const o = await db.getRepository(Observation).findOneByOrFail({ eventId: e.id });
+    return { event: e, obs: o };
+  };
+
+  it('strictly inside the window by publication time, same CMC id, each event once; recalculated per event', async () => {
+    await setCutover();
+    // Base: 1★, published (scan commit) at S; its window is [S, S + 168 h).
+    const S = '2030-01-02T00:07:05.173Z';
+    const END = '2030-01-09T00:07:05.173Z';
+    await intake(row(1, 'abc', 1, '2030-01-02T00:07:00Z'), { scanCommitAt: S });
+    // Controlled edge cases (synthetic): published exactly at the start (excluded), 1 ms after it.
+    await intake(row(1, 'abc', 2, '2030-01-02T00:07:00Z'), { scanCommitAt: S });
+    await intake(row(1, 'abc', 3, '2030-01-02T00:07:00Z'), {
+      scanCommitAt: '2030-01-02T00:07:05.174Z',
+    });
+    // Inside, on later UTC days: a 2★ and a 1★.
+    await intake(row(1, 'abc', 2, '2030-01-04T10:07:00Z'), {
+      scanCommitAt: '2030-01-04T10:07:06.500Z',
+    });
+    await intake(row(1, 'abc', 1, '2030-01-05T23:07:00Z'), {
+      scanCommitAt: '2030-01-05T23:07:09.000Z',
+    });
+    // 1 ms before the end (included), exactly at the end and after it (excluded).
+    await intake(row(1, 'abc', 1, '2030-01-09T00:07:00Z'), {
+      scanCommitAt: '2030-01-09T00:07:05.172Z',
+    });
+    await intake(row(1, 'abc', 2, '2030-01-09T00:07:00Z'), { scanCommitAt: END });
+    await intake(row(1, 'abc', 3, '2030-01-09T00:07:00Z'), {
+      scanCommitAt: '2030-01-09T00:07:05.174Z',
+    });
+    // Another coin with the same ticker (another CMC id) inside the window: never this coin's signal.
+    await intake(row(2, 'abc', 3, '2030-01-04T10:07:00Z', { name: 'Other ABC (synthetic)' }), {
+      scanCommitAt: '2030-01-04T10:07:06.000Z',
+    });
+    // A row that was not in the published queue opens no event, so it can never be a marker.
+    await intake(row(1, 'abc', 3, '2030-01-06T05:07:00Z', { inQueue: false }), {
+      scanCommitAt: '2030-01-06T05:07:08.000Z',
+    });
+    expect(
+      await db.getRepository(ObsEvent).countBy({ cmcId: 1, detectedUtcDate: '2030-01-06' }),
+    ).toBe(0);
+
+    const base = await obsIdOf(1, '2030-01-02', 1);
+    expect(base.obs.actionableAt!.toISOString()).toBe(S);
+    const s = (await read().subsequentSignals(base.obs.id))!;
+    expect(s.base).toEqual({
+      observationId: base.obs.id,
+      eventId: base.event.id,
+      cmcId: 1,
+      symbol: 'ABC',
+      window: { start: '2030-01-02T00:07:05.173000Z', end: '2030-01-09T00:07:05.173000Z' },
+    });
+    const want = [
+      ['2030-01-02', 3, '2030-01-02T00:07:05.174000Z'],
+      ['2030-01-04', 2, '2030-01-04T10:07:06.500000Z'],
+      ['2030-01-05', 1, '2030-01-05T23:07:09.000000Z'],
+      ['2030-01-09', 1, '2030-01-09T00:07:05.172000Z'],
+    ] as const;
+    expect(s.signals.map((x) => [x.stars, x.publishedAt])).toEqual(
+      want.map(([, stars, at]) => [stars, at]),
+    );
+    for (const [i, [date, stars]] of want.entries()) {
+      const e = await obsIdOf(1, date, stars);
+      const x = s.signals[i]!;
+      // The marker's identity is the event's own: observation id, event id, CMC id, stars.
+      expect([x.observationId, x.eventId, x.cmcId, x.row.id, x.row.eventId]).toEqual([
+        e.obs.id,
+        e.event.id,
+        1,
+        e.obs.id,
+        e.event.id,
+      ]);
+      // Its publication is its own actionable start (never the crawl time), and its own window.
+      expect(x.publishedAt.replace('000Z', 'Z')).toBe(e.obs.actionableAt!.toISOString());
+      expect(x.row.window!.start).toBe(e.obs.observationStart!.toISOString());
+      expect(x.sinceBaseStartMs).toBe(e.obs.actionableAt!.getTime() - t(S).getTime());
+      // No market data yet: the marker is there, the references are explicitly pending.
+      expect(x.row.reference.status).toBe('PENDING');
+      expect(x.times.spotReferenceTradeDelayMs).toBeNull();
+    }
+    // Repeated reads give the same list (no duplicates from joins or refreshes).
+    expect(await read().subsequentSignals(base.obs.id)).toEqual(s);
+    expect(s.unplaced).toEqual([]);
+
+    // Opening a later event recalculates relative to its own window: the base is earlier, so it is
+    // not listed; the later ones inside its own [start, start + 168 h) are.
+    const mid = await obsIdOf(1, '2030-01-04', 2);
+    const m = (await read().subsequentSignals(mid.obs.id))!;
+    expect(m.base.window!.start).toBe('2030-01-04T10:07:06.500000Z');
+    expect(m.signals.map((x) => x.publishedAt)).toEqual([
+      '2030-01-05T23:07:09.000000Z',
+      '2030-01-09T00:07:05.172000Z',
+      '2030-01-09T00:07:05.173000Z',
+      '2030-01-09T00:07:05.174000Z',
+    ]);
+    expect(await read().subsequentSignals('00000000-0000-4000-8000-000000000000')).toBeNull();
+  });
+
+  it('each signal carries its own Spot reference once verified; the base event’s values do not change', async () => {
+    await setCutover();
+    await intake(row(1, 'abc', 1, '2030-01-02T00:07:00Z'), {
+      scanCommitAt: '2030-01-02T00:07:05.000Z',
+    });
+    await intake(row(1, 'abc', 2, '2030-01-02T06:07:00Z'), {
+      scanCommitAt: '2030-01-02T06:07:04.000Z',
+    });
+    const [a, b] = [await obsOf(1, 1), await obsOf(1, 2)];
+    const pending = (await read().subsequentSignals(a.id))!.signals[0]!;
+    expect([pending.observationId, pending.row.reference.status]).toEqual([b.id, 'PENDING']);
+
+    await runJob('2030-01-02T12:00:00Z');
+    const baseBefore = (await read().detail(a.id))!;
+    const s = (await read().subsequentSignals(a.id))!;
+    expect(s.signals).toHaveLength(1);
+    const x = s.signals[0]!;
+    // The later event's own first verified trade after its own start (06:07:30), not the base's (00:07:30).
+    expect(x.row.reference).toMatchObject({ status: 'VERIFIED', at: '2030-01-02T06:07:30.000Z' });
+    expect(x.row.reference.price).not.toBeNull();
+    expect(x.times.spotReferenceTradeDelayMs).toBe(26_000);
+    // The marker stays at the publication, not at the reference trade.
+    expect(x.publishedAt).toBe('2030-01-02T06:07:04.000000Z');
+    const baseAfter = (await read().detail(a.id))!;
+    expect(baseAfter.reference).toEqual(baseBefore.reference);
+    expect([baseAfter.highest, baseAfter.lowest]).toEqual([baseBefore.highest, baseBefore.lowest]);
+    expect(baseAfter.reference.at).toBe('2030-01-02T00:07:30.000Z');
   });
 });

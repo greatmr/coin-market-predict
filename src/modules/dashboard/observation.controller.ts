@@ -123,6 +123,21 @@ export class ObservationController {
     return o;
   }
 
+  /**
+   * The same coin's later published signals inside this observation's window (docs § 8b), each
+   * with its own observation: vertical markers in the Chart view. Read-only.
+   */
+  @Get(':id/subsequent')
+  async subsequent(@Param('id', new ZodValidationPipe(UuidSchema)) id: string) {
+    const s = await this.read.subsequentSignals(id);
+    if (!s)
+      throw new NotFoundException({
+        message: 'no observation with this id',
+        code: ErrorCodes.OBSERVATION_NOT_FOUND,
+      });
+    return s;
+  }
+
   /** Run the observation job now, in the background under its own lease. */
   @RequirePermission('scan:operate')
   @Post('update')

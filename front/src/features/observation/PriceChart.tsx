@@ -4,7 +4,9 @@
 // own reference. Prices, percentages and times are the server's exact values; this file only places
 // them and rounds for display. The open chart re-reads the path on the page's change notices (only
 // the new tail while what it holds is unchanged), keeps the user's zoom and position, and follows new
-// data while its right edge is at the latest data.
+// data while its right edge is at the latest data. Later published signals of the same coin inside the
+// window (GET /api/observations/:id/subsequent, docs § 8b) are vertical markers at their publication
+// in every panel: an annotation that never feeds a value, a scale or the readout.
 import {
   type Dispatch,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -25,6 +27,7 @@ import { humanize } from '../../lib/constants';
 import { infoDialog } from '../../lib/feedback';
 import { fmtClock, fmtExact, fmtPct, fmtPrice, tz } from '../../lib/format';
 
+import { openObservationDetail } from './ObservationDetail';
 import { onObservationChange } from './changes';
 import {
   FUTURES_PATH_TEXT,
@@ -35,6 +38,16 @@ import {
   STATUS,
 } from './labels';
 import { type MarkKind, type Readout, pctVsRef, readoutOf } from './readout';
+import {
+  type SignalGroup,
+  type VenueInfo,
+  exactMicros,
+  futuresInfo,
+  groupSignals,
+  signalMs,
+  signedSpan,
+  spotInfo,
+} from './signals';
 import type {
   FuturesPath,
   MinuteRange,
@@ -42,6 +55,8 @@ import type {
   PricePath,
   PricePathUnchanged,
   SpotPath,
+  SubsequentSignal,
+  SubsequentSignals,
   TimeToHigh,
 } from './types';
 
@@ -543,6 +558,8 @@ const tOf = (f: XFrame, x: number) =>
 
 interface Panel {
   key: 'spot' | 'futures';
+  /** No price series for this venue: the panel keeps the time axis for the signal markers only. */
+  empty: string | null;
   series: Series | null;
   marks: Mark[];
   lo: number;
@@ -616,6 +633,23 @@ interface StageProps {
   pick: (id: string) => void;
   /** The crosshair's time: the pointer (or keyboard), else the selected marker. */
   cross: number | null;
+  /** Later published signals of this coin inside the window (annotation only). */
+  signals: SubsequentSignal[];
+  /** The signal whose information is shown (by observation id); `pinned` after a tap or click. */
+  sigFocus: SigFocus | null;
+  setSigFocus: Dispatch<SetStateAction<SigFocus | null>>;
+  openSignal: (s: SubsequentSignal, to: 'detail' | 'chart') => void;
+}
+
+interface SigFocus {
+  id: string;
+  pinned: boolean;
+}
+
+/** The signal group an event target belongs to (its flag or line). */
+function signalUnder(target: EventTarget | null): string | null {
+  const el = target instanceof Element ? target.closest('[data-signal]') : null;
+  return el?.getAttribute('data-signal') ?? null;
 }
 
 /** The marker an event target belongs to. */
@@ -639,18 +673,57 @@ function Stage({
   setPinned,
   pick,
   cross,
+  signals,
+  sigFocus,
+  setSigFocus,
+  openSignal,
 }: StageProps) {
   const [boxRef, w] = useWidth<HTMLDivElement>();
   const start = Date.parse(path.window!.start);
   const end = Date.parse(path.window!.end);
   const narrow = w > 0 && w < 600;
   const candleIdx = useMemo(() => candleIndex(path), [path]);
+  // A hovered signal's information stays a moment after the pointer leaves, so it can be reached.
+  const hideTimer = useRef<number | null>(null);
+  const cancelHide = () => {
+    if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
+    hideTimer.current = null;
+  };
+  const hideSoon = () => {
+    if (hideTimer.current !== null) return;
+    hideTimer.current = window.setTimeout(() => {
+      hideTimer.current = null;
+      setSigFocus((f) => (f?.pinned ? f : null));
+    }, 350);
+  };
+  useEffect(() => cancelHide, []);
   const panels: Panel[] = [];
   for (const [key, series, venue] of [
     ['spot', spot, path.spot.available],
     ['futures', futures, path.futures.available],
   ] as const) {
-    if (!venue) continue;
+    if (!venue) {
+      // Without a price series the venue still shows the signals on the shared time axis: no
+      // price, no scale, no synthetic point.
+      if (!signals.length) continue;
+      const reason =
+        key === 'spot'
+          ? (SPOT_PATH_TEXT[path.spot.reason ?? ''] ?? humanize(path.spot.reason ?? 'no data'))
+          : (FUTURES_PATH_TEXT[path.futures.reason ?? ''] ??
+            humanize(path.futures.reason ?? 'no data'));
+      panels.push({
+        key,
+        empty: reason,
+        series: null,
+        marks: [],
+        lo: 0,
+        hi: 1,
+        ticks: [],
+        dp: 0,
+        height: 70,
+      });
+      continue;
+    }
     const own = marks.filter((m) => m.venue === key);
     const r = yRange(series, own, view.from, view.to, key === 'futures' ? candleIdx : null) ?? [
       0, 1,
@@ -658,6 +731,7 @@ function Stage({
     const ticks = niceTicks(r[0], r[1], narrow ? 3 : 4);
     panels.push({
       key,
+      empty: null,
       series,
       marks: own,
       lo: r[0],
@@ -693,6 +767,9 @@ function Stage({
     moved: boolean;
     /** The marker the press began on: a click on it selects it. */
     mark: string | null;
+    /** The signal group the press began on, and the pointer's type (mouse, touch, pen). */
+    signal: string | null;
+    ptype: string;
   } | null>(null);
   const pinch = useRef(new Map<number, number>());
   const pinch0 = useRef<{ d: number; v: View; mid: number } | null>(null);
@@ -777,8 +854,17 @@ function Stage({
       return;
     }
     if (e.button !== 0) return;
-    const m = markUnder(e.target, marks);
-    drag.current = { id: e.pointerId, x, v: view, moved: false, mark: m?.id ?? null };
+    const sg = signalUnder(e.target);
+    const m = sg ? null : markUnder(e.target, marks);
+    drag.current = {
+      id: e.pointerId,
+      x,
+      v: view,
+      moved: false,
+      mark: m?.id ?? null,
+      signal: sg,
+      ptype: e.pointerType,
+    };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -804,6 +890,15 @@ function Stage({
         return;
       }
     }
+    // A mouse over a signal's flag or line shows its information (a touch shows it on a tap).
+    if (!d && e.pointerType === 'mouse') {
+      const sg = signalUnder(e.target);
+      const first = sg ? sg.split(',')[0]! : null;
+      if (first) {
+        cancelHide();
+        setSigFocus((f) => (f?.pinned || f?.id === first ? f : { id: first, pinned: false }));
+      } else if (sigFocus && !sigFocus.pinned) hideSoon();
+    }
     // On a marker the readout is that marker's stored values, at its exact time.
     const m = d ? null : markUnder(e.target, marks);
     if (m) hoverTo(m.t, m.id);
@@ -816,6 +911,17 @@ function Stage({
     if (d && d.id === e.pointerId) {
       drag.current = null;
       if (d.moved) return;
+      // A signal: a mouse click opens its Details (one signal under the flag); a tap first shows its
+      // information and a second tap on it opens it; a flag holding several shows the list.
+      const g = d.signal ? groups.find((x) => x.key === d.signal) : undefined;
+      if (g) {
+        const one = g.items.length === 1 ? g.items[0]! : null;
+        const shown = !!sigFocus?.pinned && g.items.some((s) => s.observationId === sigFocus.id);
+        if (one && (d.ptype === 'mouse' || shown)) openSignal(one, 'detail');
+        else setSigFocus({ id: g.items[0]!.observationId, pinned: true });
+        return;
+      }
+      if (sigFocus?.pinned) setSigFocus(null);
       // A click or tap on a marker selects it (again: clears it); elsewhere it clears the selection.
       const m = d.mark ? marks.find((x) => x.id === d.mark) : undefined;
       if (m) {
@@ -864,6 +970,10 @@ function Stage({
       e.preventDefault();
       const id = hover.mark;
       setPinned((p) => (p === id ? null : id));
+    } else if (e.key === 'Escape' && sigFocus) {
+      e.preventDefault();
+      e.stopPropagation();
+      setSigFocus(null);
     } else if (e.key === 'Escape' && (hover !== null || pinned !== null)) {
       // Consumed here, so the dialog stays open.
       e.preventDefault();
@@ -872,6 +982,28 @@ function Stage({
       else setPinned(null);
     }
   };
+
+  const flagFocus = (g: SignalGroup) => {
+    cancelHide();
+    setSigFocus((f) => (f?.pinned ? f : { id: g.items[0]!.observationId, pinned: false }));
+  };
+  const flagKey = (e: ReactKeyboardEvent<SVGGElement>, g: SignalGroup) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (g.items.length === 1) openSignal(g.items[0]!, 'detail');
+    else setSigFocus({ id: g.items[0]!.observationId, pinned: true });
+  };
+  const groups = useMemo(
+    () =>
+      groupSignals(signals, view.from, view.to, (t) =>
+        xOf({ w: fx.w, left: fx.left, right: fx.right, from: view.from, to: view.to }, t),
+      ),
+    [signals, view.from, view.to, fx.w, fx.left, fx.right],
+  );
+  const shownGroup = sigFocus
+    ? (groups.find((g) => g.items.some((s) => s.observationId === sigFocus.id)) ?? null)
+    : null;
 
   const xTicks = useMemo(() => {
     const span = view.to - view.from;
@@ -898,33 +1030,71 @@ function Stage({
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
-        onPointerLeave={(e) => e.pointerType === 'mouse' && !drag.current && setHover(null)}
+        onPointerLeave={(e) => {
+          if (e.pointerType !== 'mouse' || drag.current) return;
+          setHover(null);
+          if (sigFocus && !sigFocus.pinned) hideSoon();
+        }}
         onDoubleClick={() => setView(domain)}
         onKeyDown={onKey}
       >
         {w ? (
           <>
-            {panels.map((p) => (
-              <PanelView
-                key={p.key}
-                path={path}
-                panel={p}
-                candles={p.key === 'futures' ? candleIdx : null}
-                fx={fx}
-                xTicks={xTicks}
-                hover={hover}
-                cross={cross}
-                pinned={pinned}
-                setHover={setHover}
-                pick={pick}
-                start={start}
-                end={end}
-              />
-            ))}
+            {panels.map((p) =>
+              p.empty !== null ? (
+                <EmptyPanel
+                  key={p.key}
+                  panel={p}
+                  fx={fx}
+                  xTicks={xTicks}
+                  groups={groups}
+                  shown={shownGroup?.key ?? null}
+                  strip={signals.length > 0}
+                  start={start}
+                  end={end}
+                  cross={cross}
+                  onFlagKey={flagKey}
+                  onFlagFocus={flagFocus}
+                />
+              ) : (
+                <PanelView
+                  key={p.key}
+                  path={path}
+                  panel={p}
+                  candles={p.key === 'futures' ? candleIdx : null}
+                  fx={fx}
+                  xTicks={xTicks}
+                  hover={hover}
+                  cross={cross}
+                  pinned={pinned}
+                  setHover={setHover}
+                  pick={pick}
+                  start={start}
+                  end={end}
+                  groups={groups}
+                  shown={shownGroup?.key ?? null}
+                  strip={signals.length > 0}
+                  onFlagKey={flagKey}
+                  onFlagFocus={flagFocus}
+                />
+              ),
+            )}
             <TimeAxis fx={fx} ticks={xTicks} start={start} multiDay={multiDay} cross={cross} />
           </>
         ) : null}
       </div>
+      {shownGroup ? (
+        <SignalPopover
+          group={shownGroup}
+          pinned={!!sigFocus?.pinned}
+          width={fx.w}
+          baseStart={start}
+          onEnter={cancelHide}
+          onLeave={() => sigFocus && !sigFocus.pinned && hideSoon()}
+          onClose={() => setSigFocus(null)}
+          openSignal={openSignal}
+        />
+      ) : null}
     </div>
   );
 }
@@ -954,6 +1124,13 @@ interface PanelProps {
   pick: (id: string) => void;
   start: number;
   end: number;
+  groups: SignalGroup[];
+  /** The signal group whose information is open. */
+  shown: string | null;
+  /** Leave the flag strip above the plot (the window has later signals). */
+  strip: boolean;
+  onFlagKey: (e: ReactKeyboardEvent<SVGGElement>, g: SignalGroup) => void;
+  onFlagFocus: (g: SignalGroup) => void;
 }
 
 function PanelView({
@@ -969,8 +1146,14 @@ function PanelView({
   pick,
   start,
   end,
+  groups,
+  shown,
+  strip,
+  onFlagKey,
+  onFlagFocus,
 }: PanelProps) {
-  const top = 10;
+  // With signals, a strip above the plot holds their flags, so no flag covers a price or marker.
+  const top = strip ? SIGNAL_STRIP : 10;
   const bottom = p.height - 6;
   const fy = (v: number) => top + (1 - (v - p.lo) / (p.hi - p.lo)) * (bottom - top);
   const sr = p.series;
@@ -1191,6 +1374,15 @@ function PanelView({
         {end >= fx.from && end <= fx.to ? (
           <line className="pc-zero" x1={xOf(fx, end)} x2={xOf(fx, end)} y1={top} y2={bottom} />
         ) : null}
+        <SignalLayer
+          groups={groups}
+          fx={fx}
+          bottom={bottom}
+          shown={shown}
+          venue={isSpot ? 'Spot' : 'Futures'}
+          onKey={onFlagKey}
+          onFocus={onFlagFocus}
+        />
         {throughMs !== null && throughMs > fx.from && throughMs < fx.to ? (
           <line
             className="pc-through"
@@ -1481,6 +1673,278 @@ function Legend({
         </span>
       ) : null}
       {children ? <span className="pc-offs">{children}</span> : null}
+    </div>
+  );
+}
+
+// ── Later published signals: vertical markers, flags and their information ───────────────────
+
+/** Height of the strip above a panel's plot that holds the signal flags. */
+const SIGNAL_STRIP = 22;
+
+/**
+ * Each signal's dashed line at its own publication instant (the same x in every panel), one flag per
+ * group of markers that meet at this zoom. The flag and a narrow band along each line are the
+ * pointer and keyboard targets; drawn under the price markers, so those stay on top.
+ */
+function SignalLayer({
+  groups,
+  fx,
+  bottom,
+  shown,
+  venue,
+  onKey,
+  onFocus,
+}: {
+  groups: SignalGroup[];
+  fx: XFrame;
+  bottom: number;
+  shown: string | null;
+  venue: string;
+  onKey: (e: ReactKeyboardEvent<SVGGElement>, g: SignalGroup) => void;
+  onFocus: (g: SignalGroup) => void;
+}) {
+  return (
+    <>
+      {groups.map((g) => {
+        const xs = g.items.map((s) => xOf(fx, signalMs(s)));
+        const one = g.items.length === 1 ? g.items[0]! : null;
+        const label = one ? `${one.stars}★` : `${g.items.length}×`;
+        const fw = 8 + label.length * 7;
+        const flagX = Math.min(g.x, fx.w - fx.right - fw);
+        const name = one
+          ? `${venue} chart: later ${one.stars}-star signal published ${fmtExact(one.publishedAt)}. Enter opens its Details.`
+          : `${venue} chart: ${g.items.length} later signals close together. Enter lists them.`;
+        return (
+          <g
+            key={g.key}
+            className={`pc-signal${shown === g.key ? ' on' : ''}`}
+            data-signal={g.key}
+            role="button"
+            tabIndex={0}
+            aria-label={name}
+            onFocus={() => onFocus(g)}
+            onKeyDown={(e) => onKey(e, g)}
+          >
+            {xs.map((x, i) => (
+              <g key={g.items[i]!.observationId}>
+                <line className="pc-signal-line" x1={x} x2={x} y1={2} y2={bottom} />
+                <rect className="pc-signal-hit" x={x - 4} y={2} width={8} height={bottom - 2} />
+              </g>
+            ))}
+            <path className="pc-signal-flag" d={`M${flagX} 2 h${fw} l-4 8 l4 8 h-${fw} Z`} />
+            <text className="pc-signal-text" x={flagX + 4} y={14.5}>
+              {label}
+            </text>
+          </g>
+        );
+      })}
+    </>
+  );
+}
+
+/** A venue without a price series: its name, why, and the signal markers on the shared time axis. */
+function EmptyPanel({
+  panel: p,
+  fx,
+  xTicks,
+  groups,
+  shown,
+  start,
+  end,
+  cross,
+  onFlagKey,
+  onFlagFocus,
+}: {
+  panel: Panel;
+  fx: XFrame;
+  xTicks: number[];
+  groups: SignalGroup[];
+  shown: string | null;
+  strip: boolean;
+  start: number;
+  end: number;
+  cross: number | null;
+  onFlagKey: (e: ReactKeyboardEvent<SVGGElement>, g: SignalGroup) => void;
+  onFlagFocus: (g: SignalGroup) => void;
+}) {
+  const top = SIGNAL_STRIP;
+  const bottom = p.height - 6;
+  const name = p.key === 'spot' ? 'LBank Spot' : 'LBank Futures';
+  const hx = cross !== null ? xOf(fx, cross) : null;
+  return (
+    <div className={`pc-panel ${p.key} empty`}>
+      <div className="pc-legend" style={{ paddingLeft: fx.left }}>
+        <b>{name}</b>
+        <span className="muted small">{`no price series: ${p.empty ?? ''}`}</span>
+      </div>
+      <svg
+        className="pc-svg"
+        width={fx.w}
+        height={p.height}
+        viewBox={`0 0 ${fx.w} ${p.height}`}
+        role="group"
+        aria-label={`${name}: no price series; later signals only`}
+      >
+        <rect
+          className="pc-empty"
+          x={fx.left}
+          y={top}
+          width={Math.max(0, fx.w - fx.left - fx.right)}
+          height={bottom - top}
+        />
+        {xTicks.map((t) => (
+          <line
+            key={`x${t}`}
+            className="grid-line"
+            x1={xOf(fx, t)}
+            x2={xOf(fx, t)}
+            y1={top}
+            y2={bottom}
+          />
+        ))}
+        {[start, end].map((t) =>
+          t >= fx.from && t <= fx.to ? (
+            <line
+              key={t}
+              className="pc-zero"
+              x1={xOf(fx, t)}
+              x2={xOf(fx, t)}
+              y1={top}
+              y2={bottom}
+            />
+          ) : null,
+        )}
+        <SignalLayer
+          groups={groups}
+          fx={fx}
+          bottom={bottom}
+          shown={shown}
+          venue={p.key === 'spot' ? 'Spot' : 'Futures'}
+          onKey={onFlagKey}
+          onFocus={onFlagFocus}
+        />
+        {hx !== null ? <line className="pc-cross" x1={hx} x2={hx} y1={top} y2={bottom} /> : null}
+      </svg>
+    </div>
+  );
+}
+
+/** One venue's reference of a later signal, as that signal's own observation stores it. */
+function VenueBlock({ title, info }: { title: string; info: VenueInfo }) {
+  return (
+    <div className="pc-sigpop-venue">
+      <div className="pc-sigpop-vhead">
+        <b>{title}</b>
+        <span className="pc-sigpop-state">{info.state}</span>
+      </div>
+      <div className="pc-sigpop-price">
+        {info.price !== null ? <code>{info.price}</code> : <span className="muted">no price</span>}
+      </div>
+      <dl className="pc-sigpop-kv">
+        {info.lines.map((l) => (
+          <div key={l.label}>
+            <dt>{l.label}</dt>
+            <dd>{l.value ?? <span className="muted">not recorded</span>}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+/**
+ * The information of the signal(s) under a flag: each one's identity, exact publication and both
+ * venues' observation references (labelled apart; a missing one stays missing), with actions to open
+ * that event's own Details or Chart. Shown on hover (mouse), focus or tap; pinned after a tap.
+ */
+function SignalPopover({
+  group,
+  pinned,
+  width,
+  baseStart,
+  onEnter,
+  onLeave,
+  onClose,
+  openSignal,
+}: {
+  group: SignalGroup;
+  pinned: boolean;
+  width: number;
+  baseStart: number;
+  onEnter: () => void;
+  onLeave: () => void;
+  onClose: () => void;
+  openSignal: (s: SubsequentSignal, to: 'detail' | 'chart') => void;
+}) {
+  // Beside the marker (never over its flag), to the right where it fits, else to the left.
+  const boxW = Math.min(560, Math.max(220, width - 8));
+  const right = group.x + 16;
+  const left =
+    right + boxW <= width - 4
+      ? right
+      : group.x - 16 - boxW >= 4
+        ? group.x - 16 - boxW
+        : Math.max(4, width - boxW - 4);
+  // Display-zone wall time with milliseconds; the zone and its offset are named once above.
+  const ex = (iso: string) => fmtExact(iso).slice(0, 23).replace('T', ' ');
+  const t0 = signalMs(group.items[0]!);
+  return (
+    <div
+      className={`pc-sigpop${pinned ? ' pinned' : ''}${boxW >= 480 ? ' two' : ''}`}
+      style={{ left, width: boxW }}
+      role="dialog"
+      aria-label="Later published signal"
+      onPointerEnter={onEnter}
+      onPointerLeave={onLeave}
+    >
+      <div className="pc-sigpop-head">
+        <span className="small">
+          {`${group.items.length > 1 ? `${group.items.length} later signals close together at this zoom` : 'Later published signal'} · times in ${tz()} (${zoneOffset(t0)})`}
+        </span>
+        <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
+          ×
+        </button>
+      </div>
+      {group.items.map((s) => (
+        <section key={s.observationId} className="pc-sigpop-item">
+          <div className="pc-sigpop-title">
+            <Stars n={s.stars} /> <b>{s.row.symbol}</b>{' '}
+            <span className="muted small">{`${s.row.name} · CMC id ${s.cmcId}`}</span>
+          </div>
+          <div className="small">
+            {'Published (actionable) '}
+            <code title={`UTC ${s.publishedAt}`}>{exactMicros(s.publishedAt, ex)}</code>
+            <span className="muted">{` · ${signedSpan(signalMs(s) - baseStart)} after this window's start`}</span>
+          </div>
+          <div className="pc-sigpop-venues">
+            <VenueBlock title="Spot observation reference price" info={spotInfo(s, ex)} />
+            <VenueBlock title="Futures sampled observation price" info={futuresInfo(s, ex)} />
+          </div>
+          <p className="muted small pc-sigpop-note">
+            Observation references, not fills: no order was placed, and a reference recorded after
+            the publication was not necessarily available at it.
+          </p>
+          <div className="pc-sigpop-ids small muted">
+            {'event '}
+            <code>{s.eventId}</code>
+            {' · observation '}
+            <code>{s.observationId}</code>
+          </div>
+          <div className="row-actions">
+            <button
+              type="button"
+              className="btn small primary"
+              onClick={() => openSignal(s, 'detail')}
+            >
+              Open signal Details
+            </button>
+            <button type="button" className="btn small" onClick={() => openSignal(s, 'chart')}>
+              Open its Chart
+            </button>
+          </div>
+        </section>
+      ))}
     </div>
   );
 }
@@ -2102,20 +2566,57 @@ function ChartView({ row }: { row: ObservationRow }) {
     }
   }, [row.id]);
 
+  // Later signals of the coin: re-read on the same change notices (a new publication or a reference
+  // becoming available), independent of either venue's price data. Only the newest request's answer
+  // for this event is kept, so a slow older answer never overwrites it.
+  const [sigs, setSigs] = useState<SubsequentSignals | null>(null);
+  const [sigError, setSigError] = useState('');
+  const sigSeq = useRef(0);
+  const loadSignals = useCallback(async () => {
+    const mine = ++sigSeq.current;
+    try {
+      const s = await api<SubsequentSignals>(`observations/${row.id}/subsequent`);
+      if (mine !== sigSeq.current || s.base.observationId !== row.id) return;
+      setSigs(s);
+      setSigError('');
+    } catch (e) {
+      if (mine === sigSeq.current) setSigError(errorMessage(e));
+    }
+  }, [row.id]);
+
   useEffect(() => {
     void load();
+    void loadSignals();
     // The observation page checks for new values every 15 s and tells open dialogs.
-    return onObservationChange(() => void load());
-  }, [load]);
+    return onObservationChange(() => {
+      void load();
+      void loadSignals();
+    });
+  }, [load, loadSignals]);
+  useEffect(
+    () => () => {
+      sigSeq.current += 1; // answers arriving after the dialog changed event are dropped
+    },
+    [],
+  );
+  const signals = useMemo(() => sigs?.signals ?? [], [sigs]);
+  const [sigFocus, setSigFocus] = useState<SigFocus | null>(null);
+  const openSignal = useCallback((s: SubsequentSignal, to: 'detail' | 'chart') => {
+    if (to === 'chart') openObservationChart(s.row);
+    else openObservationDetail(s.row);
+  }, []);
 
   const spot = useMemo(() => (path ? spotSeries(path) : null), [path]);
   const futures = useMemo(() => (path ? futuresSeries(path) : null), [path]);
   const aFrom = path?.available?.from ?? null;
   const aTo = path?.available?.to ?? null;
-  const domain = useMemo(
-    () => (aFrom && aTo ? domainOf({ available: { from: aFrom, to: aTo } }) : null),
-    [aFrom, aTo],
-  );
+  // The navigable range reaches the latest later signal too (always inside the window), so a signal
+  // published after the latest stored price stays at its own time instead of being cut off.
+  const lastSignal = signals.length ? Math.max(...signals.map(signalMs)) : null;
+  const domain = useMemo(() => {
+    const d = aFrom && aTo ? domainOf({ available: { from: aFrom, to: aTo } }) : null;
+    return d && lastSignal !== null && lastSignal > d.to ? { from: d.from, to: lastSignal } : d;
+  }, [aFrom, aTo, lastSignal]);
   const [view, setViewState] = useState<View | null>(null);
   const [hover, setHover] = useState<Hover | null>(null);
   const [pinned, setPinned] = useState<string | null>(null);
@@ -2223,7 +2724,7 @@ function ChartView({ row }: { row: ObservationRow }) {
         </span>
       </div>
       <Summary path={path} marks={marks} pinned={pinned} pick={pick} />
-      {path.spot.available || path.futures.available ? (
+      {path.spot.available || path.futures.available || signals.length ? (
         <div className="pc-toolbar">
           <button
             type="button"
@@ -2276,7 +2777,23 @@ function ChartView({ row }: { row: ObservationRow }) {
           </span>
         </div>
       ) : null}
-      {path.spot.available || path.futures.available ? (
+      <SignalBar
+        row={row}
+        data={sigs}
+        error={sigError}
+        start={start}
+        focus={sigFocus}
+        pickSignal={(s) => {
+          const t = signalMs(s);
+          setSigFocus({ id: s.observationId, pinned: true });
+          updateView((v) =>
+            t >= v.from && t <= v.to
+              ? v
+              : clamp(t - (v.to - v.from) / 2, t + (v.to - v.from) / 2, domain),
+          );
+        }}
+      />
+      {path.spot.available || path.futures.available || signals.length ? (
         <Stage
           path={path}
           spot={spot}
@@ -2291,6 +2808,10 @@ function ChartView({ row }: { row: ObservationRow }) {
           setPinned={setPinned}
           pick={pick}
           cross={cross}
+          signals={signals}
+          sigFocus={sigFocus}
+          setSigFocus={setSigFocus}
+          openSignal={openSignal}
         />
       ) : (
         <p className="pc-missing">Neither venue has a stored price after t = 0 for this event.</p>
@@ -2315,5 +2836,62 @@ function clamp(from: number, to: number, domain: View): View {
   return { from: a, to: a + span };
 }
 
+/**
+ * The legend of the signal markers and one chip per later signal (also the way to a signal outside
+ * the view): what the dashed lines are, how many, and the events not placed yet.
+ */
+function SignalBar({
+  row,
+  data,
+  error,
+  start,
+  focus,
+  pickSignal,
+}: {
+  row: ObservationRow;
+  data: SubsequentSignals | null;
+  error: string;
+  start: number;
+  focus: SigFocus | null;
+  pickSignal: (s: SubsequentSignal) => void;
+}) {
+  if (error && !data) return <p className="form-error small">{`Later signals: ${error}`}</p>;
+  if (!data) return null;
+  const n = data.signals.length;
+  const unplaced = data.unplaced.length;
+  return (
+    <div className="pc-signals" role="group" aria-label="Later published signals of this coin">
+      <svg className="pc-signal-key" width="22" height="16" aria-hidden="true">
+        <line className="pc-signal-line" x1="4" x2="4" y1="1" y2="16" />
+        <path className="pc-signal-flag" d="M4 1 h14 l-4 5 l4 5 h-14 Z" />
+      </svg>
+      <span className="small">
+        {n
+          ? `${n} later published signal${n === 1 ? '' : 's'} of ${row.symbol} (CMC id ${row.cmcId}) in this window: dashed lines at each signal's publication, in both charts. Point at or tap a flag for its own references; click it (or tap twice) to open its Details.`
+          : `No later published signal of ${row.symbol} (CMC id ${row.cmcId}) in this window.`}
+      </span>
+      {data.signals.map((s) => (
+        <button
+          key={s.observationId}
+          type="button"
+          className={`pc-off pc-signal-chip${focus?.id === s.observationId ? ' on' : ''}`}
+          title={`${s.stars}★ published ${fmtExact(s.publishedAt)} (UTC ${s.publishedAt}): show it`}
+          onClick={() => pickSignal(s)}
+        >
+          {`⚑ ${s.stars}★ ${relTick(signalMs(s) - start)}`}
+        </button>
+      ))}
+      {unplaced ? (
+        <span className="muted small">
+          {`${unplaced} later event${unplaced === 1 ? '' : 's'} of this coin without a proven publication time yet: not placed until it is.`}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 export const openObservationChart = (r: ObservationRow) =>
-  void infoDialog(`${r.symbol} ${r.stars}★ · price path`, <ChartView row={r} />, { xl: true });
+  // Keyed by the event: opening another event's chart in this dialog starts from nothing of this one.
+  void infoDialog(`${r.symbol} ${r.stars}★ · price path`, <ChartView key={r.id} row={r} />, {
+    xl: true,
+  });

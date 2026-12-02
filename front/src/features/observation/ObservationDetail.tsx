@@ -12,6 +12,7 @@ import { humanize } from '../../lib/constants';
 import { infoDialog } from '../../lib/feedback';
 import { fmtClock, fmtExact, fmtPct, fmtPrice, fmtTime, tz } from '../../lib/format';
 
+import { openObservationChart } from './PriceChart';
 import { onObservationChange } from './changes';
 import {
   ELIGIBILITY,
@@ -495,7 +496,10 @@ function Detail({ id }: { id: string }) {
     <div className="fwd-explain obs-detail">
       <p className="obs-ident">
         <Stars n={d.stars} /> <b>{`${d.symbol} · ${d.name}`}</b>
-        <span className="muted small">{` CMC id ${d.cmcId} · event UTC date ${d.event.detectedUtcDate} · window ${d.window ? `${fmtTime(d.window.start)} – ${fmtTime(d.window.end)} (${tz()})` : 'start pending'} · exact times below in ${tz()}`}</span>
+        <span className="muted small">{` CMC id ${d.cmcId} · event UTC date ${d.event.detectedUtcDate} · window ${d.window ? `${fmtTime(d.window.start)} – ${fmtTime(d.window.end)} (${tz()})` : 'start pending'} · exact times below in ${tz()}`}</span>{' '}
+        <button type="button" className="btn small" onClick={() => openObservationChart(d)}>
+          Chart
+        </button>
       </p>
       <VenueCards d={d} />
       <p className="muted small">
@@ -894,6 +898,7 @@ function Detail({ id }: { id: string }) {
 }
 
 export const openObservationDetail = (r: ObservationRow) =>
-  void infoDialog(`${r.symbol} ${r.stars}★ · LBank observation`, <Detail id={r.id} />, {
+  // Keyed by the event: opening another event's Details here never shows this one's values.
+  void infoDialog(`${r.symbol} ${r.stars}★ · LBank observation`, <Detail key={r.id} id={r.id} />, {
     wide: true,
   });

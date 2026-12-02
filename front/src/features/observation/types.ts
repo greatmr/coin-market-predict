@@ -434,6 +434,39 @@ export interface ObservationOverlaps {
   })[];
 }
 
+/** One later published signal of the same coin inside a window (docs § 8b). */
+export interface SubsequentSignal {
+  observationId: string;
+  eventId: string;
+  cmcId: number;
+  stars: number;
+  /** Its actionable publication (its own window start), exact UTC with microseconds. */
+  publishedAt: string;
+  sinceBaseStartMs: number;
+  /** Delays (ms) from stored instants only; null when an instant is not stored. */
+  times: {
+    spotReferenceTradeDelayMs: number | null;
+    futuresRequestDelayMs: number | null;
+    futuresResponseDelayMs: number | null;
+    futuresStorageDelayMs: number | null;
+  };
+  /** The event's own observation row. */
+  row: ObservationRow;
+}
+
+/** GET /api/observations/:id/subsequent */
+export interface SubsequentSignals {
+  base: {
+    observationId: string;
+    eventId: string;
+    cmcId: number;
+    symbol: string;
+    window: { start: string; end: string } | null;
+  };
+  signals: SubsequentSignal[];
+  unplaced: Array<{ observationId: string; stars: number; crawlAt: string }>;
+}
+
 /** GET /api/storage (health:read) */
 export interface StorageReport {
   measuredAt: string;

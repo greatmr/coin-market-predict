@@ -464,6 +464,48 @@ nothing is collected for it.
   contract), Futures only 4 and neither 4 (LBank answers 10008 for the Spot pair); no disagreement;
   365 events share their coin with an overlapping window, each read from its own start.
 
+## 8b. Later published signals on the Chart view (2026-12-02, ADR-0016 amendment 3)
+
+An annotation layer on each event's Chart view, for research and navigation: every **other published
+star event of the same CMC id** whose actionable publication falls strictly inside this event's
+window is a vertical marker at that publication, the same instant in the Spot and the Futures panel.
+It never feeds a reference, an extreme, a %, a status, a price scale or the readout, and nothing is
+stored for it (no migration, no new job, no change to any collection cadence).
+
+- **Eligible**: its own `lbank_obs_event` row (only a published Review Queue opens one: unpublished
+  candidates, withheld queues and star changes without a new event never appear), same CMC id (never
+  the ticker, name or pair), not the event itself, and
+  `base.observation_start < signal.actionable_at < base.observation_end`, compared as exact
+  microseconds (`subsequent-signals.ts`; SQL narrows by CMC id and inclusive bounds, the strict rule
+  runs on `extract(epoch)·10⁶` integers). The marker's time is the signal's `actionable_at` (the proven
+  scan commit, equal to its own window start), never the crawl, CMC quote, reference or response time.
+  Ordered by publication, then observation id; one marker per event. An event whose publication is not
+  proven yet is listed as "not placed" until it is.
+- **Each signal shows its own observation** (the same `ObservationRow` as the table): Spot observation
+  reference price (status, first verified trade time, trade − publication, trade id, pair, rules);
+  Futures sampled observation price (observed-quote method: response received, response / request
+  sent / stored − publication, sender, contract, rules; the older turnover-bracket rows are labelled
+  as such, with no response time). Pending, No trade, No Futures contract, … stay as they are: no 0,
+  no price from the other venue. The Spot reference has no stored "first available" time while an
+  observation runs (values update in place until final), so no Spot storage delay is shown. These are
+  observation references: no order was placed, and a value recorded after the publication was not
+  necessarily available at it.
+- **Interaction**: dashed violet lines with a pennant flag (star count, or `n×` when markers are closer
+  than a flag's width at the current zoom: visual grouping only, the list keeps each event). Mouse:
+  hover shows the information, a click opens that event's Details. Touch: the first tap shows it, a
+  second tap (or "Open signal Details") opens it; a drag or pinch never navigates. Keyboard: Tab to a
+  flag, Enter. A chip per signal under the toolbar brings it into view. A venue without a price series
+  keeps an empty time axis with the markers and says why. The navigable range reaches the latest
+  signal, so a signal after the latest stored price stays at its own time. Details opens by
+  observation id (keyed, so nothing of the previous event carries over) and has a Chart button that
+  opens that event's own window and its own later signals.
+- **Live**: re-read on the page's 15 s change notices (a new observation, or a stored value change);
+  only the newest answer for the open event is applied; the zoom is kept.
+- **API** `GET /api/observations/:id/subsequent` (`data:read`): `base` (ids, CMC id, window with µs),
+  `signals[]` (`observationId`, `eventId`, `cmcId`, `stars`, `publishedAt` with µs,
+  `sinceBaseStartMs`, `times` (ms, null when an instant is not stored), `row`), `unplaced[]`.
+  Three queries per call, whatever the number of signals.
+
 ## 9. Legacy wind-down
 
 Pre-cutover events keep their own rules and daily High update until each has an explicit terminal

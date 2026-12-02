@@ -38,6 +38,7 @@ import {
   PRICE_SOURCE,
   WINDOW_HOURS,
 } from './observation.constants.js';
+import { microsIso, signalTimes, subsequentSignals } from './subsequent-signals.js';
 import { TIME_TO_HIGH_REASON, type TimeToHigh, timeToHigh } from './time-to-high.js';
 
 export interface ObservationQuery {
@@ -151,6 +152,36 @@ export interface ObservationRow {
   publicationQuotes: PublicationQuotes | null;
   /** How far each venue's data reaches (each in its own time base) and how far apart that is. */
   coverageTimes: CoverageTimes;
+}
+
+/**
+ * Later published signals of the same coin inside one observation's window (docs § 8b): read-only
+ * chart annotations. Times are exact UTC with microseconds; delays in ms rest on stored instants only.
+ */
+export interface SubsequentSignals {
+  base: {
+    observationId: string;
+    eventId: string;
+    cmcId: number;
+    symbol: string;
+    /** Null until the window start (the publication) is proven: no signal can be placed then. */
+    window: { start: string; end: string } | null;
+  };
+  /** By publication time, then observation id; one entry per event. */
+  signals: Array<{
+    observationId: string;
+    eventId: string;
+    cmcId: number;
+    stars: number;
+    /** The event's actionable publication (`actionable_at`, its own window start), µs precision. */
+    publishedAt: string;
+    sinceBaseStartMs: number;
+    times: ReturnType<typeof signalTimes>;
+    /** The event's own observation (Spot reference, Futures side, statuses, rules versions). */
+    row: ObservationRow;
+  }>;
+  /** Same-coin events after this one's crawl whose publication time is not proven yet (not placed). */
+  unplaced: Array<{ observationId: string; stars: number; crawlAt: string }>;
 }
 
 /** The pair's latest price in the Spot price request fired at publication (no trade time). */
@@ -1902,6 +1933,122 @@ export class ObservationReadService {
         };
       }),
     };
+  }
+
+  /**
+   * The same coin's later published signals inside this observation's window (docs § 8b): every
+   * other event of the same CMC id whose actionable publication lies strictly between this window's
+   * start and end, compared in microseconds, each with its own observation row (its own Spot and
+   * Futures references and statuses). Read-only; an annotation for the Chart view, never a rule
+   * input. Null when the observation is unknown.
+   */
+  async subsequentSignals(id: string): Promise<SubsequentSignals | null> {
+    const [b] = (await this.db.query(
+      `SELECT o.id, o.event_id, e.cmc_id, e.symbol, o.t0,
+              (extract(epoch FROM o.observation_start) * 1000000)::bigint::text AS start_us,
+              (extract(epoch FROM o.observation_end) * 1000000)::bigint::text AS end_us
+         FROM lbank_observation o JOIN lbank_obs_event e ON e.id = o.event_id
+        WHERE o.id = $1 AND o.provider_id = $2`,
+      [id, this.providerId],
+    )) as Array<{
+      id: string;
+      event_id: string;
+      cmc_id: number;
+      symbol: string;
+      t0: Date;
+      start_us: string | null;
+      end_us: string | null;
+    }>;
+    if (!b) return null;
+    const out: SubsequentSignals = {
+      base: {
+        observationId: b.id,
+        eventId: b.event_id,
+        cmcId: b.cmc_id,
+        symbol: b.symbol,
+        window:
+          b.start_us && b.end_us
+            ? { start: microsIso(BigInt(b.start_us)), end: microsIso(BigInt(b.end_us)) }
+            : null,
+      },
+      signals: [],
+      unplaced: [],
+    };
+    if (!b.start_us || !b.end_us) return out;
+    const base = {
+      observationId: b.id,
+      cmcId: b.cmc_id,
+      startUs: BigInt(b.start_us),
+      endUs: BigInt(b.end_us),
+    };
+    // Candidates by CMC id (never the symbol), bounds inclusive here; the strict rule is applied
+    // below on exact microseconds. Events whose publication is not proven yet are listed apart.
+    const cands = (await this.db.query(
+      `SELECT o.id, e.cmc_id, e.star_count, e.detected_at,
+              (extract(epoch FROM o.actionable_at) * 1000000)::bigint::text AS published_us
+         FROM lbank_observation o JOIN lbank_obs_event e ON e.id = o.event_id
+        WHERE o.provider_id = $1 AND e.cmc_id = $2 AND o.id <> $3
+          AND ((o.actionable_at >= (SELECT observation_start FROM lbank_observation WHERE id = $3)
+                AND o.actionable_at <= (SELECT observation_end FROM lbank_observation WHERE id = $3))
+            OR (o.actionable_at IS NULL AND e.detected_at >= $4
+                AND e.detected_at < (SELECT observation_end FROM lbank_observation WHERE id = $3)))`,
+      [this.providerId, b.cmc_id, b.id, b.t0],
+    )) as Array<{
+      id: string;
+      cmc_id: number;
+      star_count: number;
+      detected_at: Date;
+      published_us: string | null;
+    }>;
+    out.unplaced = cands
+      .filter((c) => c.published_us === null)
+      .map((c) => ({
+        observationId: c.id,
+        stars: c.star_count,
+        crawlAt: c.detected_at.toISOString(),
+      }));
+    const eligible = subsequentSignals(
+      base,
+      cands.map((c) => ({
+        observationId: c.id,
+        cmcId: c.cmc_id,
+        publishedUs: c.published_us === null ? null : BigInt(c.published_us),
+      })),
+    );
+    if (!eligible.length) return out;
+    const rows = (await this.db.query(this.select('o.provider_id = $1 AND o.id = ANY($2)', ''), [
+      this.providerId,
+      eligible.map((c) => c.observationId),
+    ])) as RawRow[];
+    const byId = new Map(rows.map((r) => [r.id, this.toRow(r)]));
+    for (const c of eligible) {
+      const row = byId.get(c.observationId);
+      if (!row) continue;
+      const q = row.futuresSampled?.method === 'OBSERVED_QUOTE' ? row.futuresSampled.quote : null;
+      out.signals.push({
+        observationId: row.id,
+        eventId: row.eventId,
+        cmcId: row.cmcId,
+        stars: row.stars,
+        publishedAt: microsIso(c.publishedUs!),
+        sinceBaseStartMs: Number((c.publishedUs! - base.startUs) / 1000n),
+        times: signalTimes({
+          publishedUs: c.publishedUs!,
+          spot: {
+            referenceAt: row.reference.status === 'VERIFIED' ? row.reference.at : null,
+          },
+          futures: q
+            ? {
+                requestStartedAt: q.requestStartedAt,
+                responseReceivedAt: q.observedAt,
+                storedAt: q.storedAt,
+              }
+            : null,
+        }),
+        row,
+      });
+    }
+    return out;
   }
 
   /** Every filtered observation as CSV (full precision; one row per event; rules v2 values). */
