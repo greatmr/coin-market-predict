@@ -52,10 +52,11 @@ export const GUIDES: Record<GuideKey, Guide> = {
         ],
       },
       {
-        h: 'Top observed rises after signal',
+        h: 'Top 5 unique coins by observed rise',
         items: [
-          'Spot and Futures are separate tabs: a row shows only the selected venue’s reference, high, low, times and status. A coin with both can appear in each tab with that venue’s own result; overlapping events of one coin are separate rows.',
-          'Ranked by the observed high vs the same venue’s reference, highest first, over the whole filtered set (status, signal start, stars); equal values: the earlier signal start first. Rows without a valid reference or high, Partial or unavailable rows, no-contract Futures rows and older-method Futures rows are counted under the table, never ranked.',
+          'Spot and Futures are separate tabs: a row shows only the selected venue’s reference, high, low, times and status, all from ONE signal of the coin (its representative). A coin with both can appear in each tab with that venue’s own result.',
+          'Over every signal matching the market and filters (status, signal start, stars), signals are grouped by CMC id; each coin is represented by its highest eligible observed rise vs that signal’s own reference (equal values: the earlier signal start, then the observation id), coins are ranked the same way, and only then the first five are shown — fewer when fewer coins qualify. Signals without a valid reference or high, Partial or unavailable ones, no-contract Futures and older-method Futures are counted under the table, never ranked.',
+          'View N signals lists every matching signal of that coin (ranked or not), each with its own Details and Chart. View all LBank observation events opens the complete event-level page. Overlapping signals may share one market move: they are not separate gains.',
           'Time to high: from the event’s window start to the evidence of its high — Spot: the verified trade that set it; Futures: our first sampled observation of it (prices are sampled about once a minute, so not the moment the market first reached it). Equal highs: the earliest. “Unavailable” is never estimated.',
           'Provisional rows (Active) can still change; Final (Spot, fully verified coverage) and Closed (Futures, as observed) no longer do. Details and Chart open the event’s own evidence. The table refreshes itself when Spot or Futures values change.',
         ],

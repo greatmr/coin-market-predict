@@ -103,7 +103,6 @@ export interface Attention {
   };
 }
 
-export type RiseView = 'coins' | 'events';
 
 /** GET /api/observations/top-rises/coins: one row per CMC id (docs § 8d, Task 5.1). */
 export interface TopRiseCoins {

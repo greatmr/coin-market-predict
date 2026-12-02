@@ -6440,10 +6440,7 @@ a.ov-id {
   }
 }
 
-/* Overview ranking views (Task 5.1): Unique coins / All signal events, and a coin's signal history. */
-.ov-view button {
-  padding: 6px 14px;
-}
+/* Overview top unique coins (Tasks 5.1 / 5.2) and a coin's signal history. */
 .ov-view-note {
   margin: -6px 0 10px;
 }

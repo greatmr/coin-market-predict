@@ -565,7 +565,8 @@ a %, a status, coverage or any collection cadence (no migration, no job, no rule
 
 ## 8d. Overview: top observed rises after signal (2026-12-02, Task 5)
 
-The Overview's main table ranks events of **one venue at a time** (Spot or Futures tab) by that
+The event ranking (the Overview's table until Task 5.2; now the basis of the top unique coins below)
+ranks events of **one venue at a time** (Spot or Futures) by that
 venue's stored highest return vs that same venue's own reference. Read-only and derived when read
 (`top-rises.ts`, pure; `GET /api/observations/top-rises?venue=&status=&since=&stars=&limit=`,
 `data:read`): no rule, stored value, status, rules version or cadence changes, and no migration.
@@ -598,11 +599,15 @@ the last Futures request's outcome. Separate counts, never summed into a score. 
 Futures staleness threshold, so the Overview shows the Futures lag and the last request's outcome
 without calling a lag healthy or late.
 
-### Unique coins and All signal events (2026-12-02, Task 5.1)
+### Top 5 unique coins (2026-12-02, Tasks 5.1 and 5.2)
 
-The same ranking has two views. **Unique coins** is the default (`/`; `?view=events` selects the
-other); **All signal events** is the event list above, unchanged. Both are read-only presentations:
-no event is merged, removed or rewritten, and no rule, stored value, cadence or export changes.
+The Overview shows the ranking only as **Top 5 unique coins by observed rise** (Task 5.2): one row per
+CMC id, at most five. The event-level Overview view of Task 5.1 ("All signal events") and its
+selector are gone; an old `?view=` parameter is dropped. Every event stays reachable through each
+coin's _View N signals_ and the full LBank observation page (_View all LBank observation events_,
+with the selected market). `GET /api/observations/top-rises` (event level) is kept for other
+consumers. A read-only presentation: no event is merged, removed or rewritten, and no rule, stored
+value, cadence or export changes.
 
 `GET /api/observations/top-rises/coins` (same query as `top-rises`) runs `rankTopRiseCoins` over
 every candidate of the selected venue, lookback and stars, in this order:
@@ -618,7 +623,15 @@ every candidate of the selected venue, lookback and stars, in this order:
    (exact decimal). Ties: the earlier window start, then the observation id.
 6. **Order** of the representatives: the same comparator (equal values between coins: the earlier
    representative start, then its observation id).
-7. **Limit** (15 on the Overview, at most 50): applied only after grouping and ranking.
+7. **Limit** (5 on the Overview, at most 50): applied only after grouping and ranking.
+
+No step reads a page of events: the candidate query has no `LIMIT` and reads every event of the
+venue, lookback and stars (a few light columns), and only the shown representatives' full rows are
+loaded. The observation list (`GET /api/observations`) pages at most 500 rows but reports its total
+from a separate `count(*)`, so a page is never taken for the total. On 2026-12-02 13:48 UTC both
+venues had exactly 500 matching events because the store then held exactly 500 events (all inside
+the 7-day lookback, every one with a Futures row); a database test with 516 events, the best coin
+after position 500 in detection order, checks the ranking against a plain-SQL reference.
 
 A coin with matching events but none rank-eligible is not listed; it is counted
 (`assetsWithoutEligible`), with the not-ranked events by reason. Counts: `matchingEvents` (distinct

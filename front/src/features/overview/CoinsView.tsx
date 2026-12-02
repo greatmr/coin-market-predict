@@ -1,4 +1,4 @@
-// "Unique coins" (Task 5.1, docs § 8d): one row per CMC id of the selected venue, ranked by the
+// The Overview's top unique coins (Tasks 5.1 / 5.2, docs § 8d): one row per CMC id of the selected venue, ranked by the
 // server AFTER grouping the whole filtered set. Every value in a row is its representative event's
 // (the coin's highest eligible observed rise): never one event's high with another's low, stars,
 // times or status. "View N signals" opens the coin's complete matching history under the same

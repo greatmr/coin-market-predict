@@ -1,4 +1,4 @@
-// Coins Predicts Overview (Task 5): System pulse → Top observed rises after signal (one venue at a
+// Coins Predicts Overview (Task 5): System pulse → Top 5 unique coins by observed rise (one venue at a
 // time) → Review queue and CMC Forward Test → Pipeline status. Every value comes from stored records
 // through the existing APIs; the LBank parts refresh on the observation change tokens (Spot and
 // Futures separately), the run parts with the shell's overview poll.
@@ -17,21 +17,12 @@ import type { ObservationRow, ObservationVersion } from '../observation/types';
 import PipelineStatus from './PipelineStatus';
 import { ForwardCard, QueueCard } from './SecondaryCards';
 import SystemPulse from './SystemPulse';
-import TopRises, { type RiseFilters, filterKey } from './TopRises';
-import type {
-  Attention,
-  RiseSince,
-  RiseStatus,
-  RiseVenue,
-  RiseView,
-  TopRiseCoins,
-  TopRises as TopRisesData,
-} from './types';
+import TopRises, { type RiseFilters, TOP_COINS, filterKey } from './TopRises';
+import type { Attention, RiseSince, RiseStatus, RiseVenue, TopRiseCoins } from './types';
 
 /** The observation page's cadence: one small version read while the page is visible. */
 const CHECK_MS = 15_000;
 
-const VIEWS: readonly RiseView[] = ['coins', 'events'];
 const VENUES: readonly RiseVenue[] = ['spot', 'futures'];
 const STATUSES: readonly RiseStatus[] = ['all', 'active', 'final'];
 const SINCES: readonly RiseSince[] = ['24h', '7d', '30d', 'all'];
@@ -50,14 +41,13 @@ function signature(r: ObservationRow, venue: RiseVenue): string {
   );
 }
 
-/** A response kept with the filters (and view) it answers: never shown under other filters. */
+/** A response kept with the filters it answers: never shown under other filters. */
 interface Keyed<T> {
   key: string;
   data: T;
 }
 
 function useObservationFeed(filters: RiseFilters) {
-  const [events, setEvents] = useState<Keyed<TopRisesData> | null>(null);
   const [coins, setCoins] = useState<Keyed<TopRiseCoins> | null>(null);
   const [attention, setAttention] = useState<Attention | null>(null);
   const [version, setVersion] = useState<ObservationVersion | null>(null);
@@ -69,7 +59,7 @@ function useObservationFeed(filters: RiseFilters) {
   const sigs = useRef<{ key: string; map: Map<string, string> }>({ key: '', map: new Map() });
   /** Each load's number: a slower, older response never overwrites a newer selection. */
   const seq = useRef(0);
-  const key = `${filters.view}|${filterKey(filters)}`;
+  const key = filterKey(filters);
 
   /**
    * Tokens are read BEFORE the values, so the token kept is never newer than the values shown (as on
@@ -81,7 +71,7 @@ function useObservationFeed(filters: RiseFilters) {
         venue: filters.venue,
         status: filters.status,
         since: filters.since,
-        limit: '15',
+        limit: String(TOP_COINS),
       });
       if (filters.stars) q.set('stars', filters.stars);
       const mine = ++seq.current;
@@ -89,23 +79,18 @@ function useObservationFeed(filters: RiseFilters) {
       try {
         const v = await api<ObservationVersion>('observations/version');
         const [r, a] = await Promise.all([
-          filters.view === 'events'
-            ? api<TopRisesData>(`observations/top-rises?${q}`)
-            : api<TopRiseCoins>(`observations/top-rises/coins?${q}`),
+          api<TopRiseCoins>(`observations/top-rises/coins?${q}`),
           api<Attention>('observations/attention'),
         ]);
         if (mine !== seq.current) return;
         tokens.current = { spot: v.spotToken, futures: v.futuresToken };
-        // Events by observation id; coins by CMC id, the representative included in the signature.
-        const map =
-          filters.view === 'events'
-            ? new Map((r as TopRisesData).rows.map((x) => [x.id, signature(x, filters.venue)]))
-            : new Map(
-                (r as TopRiseCoins).coins.map((c) => [
-                  `c${c.cmcId}`,
-                  `${c.representativeId}|${c.signals}|${signature(c.representative, filters.venue)}`,
-                ]),
-              );
+        // By CMC id; the representative and the signal count are part of the signature.
+        const map = new Map(
+          r.coins.map((c) => [
+            `c${c.cmcId}`,
+            `${c.representativeId}|${c.signals}|${signature(c.representative, filters.venue)}`,
+          ]),
+        );
         const prev = sigs.current;
         setChanged(
           auto && prev.key === key
@@ -114,8 +99,7 @@ function useObservationFeed(filters: RiseFilters) {
         );
         sigs.current = { key, map };
         setVersion(v);
-        if (filters.view === 'events') setEvents({ key, data: r as TopRisesData });
-        else setCoins({ key, data: r as TopRiseCoins });
+        setCoins({ key, data: r });
         setAttention(a);
         setCheckedAt(Date.now());
         setError(null);
@@ -125,7 +109,7 @@ function useObservationFeed(filters: RiseFilters) {
         if (mine === seq.current) setLoading(false);
       }
     },
-    [filters.view, filters.venue, filters.status, filters.since, filters.stars, key],
+    [filters.venue, filters.status, filters.since, filters.stars, key],
   );
 
   useEffect(() => {
@@ -162,7 +146,6 @@ function useObservationFeed(filters: RiseFilters) {
   }, [load]);
 
   return {
-    events: events?.key === key ? events.data : null,
     coins: coins?.key === key ? coins.data : null,
     attention,
     version,
@@ -176,9 +159,10 @@ function useObservationFeed(filters: RiseFilters) {
 export default function Overview() {
   const { overview: ov, cfg } = useApp();
   const now = useNow(5_000);
-  // Unique coins is the default view; ?view=events selects the event-level ranking explicitly.
+  // `view` is read only to drop it: the former "All signal events" Overview view (Task 5.1) is gone
+  // (Task 5.2), so an old link or bookmark with ?view=events never brings it back.
   const [query, setQuery] = useQueryState({
-    view: 'coins',
+    view: '',
     venue: 'spot',
     rstatus: 'all',
     since: '7d',
@@ -186,18 +170,16 @@ export default function Overview() {
   });
   const filters = useMemo<RiseFilters>(
     () => ({
-      view: pick(VIEWS, query.view, 'coins'),
       venue: pick(VENUES, query.venue, 'spot'),
       status: pick(STATUSES, query.rstatus, 'all'),
       since: pick(SINCES, query.since, '7d'),
       stars: ['1', '2', '3'].includes(query.stars) ? query.stars : '',
     }),
-    [query.view, query.venue, query.rstatus, query.since, query.stars],
+    [query.venue, query.rstatus, query.since, query.stars],
   );
   const onFilters = useCallback(
     (f: Partial<RiseFilters>) =>
       setQuery({
-        ...(f.view !== undefined ? { view: f.view } : {}),
         ...(f.venue !== undefined ? { venue: f.venue } : {}),
         ...(f.status !== undefined ? { rstatus: f.status } : {}),
         ...(f.since !== undefined ? { since: f.since } : {}),
@@ -206,6 +188,9 @@ export default function Overview() {
     [setQuery],
   );
   const feed = useObservationFeed(filters);
+  useEffect(() => {
+    if (query.view) setQuery({ view: null });
+  }, [query.view, setQuery]);
 
   return (
     <div className="ov-page">
@@ -223,7 +208,6 @@ export default function Overview() {
         </div>
       )}
       <TopRises
-        events={feed.events}
         coins={feed.coins}
         error={feed.error}
         loading={feed.loading}

@@ -1500,6 +1500,114 @@ describe('LBank Spot measurement (rules v2)', () => {
     expect(fu.counts.matchingEvents + fu.counts.noVenueRow).toBe(4);
   });
 
+  it('Overview top 5 over more than 500 events: no early cap, checked against a plain-SQL reference ranking', async () => {
+    await setCutover();
+    // Controlled data (test database only): 516 published events on three UTC dates. The newest two
+    // dates hold 510 events of coins 2–86; the oldest holds coin 1 (the best rise) and coin 999, so
+    // in detection order (newest first) both lie after position 500.
+    const publish = async (crawlIso: string, commitIso: string, cmcIds: number[]) => {
+      const b = await batch(crawlIso);
+      const at = t(crawlIso).getTime();
+      const run = await db.getRepository(PipelineRun).save(
+        db.getRepository(PipelineRun).create({
+          kind: `test-bulk-${at}`,
+          slotTime: b.slotTime,
+          providerId: P,
+          status: 'running',
+          startedAt: new Date(at),
+          isLiveData: false,
+        }),
+      );
+      await db.getRepository(PipelineStage).insert({
+        runId: run.id,
+        stage: 'scan',
+        status: 'succeeded',
+        startedAt: new Date(at + 1_000),
+        finishedAt: t(commitIso),
+      });
+      const rows = cmcIds.flatMap((id) => [1, 2, 3].map((s) => row(id, `c${id}`, s, crawlIso)));
+      await app.get(ObservationIntakeService).intake(b, 'PUBLISHED', rows, CUTOVER, {
+        now: new Date(t(commitIso).getTime() + 1),
+        pipelineRunId: run.id,
+        clock: () => new Date(at + 6 * MIN),
+      });
+    };
+    const others = Array.from({ length: 85 }, (_, i) => i + 2);
+    await publish('2030-01-02T00:07:00Z', '2030-01-02T00:07:05Z', [1, 999]);
+    await publish('2030-01-03T00:07:00Z', '2030-01-03T00:07:05Z', others);
+    await publish('2030-01-04T00:07:00Z', '2030-01-04T00:07:05Z', others);
+    // Every event rankable with a controlled rise: coin c, star s, date d → c + s/10 + d/100 (%);
+    // coin 1 far above all (900 + …), coin 999 lowest (0.5 + …).
+    await db.query(
+      `UPDATE lbank_observation o
+          SET status = 'ACTIVE', reference_status = 'VERIFIED', reference_price = 1,
+              highest_return_pct = CASE e.cmc_id WHEN 1 THEN 900 WHEN 999 THEN 0.5 ELSE e.cmc_id END
+                + e.star_count / 10.0 + extract(day FROM e.detected_utc_date) / 100.0,
+              lowest_return_pct = -1
+         FROM lbank_obs_event e WHERE e.id = o.event_id`,
+    );
+    const read = app.get(ObservationReadService);
+    const now = t('2030-01-05T00:00:00Z');
+    const q = { venue: 'spot' as const, status: 'all' as const, since: '7d' as const, now };
+
+    // The list endpoint pages at most 500 rows; its total is a separate count, so a capped page is
+    // never mistaken for the total.
+    const page = await read.list({ limit: 1000 });
+    expect([page.rows.length, page.total]).toEqual([500, 516]);
+    const firstPageCmcIds = new Set(page.rows.map((r) => r.cmcId));
+    expect(firstPageCmcIds.has(1)).toBe(false); // an early cap would have lost the best coin
+
+    const u = await read.topRiseCoins({ ...q, limit: 5 });
+    expect(u.counts).toEqual({
+      matchingEvents: 516,
+      rankEligibleEvents: 516,
+      eligibleAssets: 87,
+      assetsWithoutEligible: 0,
+      noVenueRow: 0,
+    });
+    // Reference ranking in plain SQL over the whole table (independent of the TypeScript rules).
+    const ref = (await db.query(
+      `SELECT cmc_id, id, n FROM (
+         SELECT DISTINCT ON (e.cmc_id) e.cmc_id, o.id, o.highest_return_pct, o.observation_start,
+                count(*) OVER (PARTITION BY e.cmc_id) AS n
+           FROM lbank_observation o JOIN lbank_obs_event e ON e.id = o.event_id
+          WHERE o.observation_start >= $1
+          ORDER BY e.cmc_id, o.highest_return_pct DESC, o.observation_start, o.id) r
+        ORDER BY highest_return_pct DESC, observation_start, id LIMIT 5`,
+      [new Date(now.getTime() - 7 * 24 * 3_600_000)],
+    )) as Array<{ cmc_id: number; id: string; n: string }>;
+    expect(u.coins.map((c) => [c.cmcId, c.representativeId, c.signals])).toEqual(
+      ref.map((r) => [Number(r.cmc_id), r.id, Number(r.n)]),
+    );
+    expect(u.coins.map((c) => c.cmcId)).toEqual([1, 86, 85, 84, 83]);
+    expect(u.coins[0]!.representative.stars).toBe(3);
+    // Coin 86's history spans both newer dates (and the list's pages): all 6 events.
+    const h = await read.topRiseHistory({ ...q, cmcId: 86, asOf: new Date(u.asOf) });
+    expect([h.total, h.events.length]).toEqual([6, 6]);
+    // A filter applies before the limit: 1★ only, still the best coin first, one signal each.
+    const s1 = await read.topRiseCoins({ ...q, stars: 1, limit: 5 });
+    expect(s1.counts.matchingEvents).toBe(172);
+    expect(s1.coins.map((c) => [c.cmcId, c.signals])).toEqual([
+      [1, 1],
+      [86, 2],
+      [85, 2],
+      [84, 2],
+      [83, 2],
+    ]);
+    // Fewer coins than the limit: the 24 h lookback keeps the newest date only (85 coins); none
+    // qualify a day later.
+    expect((await read.topRiseCoins({ ...q, since: '24h', limit: 5 })).counts.eligibleAssets).toBe(
+      85,
+    );
+    const empty = await read.topRiseCoins({
+      ...q,
+      since: '24h',
+      limit: 5,
+      now: t('2030-01-09T00:00:00Z'),
+    });
+    expect([empty.coins.length, empty.counts.matchingEvents]).toEqual([0, 0]);
+  });
+
   it('rules v1 rows move to v2 with an audit row; a finalized v1 result stays and reopens only through the log', async () => {
     await setCutover();
     await futuresList('2030-01-01T20:00:00Z');

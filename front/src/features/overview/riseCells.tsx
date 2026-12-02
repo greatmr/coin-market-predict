@@ -1,4 +1,4 @@
-// Cells shared by the Overview's two ranking views (All signal events, Unique coins): the selected
+// Cells of the Overview ranking and its signal histories: the selected
 // venue's values of ONE event against that venue's own reference, never mixed across events.
 import { humanize } from '../../lib/constants';
 import { num } from '../../lib/format';
