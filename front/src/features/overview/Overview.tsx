@@ -17,18 +17,21 @@ import type { ObservationRow, ObservationVersion } from '../observation/types';
 import PipelineStatus from './PipelineStatus';
 import { ForwardCard, QueueCard } from './SecondaryCards';
 import SystemPulse from './SystemPulse';
-import TopRises, { type RiseFilters } from './TopRises';
+import TopRises, { type RiseFilters, filterKey } from './TopRises';
 import type {
   Attention,
   RiseSince,
   RiseStatus,
   RiseVenue,
+  RiseView,
+  TopRiseCoins,
   TopRises as TopRisesData,
 } from './types';
 
 /** The observation page's cadence: one small version read while the page is visible. */
 const CHECK_MS = 15_000;
 
+const VIEWS: readonly RiseView[] = ['coins', 'events'];
 const VENUES: readonly RiseVenue[] = ['spot', 'futures'];
 const STATUSES: readonly RiseStatus[] = ['all', 'active', 'final'];
 const SINCES: readonly RiseSince[] = ['24h', '7d', '30d', 'all'];
@@ -47,8 +50,15 @@ function signature(r: ObservationRow, venue: RiseVenue): string {
   );
 }
 
+/** A response kept with the filters (and view) it answers: never shown under other filters. */
+interface Keyed<T> {
+  key: string;
+  data: T;
+}
+
 function useObservationFeed(filters: RiseFilters) {
-  const [rises, setRises] = useState<TopRisesData | null>(null);
+  const [events, setEvents] = useState<Keyed<TopRisesData> | null>(null);
+  const [coins, setCoins] = useState<Keyed<TopRiseCoins> | null>(null);
   const [attention, setAttention] = useState<Attention | null>(null);
   const [version, setVersion] = useState<ObservationVersion | null>(null);
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
@@ -57,7 +67,9 @@ function useObservationFeed(filters: RiseFilters) {
   const [changed, setChanged] = useState<ReadonlySet<string>>(new Set());
   const tokens = useRef({ spot: '', futures: '' });
   const sigs = useRef<{ key: string; map: Map<string, string> }>({ key: '', map: new Map() });
-  const key = `${filters.venue}|${filters.status}|${filters.since}|${filters.stars}`;
+  /** Each load's number: a slower, older response never overwrites a newer selection. */
+  const seq = useRef(0);
+  const key = `${filters.view}|${filterKey(filters)}`;
 
   /**
    * Tokens are read BEFORE the values, so the token kept is never newer than the values shown (as on
@@ -72,15 +84,28 @@ function useObservationFeed(filters: RiseFilters) {
         limit: '15',
       });
       if (filters.stars) q.set('stars', filters.stars);
+      const mine = ++seq.current;
       setLoading(true);
       try {
         const v = await api<ObservationVersion>('observations/version');
         const [r, a] = await Promise.all([
-          api<TopRisesData>(`observations/top-rises?${q}`),
+          filters.view === 'events'
+            ? api<TopRisesData>(`observations/top-rises?${q}`)
+            : api<TopRiseCoins>(`observations/top-rises/coins?${q}`),
           api<Attention>('observations/attention'),
         ]);
+        if (mine !== seq.current) return;
         tokens.current = { spot: v.spotToken, futures: v.futuresToken };
-        const map = new Map(r.rows.map((x) => [x.id, signature(x, filters.venue)]));
+        // Events by observation id; coins by CMC id, the representative included in the signature.
+        const map =
+          filters.view === 'events'
+            ? new Map((r as TopRisesData).rows.map((x) => [x.id, signature(x, filters.venue)]))
+            : new Map(
+                (r as TopRiseCoins).coins.map((c) => [
+                  `c${c.cmcId}`,
+                  `${c.representativeId}|${c.signals}|${signature(c.representative, filters.venue)}`,
+                ]),
+              );
         const prev = sigs.current;
         setChanged(
           auto && prev.key === key
@@ -89,17 +114,18 @@ function useObservationFeed(filters: RiseFilters) {
         );
         sigs.current = { key, map };
         setVersion(v);
-        setRises(r);
+        if (filters.view === 'events') setEvents({ key, data: r as TopRisesData });
+        else setCoins({ key, data: r as TopRiseCoins });
         setAttention(a);
         setCheckedAt(Date.now());
         setError(null);
       } catch (e) {
-        setError(e);
+        if (mine === seq.current) setError(e);
       } finally {
-        setLoading(false);
+        if (mine === seq.current) setLoading(false);
       }
     },
-    [filters.venue, filters.status, filters.since, filters.stars, key],
+    [filters.view, filters.venue, filters.status, filters.since, filters.stars, key],
   );
 
   useEffect(() => {
@@ -135,13 +161,24 @@ function useObservationFeed(filters: RiseFilters) {
     };
   }, [load]);
 
-  return { rises, attention, version, checkedAt, error, loading, changed };
+  return {
+    events: events?.key === key ? events.data : null,
+    coins: coins?.key === key ? coins.data : null,
+    attention,
+    version,
+    checkedAt,
+    error,
+    loading,
+    changed,
+  };
 }
 
 export default function Overview() {
   const { overview: ov, cfg } = useApp();
   const now = useNow(5_000);
+  // Unique coins is the default view; ?view=events selects the event-level ranking explicitly.
   const [query, setQuery] = useQueryState({
+    view: 'coins',
     venue: 'spot',
     rstatus: 'all',
     since: '7d',
@@ -149,16 +186,18 @@ export default function Overview() {
   });
   const filters = useMemo<RiseFilters>(
     () => ({
+      view: pick(VIEWS, query.view, 'coins'),
       venue: pick(VENUES, query.venue, 'spot'),
       status: pick(STATUSES, query.rstatus, 'all'),
       since: pick(SINCES, query.since, '7d'),
       stars: ['1', '2', '3'].includes(query.stars) ? query.stars : '',
     }),
-    [query.venue, query.rstatus, query.since, query.stars],
+    [query.view, query.venue, query.rstatus, query.since, query.stars],
   );
   const onFilters = useCallback(
     (f: Partial<RiseFilters>) =>
       setQuery({
+        ...(f.view !== undefined ? { view: f.view } : {}),
         ...(f.venue !== undefined ? { venue: f.venue } : {}),
         ...(f.status !== undefined ? { rstatus: f.status } : {}),
         ...(f.since !== undefined ? { since: f.since } : {}),
@@ -184,7 +223,8 @@ export default function Overview() {
         </div>
       )}
       <TopRises
-        data={feed.rises}
+        events={feed.events}
+        coins={feed.coins}
         error={feed.error}
         loading={feed.loading}
         filters={filters}

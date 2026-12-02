@@ -598,6 +598,51 @@ the last Futures request's outcome. Separate counts, never summed into a score. 
 Futures staleness threshold, so the Overview shows the Futures lag and the last request's outcome
 without calling a lag healthy or late.
 
+### Unique coins and All signal events (2026-12-02, Task 5.1)
+
+The same ranking has two views. **Unique coins** is the default (`/`; `?view=events` selects the
+other); **All signal events** is the event list above, unchanged. Both are read-only presentations:
+no event is merged, removed or rewritten, and no rule, stored value, cadence or export changes.
+
+`GET /api/observations/top-rises/coins` (same query as `top-rises`) runs `rankTopRiseCoins` over
+every candidate of the selected venue, lookback and stars, in this order:
+
+1. **Venue**: Spot or Futures, never both, with the venue's own eligibility, rules and reference.
+2. **Filters** on the complete set: lookback (window start, back from the request's `asOf`), stars,
+   and status on the venue's own status (`active` = ACTIVE; `final` = Spot FINAL / Futures CLOSED;
+   `all` = every status). In Futures, events with no Futures row at all are outside the population
+   and counted apart (`noVenueRow`).
+3. **Rank-eligible** = the event ranking's own rule (`classifyTopRise`).
+4. **Group by CMC id** (the event's stored CMC id, NOT NULL), never by symbol, name, pair or contract.
+5. **Representative** = the coin's rank-eligible event with the greatest stored highest return
+   (exact decimal). Ties: the earlier window start, then the observation id.
+6. **Order** of the representatives: the same comparator (equal values between coins: the earlier
+   representative start, then its observation id).
+7. **Limit** (15 on the Overview, at most 50): applied only after grouping and ranking.
+
+A coin with matching events but none rank-eligible is not listed; it is counted
+(`assetsWithoutEligible`), with the not-ranked events by reason. Counts: `matchingEvents` (distinct
+events of the venue under every filter), `rankEligibleEvents` (equals the event view's `ranked`),
+`eligibleAssets` (distinct CMC ids listed before the limit), the coins shown.
+
+A coin row shows its representative's full row only: signal start, stars, observed high, time to
+high, low, data / observed through and status are all one event's (never the group's highest star
+or lowest low). The name is that event's stored CMC name; the row's **Signals** = N counts every
+matching event of the coin, eligible or not.
+
+**View N signals** opens the coin's history (`GET /api/observations/top-rises/history?venue=&status=
+&since=&stars=&cmcId=&asOf=`, with the coins response's `asOf` so the lookback bound and population
+are the same): every matching event, never truncated (the page shows 6, then "View all N"),
+rank-eligible first by the ranking comparator (the first is the "Representative signal"), then the
+unrankable ones by window start (unproven last) with their reason and "Unavailable" in place of a
+return. Each row's Details and Chart open that event (Chart unavailable while its start is unproven).
+A filter or market change closes the history; an automatic reload refreshes it; an older response
+never replaces a newer one.
+
+The representative is chosen in hindsight: overlapping signals may share one market move, so the
+coins view is a presentation for variety, not an independent sample, and peaks are never summed or
+averaged.
+
 ## 9. Legacy wind-down
 
 Pre-cutover events keep their own rules and daily High update until each has an explicit terminal

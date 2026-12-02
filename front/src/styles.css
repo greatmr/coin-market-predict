@@ -6439,3 +6439,105 @@ a.ov-id {
     grid-column: 1 / -1;
   }
 }
+
+/* Overview ranking views (Task 5.1): Unique coins / All signal events, and a coin's signal history. */
+.ov-view button {
+  padding: 6px 14px;
+}
+.ov-view-note {
+  margin: -6px 0 10px;
+}
+.ov-name {
+  color: var(--muted);
+  font-size: 11.5px;
+  max-width: 22ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-coins tr.ov-coin-row {
+  cursor: pointer;
+}
+.ov-coins tr.ov-coin-row.open {
+  background: var(--sheen);
+}
+.ov-coins tr.ov-coin-row.open td {
+  border-bottom-color: transparent;
+}
+.ov-view-signals {
+  min-width: 13ch;
+}
+.ov-coins tr.ov-hist-tr:hover {
+  background: none;
+}
+.ov-coins tr.ov-hist-tr > td {
+  padding: 0 0 12px;
+  white-space: normal;
+}
+.ov-hist {
+  margin: 0 4px 0 28px;
+  padding: 12px 14px;
+  border: 1px solid var(--edge);
+  border-left: 3px solid var(--info-400);
+  border-radius: 10px;
+  background: var(--glass);
+}
+.ov-hist-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.ov-hist-head .small {
+  margin-top: 4px;
+  white-space: normal;
+}
+.ov-hist-table th,
+.ov-hist-table td {
+  padding: 6px 8px;
+}
+.ov-hist-table tr.ov-hist-rep {
+  background: var(--mean-soft);
+}
+.ov-rep-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--info-300);
+  color: var(--info-300);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.ov-hist-why {
+  display: block;
+  margin-top: 2px;
+}
+.ov-hist-more {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+@media (max-width: 1100px) {
+  .ov-coins td.ov-rank {
+    display: flex;
+  }
+  .ov-coins tr.ov-hist-tr {
+    display: block;
+    padding: 0 0 12px;
+  }
+  .ov-coins tr.ov-hist-tr > td {
+    display: block;
+  }
+  .ov-hist {
+    margin: 0;
+  }
+  .ov-hist-table tr {
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  }
+  .ov-name {
+    max-width: none;
+    white-space: normal;
+  }
+}

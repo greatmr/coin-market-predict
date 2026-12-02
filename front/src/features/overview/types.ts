@@ -102,3 +102,49 @@ export interface Attention {
     lastPoll: { fetchedAt: string; ok: boolean } | null;
   };
 }
+
+export type RiseView = 'coins' | 'events';
+
+/** GET /api/observations/top-rises/coins: one row per CMC id (docs § 8d, Task 5.1). */
+export interface TopRiseCoins {
+  venue: RiseVenue;
+  status: RiseStatus;
+  since: RiseSince;
+  stars: number | null;
+  sinceAt: string | null;
+  asOf: string;
+  rulesVersion: string;
+  counts: {
+    matchingEvents: number;
+    rankEligibleEvents: number;
+    eligibleAssets: number;
+    assetsWithoutEligible: number;
+    noVenueRow: number;
+  };
+  notRanked: Record<string, number>;
+  coins: Array<{
+    rank: number;
+    cmcId: number;
+    symbol: string;
+    name: string;
+    signals: number;
+    rankEligible: number;
+    representativeId: string;
+    representative: ObservationRow;
+  }>;
+}
+
+/** GET /api/observations/top-rises/history: one coin's matching events, never truncated. */
+export interface TopRiseHistory {
+  venue: RiseVenue;
+  status: RiseStatus;
+  since: RiseSince;
+  stars: number | null;
+  cmcId: number;
+  sinceAt: string | null;
+  asOf: string;
+  total: number;
+  rankEligible: number;
+  representativeId: string | null;
+  events: Array<{ rankable: boolean; reason: string | null; row: ObservationRow }>;
+}

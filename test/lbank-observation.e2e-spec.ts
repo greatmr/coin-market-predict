@@ -1422,6 +1422,84 @@ describe('LBank Spot measurement (rules v2)', () => {
     );
   });
 
+  it('Overview unique coins: grouped by CMC id over the whole set, the representative row is one event, history complete', async () => {
+    await setCutover();
+    const commit = '2030-01-02T00:07:05.000Z';
+    // Coin 1 has two events (3★ and 1★, same day); coin 3 one; coin 2 cannot be ranked.
+    await intake(row(1, 'abc', 3, '2030-01-02T00:07:00Z'), { scanCommitAt: commit });
+    await intake(row(1, 'abc', 1, '2030-01-02T00:07:00Z'), { scanCommitAt: commit });
+    await intake(row(2, 'def', 1, '2030-01-02T00:07:00Z'), { scanCommitAt: commit });
+    await intake(row(3, 'ghi', 2, '2030-01-02T00:07:00Z'), { scanCommitAt: commit });
+    lbank.unsupported.add('def_usdt');
+    await runJob('2030-01-02T00:20:00Z');
+    await runJob('2030-01-02T00:40:00Z');
+    const read = app.get(ObservationReadService);
+    const ids = (await db.query(
+      `SELECT o.id, e.cmc_id, e.star_count FROM lbank_observation o JOIN lbank_obs_event e ON e.id = o.event_id`,
+    )) as Array<{ id: string; cmc_id: number; star_count: number }>;
+    const idOf = (cmc: number, stars: number) =>
+      ids.find((x) => Number(x.cmc_id) === cmc && x.star_count === stars)!.id;
+    const abc3 = idOf(1, 3);
+    const abc1 = idOf(1, 1);
+    const ghi = idOf(3, 2);
+    // Controlled values (test database only): the 1★ event of coin 1 has the higher rise and a
+    // different low; the 3★ one has the higher star. Coin 1's best beats coin 3.
+    await db.query(
+      `UPDATE lbank_observation SET highest_return_pct = $2, lowest_return_pct = $3 WHERE id = $1`,
+      [abc1, '50', '-1'],
+    );
+    await db.query(
+      `UPDATE lbank_observation SET highest_return_pct = $2, lowest_return_pct = $3 WHERE id = $1`,
+      [abc3, '40', '-30'],
+    );
+    await db.query(`UPDATE lbank_observation SET highest_return_pct = 45 WHERE id = $1`, [ghi]);
+    const now = t('2030-01-02T01:00:00Z');
+    const q = { venue: 'spot' as const, status: 'all' as const, since: '24h' as const, now };
+
+    const ev = await read.topRises({ ...q, limit: 15 });
+    expect(ev.rows.map((r) => r.id)).toEqual([abc1, ghi, abc3]); // the event view repeats ABC
+
+    const u = await read.topRiseCoins({ ...q, limit: 15 });
+    expect(u.coins.map((c) => [c.rank, c.cmcId, c.signals, c.representativeId])).toEqual([
+      [1, 1, 2, abc1],
+      [2, 3, 1, ghi],
+    ]);
+    // Every representative value is that one event's: 1★, its own low, not the group's 3★ or -30 %.
+    const rep = u.coins[0]!.representative;
+    expect([rep.id, rep.stars, rep.lowest?.pct]).toEqual([
+      abc1,
+      1,
+      expect.stringMatching(/^-1(\.0+)?$/),
+    ]);
+    expect(u.counts).toEqual({
+      matchingEvents: 4,
+      rankEligibleEvents: 3,
+      eligibleAssets: 2,
+      assetsWithoutEligible: 1,
+      noVenueRow: 0,
+    });
+    expect(u.counts.rankEligibleEvents).toBe(ev.ranked);
+    expect(u.notRanked).toEqual({ DATA_UNAVAILABLE: 1 });
+
+    // The history: the same population (same asOf), every event, representative first.
+    const h = await read.topRiseHistory({ ...q, cmcId: 1, asOf: new Date(u.asOf) });
+    expect(h.total).toBe(u.coins[0]!.signals);
+    expect(h.events.map((e) => e.row.id)).toEqual([abc1, abc3]);
+    expect(h.representativeId).toBe(abc1);
+    const h2 = await read.topRiseHistory({ ...q, cmcId: 2, asOf: new Date(u.asOf) });
+    expect(h2.events.map((e) => [e.rankable, e.reason])).toEqual([[false, 'DATA_UNAVAILABLE']]);
+
+    // A stars filter applies before grouping: with 3★ only, coin 1 is represented by its 3★ event.
+    const s3 = await read.topRiseCoins({ ...q, stars: 3, limit: 15 });
+    expect(s3.coins.map((c) => [c.cmcId, c.signals, c.representativeId])).toEqual([[1, 1, abc3]]);
+    // The limit comes after grouping and ranking.
+    expect((await read.topRiseCoins({ ...q, limit: 1 })).coins.map((c) => c.cmcId)).toEqual([1]);
+    // Futures: its own population, never Spot values.
+    const fu = await read.topRiseCoins({ ...q, venue: 'futures', limit: 15 });
+    for (const c of fu.coins) expect(c.representative.futuresSampled?.highest?.pct).toBeTruthy();
+    expect(fu.counts.matchingEvents + fu.counts.noVenueRow).toBe(4);
+  });
+
   it('rules v1 rows move to v2 with an audit row; a finalized v1 result stays and reopens only through the log', async () => {
     await setCutover();
     await futuresList('2030-01-01T20:00:00Z');

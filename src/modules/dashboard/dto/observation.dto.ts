@@ -82,3 +82,21 @@ export const TopRisesQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(TOP_RISE_LIMIT_MAX).default(15),
 });
 export type TopRisesQueryDto = z.infer<typeof TopRisesQuerySchema>;
+
+/** `GET /api/observations/top-rises/coins`: the same filters, one row per CMC id (docs § 8d). */
+export const TopRiseCoinsQuerySchema = TopRisesQuerySchema;
+export type TopRiseCoinsQueryDto = TopRisesQueryDto;
+
+/**
+ * `GET /api/observations/top-rises/history`: one coin's matching events. `asOf` = the coins
+ * response's `asOf`, so the lookback bound (and with it the population) is the same.
+ */
+export const TopRiseHistoryQuerySchema = z.object({
+  venue: z.enum(TOP_RISE_VENUES).default('spot'),
+  status: z.enum(TOP_RISE_STATUS_FILTERS).default('all'),
+  since: z.enum(TOP_RISE_LOOKBACKS).default('7d'),
+  stars: z.coerce.number().int().min(1).max(3).optional(),
+  cmcId: z.coerce.number().int().positive(),
+  asOf: z.coerce.date().optional(),
+});
+export type TopRiseHistoryQueryDto = z.infer<typeof TopRiseHistoryQuerySchema>;

@@ -19,6 +19,10 @@ import {
   ObservationListQuerySchema,
   type ObservationPathQueryDto,
   ObservationPathQuerySchema,
+  type TopRiseCoinsQueryDto,
+  TopRiseCoinsQuerySchema,
+  type TopRiseHistoryQueryDto,
+  TopRiseHistoryQuerySchema,
   type TopRisesQueryDto,
   TopRisesQuerySchema,
 } from './dto/observation.dto.js';
@@ -60,6 +64,23 @@ export class ObservationController {
   @Get('top-rises')
   topRises(@Query(new ZodValidationPipe(TopRisesQuerySchema)) q: TopRisesQueryDto) {
     return this.read.topRises(q);
+  }
+
+  /**
+   * Overview "Unique coins": one row per CMC id, its best rank-eligible event of the venue, ranked
+   * after grouping the whole filtered set, then limited (docs § 8d). Market-derived (`data:read`).
+   */
+  @Get('top-rises/coins')
+  topRiseCoins(@Query(new ZodValidationPipe(TopRiseCoinsQuerySchema)) q: TopRiseCoinsQueryDto) {
+    return this.read.topRiseCoins(q);
+  }
+
+  /** Overview: one coin's matching events under the same venue and filters (never truncated). */
+  @Get('top-rises/history')
+  topRiseHistory(
+    @Query(new ZodValidationPipe(TopRiseHistoryQuerySchema)) q: TopRiseHistoryQueryDto,
+  ) {
+    return this.read.topRiseHistory(q);
   }
 
   /** Overview: Spot / Futures attention checks, each a count with its own definition. */

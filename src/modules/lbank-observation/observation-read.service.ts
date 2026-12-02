@@ -42,12 +42,15 @@ import { microsIso, signalTimes, subsequentSignals } from './subsequent-signals.
 import { TIME_TO_HIGH_REASON, type TimeToHigh, timeToHigh } from './time-to-high.js';
 import {
   LOOKBACK_MS,
-  type TopRiseCandidate,
+  type TopRiseCoinCandidate,
+  type TopRiseCoinRanking,
   type TopRiseLookback,
   type TopRiseRanking,
   type TopRiseStatusFilter,
   type TopRiseVenue,
+  rankTopRiseCoins,
   rankTopRises,
+  topRiseHistory,
 } from './top-rises.js';
 
 export interface ObservationQuery {
@@ -2255,62 +2258,9 @@ export class ObservationReadService {
     rows: ObservationRow[];
   }> {
     const now = q.now ?? new Date();
-    const params: unknown[] = [this.providerId];
-    const parts = ['o.provider_id = $1'];
-    if (q.stars) {
-      params.push(q.stars);
-      parts.push(`e.star_count = $${params.length}`);
-    }
-    const sinceAt = q.since === 'all' ? null : new Date(now.getTime() - LOOKBACK_MS[q.since]);
-    if (sinceAt) {
-      params.push(sinceAt);
-      // A row without a proven start is outside every bounded lookback (it is counted under "all").
-      parts.push(`o.observation_start >= $${params.length}`);
-    }
-    const raw = (await this.db.query(
-      `SELECT o.id, o.observation_start, o.status, o.reference_status,
-              o.reference_price IS NOT NULL AS ref_price, o.highest_return_pct::text AS high,
-              f.rules_version AS f_rules, f.status AS f_status,
-              f.reference_price IS NOT NULL AS f_ref, f.highest_return_pct::text AS f_high
-         FROM lbank_observation o JOIN lbank_obs_event e ON e.id = o.event_id
-         LEFT JOIN lbank_futures_observation f ON f.observation_id = o.id
-        WHERE ${parts.join(' AND ')}`,
-      params,
-    )) as Array<{
-      id: string;
-      observation_start: Date | null;
-      status: string;
-      reference_status: string;
-      ref_price: boolean;
-      high: string | null;
-      f_rules: string | null;
-      f_status: string | null;
-      f_ref: boolean | null;
-      f_high: string | null;
-    }>;
-    const candidates: TopRiseCandidate[] = raw.map((r) =>
-      q.venue === 'spot'
-        ? {
-            id: r.id,
-            startMs: r.observation_start?.getTime() ?? null,
-            status: r.status,
-            referenceOk: r.reference_status === 'VERIFIED' && r.ref_price,
-            highestPct: r.high,
-          }
-        : {
-            id: r.id,
-            startMs: r.observation_start?.getTime() ?? null,
-            status: r.f_status,
-            rulesVersion: r.f_rules,
-            referenceOk: r.f_ref === true,
-            highestPct: r.f_high,
-          },
-    );
+    const { sinceAt, candidates } = await this.topRiseCandidates(q.venue, q.since, q.stars, now);
     const rank = rankTopRises(q.venue, candidates, q.status, q.limit);
-    const rows = rank.ids.length
-      ? ((await this.db.query(this.select('o.id = ANY($1::uuid[])', ''), [rank.ids])) as RawRow[])
-      : [];
-    const byId = new Map(rows.map((r) => [r.id, this.toRow(r)]));
+    const rows = await this.rowsInOrder(rank.ids);
     return {
       venue: q.venue,
       status: q.status,
@@ -2322,7 +2272,217 @@ export class ObservationReadService {
       ranked: rank.ranked,
       byPhase: rank.byPhase,
       notRanked: rank.notRanked,
-      rows: rank.ids.map((id) => byId.get(id)).filter((r): r is ObservationRow => !!r),
+      rows,
+    };
+  }
+
+  /**
+   * Every candidate of one venue under the lookback and stars filters (and, for a coin's history,
+   * one CMC id): the light columns the ranking rules need, one query, no page. The window-start
+   * lookback is measured back from `now`; a row without a proven start is outside every bounded
+   * lookback (it is counted under "all").
+   */
+  private async topRiseCandidates(
+    venue: TopRiseVenue,
+    since: TopRiseLookback,
+    stars: number | undefined,
+    now: Date,
+    cmcId?: number,
+  ): Promise<{ sinceAt: Date | null; candidates: TopRiseCoinCandidate[] }> {
+    const params: unknown[] = [this.providerId];
+    const parts = ['o.provider_id = $1'];
+    if (stars) {
+      params.push(stars);
+      parts.push(`e.star_count = $${params.length}`);
+    }
+    const sinceAt = since === 'all' ? null : new Date(now.getTime() - LOOKBACK_MS[since]);
+    if (sinceAt) {
+      params.push(sinceAt);
+      parts.push(`o.observation_start >= $${params.length}`);
+    }
+    if (cmcId !== undefined) {
+      params.push(cmcId);
+      parts.push(`e.cmc_id = $${params.length}`);
+    }
+    const raw = (await this.db.query(
+      `SELECT o.id, e.cmc_id, o.observation_start, o.status, o.reference_status,
+              o.reference_price IS NOT NULL AS ref_price, o.highest_return_pct::text AS high,
+              f.rules_version AS f_rules, f.status AS f_status,
+              f.reference_price IS NOT NULL AS f_ref, f.highest_return_pct::text AS f_high
+         FROM lbank_observation o JOIN lbank_obs_event e ON e.id = o.event_id
+         LEFT JOIN lbank_futures_observation f ON f.observation_id = o.id
+        WHERE ${parts.join(' AND ')}`,
+      params,
+    )) as Array<{
+      id: string;
+      cmc_id: number;
+      observation_start: Date | null;
+      status: string;
+      reference_status: string;
+      ref_price: boolean;
+      high: string | null;
+      f_rules: string | null;
+      f_status: string | null;
+      f_ref: boolean | null;
+      f_high: string | null;
+    }>;
+    const candidates: TopRiseCoinCandidate[] = raw.map((r) =>
+      venue === 'spot'
+        ? {
+            id: r.id,
+            cmcId: Number(r.cmc_id),
+            startMs: r.observation_start?.getTime() ?? null,
+            status: r.status,
+            referenceOk: r.reference_status === 'VERIFIED' && r.ref_price,
+            highestPct: r.high,
+          }
+        : {
+            id: r.id,
+            cmcId: Number(r.cmc_id),
+            startMs: r.observation_start?.getTime() ?? null,
+            status: r.f_status,
+            rulesVersion: r.f_rules,
+            referenceOk: r.f_ref === true,
+            highestPct: r.f_high,
+          },
+    );
+    return { sinceAt, candidates };
+  }
+
+  /** Full rows of these observations, in the given order (one query). */
+  private async rowsInOrder(ids: readonly string[]): Promise<ObservationRow[]> {
+    if (!ids.length) return [];
+    const rows = (await this.db.query(this.select('o.id = ANY($1::uuid[])', ''), [
+      ids,
+    ])) as RawRow[];
+    const byId = new Map(rows.map((r) => [r.id, this.toRow(r)]));
+    return ids.map((id) => byId.get(id)).filter((r): r is ObservationRow => !!r);
+  }
+
+  /**
+   * Overview "Unique coins" (docs § 8d, Task 5.1): one row per CMC id, the representative being the
+   * coin's best rank-eligible event of the venue (`rankTopRiseCoins`: filter → group → representative
+   * → rank → limit, over every candidate). Each coin carries its representative's full row only: every
+   * shown value is that one event's. `asOf` fixes the lookback bound so the coin's history request
+   * reads the same population.
+   */
+  async topRiseCoins(q: {
+    venue: TopRiseVenue;
+    status: TopRiseStatusFilter;
+    since: TopRiseLookback;
+    stars?: number;
+    limit: number;
+    now?: Date;
+  }): Promise<{
+    venue: TopRiseVenue;
+    status: TopRiseStatusFilter;
+    since: TopRiseLookback;
+    stars: number | null;
+    sinceAt: string | null;
+    asOf: string;
+    rulesVersion: string;
+    counts: TopRiseCoinRanking['counts'];
+    notRanked: Record<string, number>;
+    coins: Array<{
+      rank: number;
+      cmcId: number;
+      symbol: string;
+      name: string;
+      /** Distinct matching events of this CMC id (all of them, ranked or not). */
+      signals: number;
+      rankEligible: number;
+      representativeId: string;
+      representative: ObservationRow;
+    }>;
+  }> {
+    const now = q.now ?? new Date();
+    const { sinceAt, candidates } = await this.topRiseCandidates(q.venue, q.since, q.stars, now);
+    const rank = rankTopRiseCoins(q.venue, candidates, q.status, q.limit);
+    const rows = await this.rowsInOrder(rank.coins.map((c) => c.representativeId));
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return {
+      venue: q.venue,
+      status: q.status,
+      since: q.since,
+      stars: q.stars ?? null,
+      sinceAt: isoOf(sinceAt),
+      asOf: now.toISOString(),
+      rulesVersion: q.venue === 'spot' ? OBSERVATION_RULES_VERSION : FUTURES_QUOTE_RULES_VERSION,
+      counts: rank.counts,
+      notRanked: rank.notRanked,
+      coins: rank.coins.flatMap((c, i) => {
+        const r = byId.get(c.representativeId);
+        // The representative's own row; its CMC id is the group's by construction.
+        return r && r.cmcId === c.cmcId
+          ? [
+              {
+                rank: i + 1,
+                cmcId: c.cmcId,
+                symbol: r.symbol,
+                name: r.name,
+                signals: c.matching,
+                rankEligible: c.rankEligible,
+                representativeId: c.representativeId,
+                representative: r,
+              },
+            ]
+          : [];
+      }),
+    };
+  }
+
+  /**
+   * One coin's matching events for the Overview's "View N signals" (docs § 8d): the same venue and
+   * filters as `topRiseCoins`, with its `asOf` so the lookback bound is the same, every event (never
+   * truncated), rank-eligible first in ranking order, then the unrankable ones with their reason.
+   */
+  async topRiseHistory(q: {
+    venue: TopRiseVenue;
+    status: TopRiseStatusFilter;
+    since: TopRiseLookback;
+    stars?: number;
+    cmcId: number;
+    asOf?: Date;
+  }): Promise<{
+    venue: TopRiseVenue;
+    status: TopRiseStatusFilter;
+    since: TopRiseLookback;
+    stars: number | null;
+    cmcId: number;
+    sinceAt: string | null;
+    asOf: string;
+    total: number;
+    rankEligible: number;
+    representativeId: string | null;
+    events: Array<{ rankable: boolean; reason: string | null; row: ObservationRow }>;
+  }> {
+    const now = q.asOf ?? new Date();
+    const { sinceAt, candidates } = await this.topRiseCandidates(
+      q.venue,
+      q.since,
+      q.stars,
+      now,
+      q.cmcId,
+    );
+    const h = topRiseHistory(q.venue, candidates, q.status);
+    const rows = await this.rowsInOrder(h.items.map((i) => i.id));
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const events = h.items.flatMap((i) => {
+      const row = byId.get(i.id);
+      return row ? [{ rankable: i.rankable, reason: i.reason, row }] : [];
+    });
+    return {
+      venue: q.venue,
+      status: q.status,
+      since: q.since,
+      stars: q.stars ?? null,
+      cmcId: q.cmcId,
+      sinceAt: isoOf(sinceAt),
+      asOf: now.toISOString(),
+      total: events.length,
+      rankEligible: events.filter((e) => e.rankable).length,
+      representativeId: h.representativeId,
+      events,
     };
   }
 
