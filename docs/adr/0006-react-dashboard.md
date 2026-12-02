@@ -48,9 +48,12 @@ with path and query parameters, TypeScript, and a fix for UI glitches around the
   from the same origin only, CMC logos as images, TradingView only as a frame. The API sends a
   `default-src 'none'` policy with its JSON and files. Untrusted text is rendered as React text,
   never with `dangerouslySetInnerHTML`; charts are hand-drawn SVG.
-- **Typography**: Inter (variable weight and optical size), self-hosted from
-  `@fontsource-variable/inter`. Tabular figures for data, proportional figures in prose; tickers
-  and ids use Inter's unambiguous l / I / slashed-zero alternates.
+- **Typography** (changed 2026-12-02, was Inter): IBM Plex Sans (variable weight,
+  `@fontsource-variable/ibm-plex-sans`) for text and figures, IBM Plex Mono (`@fontsource/ibm-plex-mono`)
+  for ids and hashes, both self-hosted. Plex is drawn for dense financial interfaces: a tailed l and
+  serifed I by default, a slashed zero on tickers and ids. Tabular figures for data, proportional
+  figures in prose; `font-size-adjust` matches its x-height to the sizes the layout was tuned for;
+  no text below 11px and no weight above 600 at 13px or less.
 
 ## Consequences
 - Locally: `npm start` runs the API on :3000 (no pages); `npm run front:dev` serves the dashboard

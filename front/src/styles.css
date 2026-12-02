@@ -59,12 +59,14 @@
   --r-lg: 22px;
   --r-md: 14px;
   --r-sm: 10px;
-  /* Inter (self-hosted, variable weight + optical size; @fontsource-variable/inter): one family on
-     every platform, tabular figures for aligned numbers, display cut for large text. */
+  /* IBM Plex (self-hosted, @fontsource): a typeface drawn for dense corporate and financial
+     interfaces. Unambiguous I / l / 1 and 0 / O for tickers and figures, tabular figures for
+     aligned columns, and a matching mono for ids, hashes and prices. */
   --font:
-    'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+    'IBM Plex Sans Variable', 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto,
+    'Helvetica Neue', sans-serif;
   --font-display: var(--font);
-  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
 
 /* Roles, dark theme (default) */
@@ -200,7 +202,9 @@ body {
   color: var(--text);
   background: linear-gradient(160deg, var(--bg-1), var(--bg-2)) fixed;
   font-variant-numeric: tabular-nums;
-  font-optical-sizing: auto;
+  /* Plex has a smaller x-height than the sizes here were tuned for: match it, so small labels
+     stay legible and layouts keep their measure. */
+  font-size-adjust: 0.54;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
@@ -264,14 +268,12 @@ h3,
 .page-sub {
   font-variant-numeric: proportional-nums;
 }
-/* Tickers and ids: tailed l, serifed I and a slashed zero keep symbols like IL, 1INCH or 0X0 apart. */
+/* Tickers and ids: Plex draws a tailed l and a serifed I; the slashed zero keeps symbols like IL,
+   1INCH or 0X0 apart. */
 .coin-text b,
 .qcard .coin-text b,
 .mono {
-  font-feature-settings:
-    'cv05' 1,
-    'cv08' 1,
-    'zero' 1;
+  font-feature-settings: 'zero' 1;
 }
 .error {
   color: var(--bad);
@@ -447,7 +449,7 @@ h3,
 }
 .rail-heading {
   padding: 6px 11px 4px;
-  font: 600 10.5px var(--font);
+  font: 600 11px var(--font);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
@@ -657,7 +659,7 @@ h3,
 .top h1 {
   font-size: 28px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 .page-sub {
   color: var(--text-2);
@@ -1062,7 +1064,7 @@ footer {
 }
 .ring-center b {
   font: 700 28px var(--font-display);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 .ring-center span {
   font-size: 11.5px;
@@ -1211,7 +1213,7 @@ progress.bar::-moz-progress-bar {
 .funnel-value {
   font: 700 24px var(--font-display);
   fill: var(--text);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 .funnel-value.surge {
   fill: var(--yes);
@@ -1273,7 +1275,7 @@ progress.bar::-moz-progress-bar {
 .qcard-vmc b {
   font: 700 24px var(--font-display);
   color: var(--yes);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 .qcard-vmc span {
   display: block;
@@ -1497,7 +1499,7 @@ progress.bar::-moz-progress-bar {
   filter: drop-shadow(0 0 10px var(--glow-yes));
 }
 .now-label {
-  font: 650 12px var(--font-display);
+  font: 600 12px var(--font-display);
   fill: var(--text-2);
 }
 .now-label.hot {
@@ -1756,7 +1758,7 @@ progress.bar::-moz-progress-bar {
 }
 .stack-label {
   grid-row: span 2;
-  font: 650 13px var(--font-display);
+  font: 600 13px var(--font-display);
   color: var(--text-2);
 }
 .stack-bar {
@@ -2380,7 +2382,7 @@ select option {
 }
 .review-form legend {
   padding: 0 6px;
-  font: 650 13px var(--font-display);
+  font: 600 13px var(--font-display);
   color: var(--text-2);
 }
 .review-form .wide {
@@ -2498,7 +2500,7 @@ select option {
   background: var(--mean);
 }
 .fwd-hours small {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--muted);
   text-align: center;
 }
@@ -2576,7 +2578,7 @@ select option {
   background: var(--unsure);
   color: var(--bg-1);
   font-style: normal;
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .fwd-day0-text {
   color: var(--unsure);
@@ -2898,7 +2900,7 @@ button.chip:hover {
 .coin-price b {
   display: block;
   font: 700 32px var(--font-display);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 .coin-price span,
 .coin-vmc span {
@@ -2913,7 +2915,7 @@ button.chip:hover {
 .coin-vmc b {
   font: 700 32px var(--font-display);
   color: var(--yes);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 .win-seg {
   margin-bottom: 14px;
@@ -2928,7 +2930,7 @@ button.chip:hover {
   line-height: 1.3;
 }
 .win-days {
-  font: 650 12.5px var(--font-display);
+  font: 600 12.5px var(--font-display);
 }
 .win-val {
   font-size: 11.5px;
@@ -3276,7 +3278,7 @@ body.signed-out .shell {
   display: grid;
   place-items: center;
   border-radius: 50%;
-  font: 700 12px var(--font-display);
+  font: 600 12px var(--font-display);
   background: var(--accent-soft);
   color: var(--accent);
 }
@@ -3578,7 +3580,7 @@ body.signed-out .shell {
   font-size: 12.5px;
 }
 .tip-head {
-  font: 650 12.5px var(--font-display);
+  font: 600 12.5px var(--font-display);
   margin-bottom: 6px;
 }
 .tip-row {
@@ -3988,7 +3990,7 @@ body.signed-out .shell {
   }
   .rail-items .rail-link span {
     display: block;
-    font-size: 10.5px;
+    font-size: 11px;
     line-height: 1.1;
     max-width: 100%;
     overflow: hidden;
@@ -4870,7 +4872,7 @@ fieldset.plain {
 }
 .obs-more-btn i {
   font-style: normal;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
 }
 /* Floats over the page under its button: opening it never shifts the toolbar or the table. */
@@ -5651,7 +5653,7 @@ td.num .obs-two {
   cursor: pointer;
 }
 .pc-signal-text {
-  font: 700 10.5px var(--font);
+  font: 600 11px var(--font);
   fill: #fff;
   pointer-events: none;
 }
@@ -5782,7 +5784,7 @@ td.num .obs-two {
   pointer-events: all;
 }
 .pc-rec-tag {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   fill: var(--text-2);
   stroke: var(--bg-1);
@@ -5893,7 +5895,7 @@ td.num .obs-two {
   stroke-dasharray: 1 3;
 }
 .pc-rec-stop-mark text {
-  font-size: 10px;
+  font-size: 11px;
   fill: var(--text-2);
   stroke: var(--bg-1);
   stroke-width: 3px;
@@ -5938,7 +5940,7 @@ td.num .obs-two {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  font: 700 10px/1 var(--font);
+  font: 600 10px/1 var(--font);
   font-style: normal;
   background: var(--track);
 }
