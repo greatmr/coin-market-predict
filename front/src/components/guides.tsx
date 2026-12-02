@@ -38,29 +38,39 @@ const NOT_ADVICE =
 
 export const GUIDES: Record<GuideKey, Guide> = {
   overview: {
-    title: 'How the hourly screen works',
+    title: 'How to read the Overview',
     intro:
-      'Every hour the platform reads every coin CoinMarketCap lists, screens it with the Tier 1 rules and hands the coins that stand out to a human (Tier 2) for a chart review.',
+      'The first screen for two jobs: what LBank prices did after each published star signal, and whether collection and publication are running. Every value comes from stored records; details are one click away.',
     sections: [
       {
-        h: 'One hourly run',
+        h: 'System pulse',
         items: [
-          'Discover and collect: every listed coin is read; ranks 1–1,200 are stored as an hourly snapshot.',
-          'LBank and daily rows: the LBank Spot markets list and the completed UTC daily rows of the screen candidates are refreshed.',
-          'Scan (Tier 1): eligibility, then the volume-to-market-cap (VMC) windows; the coins with at least one star form the review queue.',
-          'Export, notify and track: CSV exports, the Telegram summary, and each new star event is handed to the LBank Spot observation.',
+          'Last published scan: when the latest Review Queue was committed (the LBank observation window starts at the scan stage record right after it), how long after the crawl start that was, and the run. A slow publication (over 2 min) and a running or failed run are shown separately, never as the last success.',
+          'Spot data through: how far the oldest open Spot window is fetched (closed one-minute candles), with the whole closed minutes still missing (normal: 0, or 1 just before the minute cycle finishes).',
+          'Futures observed through: when our latest response for the oldest open Futures row arrived (once-a-minute samples), and whether the last request succeeded. Coverage, not order-execution latency; the two venues are never assumed to be in step.',
+          'Gaps / attention: each check is its own stored count (open Spot windows with gaps, rows waiting for trade checks, pairs whose last fetch failed, a failed Futures request, pipeline notices), linked to where it is explained. The counts are never added together.',
         ],
       },
       {
-        h: 'On this page',
+        h: 'Top observed rises after signal',
         items: [
-          'The ring shows the running run, or the countdown to the next one, with its stages.',
-          'The funnel goes from every listed coin to ranks 1–1,200, to eligible coins, to the queue.',
-          'A banner explains a withheld queue: an incomplete batch or an unavailable LBank list. No rule is relaxed to fill the queue.',
+          'Spot and Futures are separate tabs: a row shows only the selected venue’s reference, high, low, times and status. A coin with both can appear in each tab with that venue’s own result; overlapping events of one coin are separate rows.',
+          'Ranked by the observed high vs the same venue’s reference, highest first, over the whole filtered set (status, signal start, stars); equal values: the earlier signal start first. Rows without a valid reference or high, Partial or unavailable rows, no-contract Futures rows and older-method Futures rows are counted under the table, never ranked.',
+          'Time to high: from the event’s window start to the evidence of its high — Spot: the verified trade that set it; Futures: our first sampled observation of it (prices are sampled about once a minute, so not the moment the market first reached it). Equal highs: the earliest. “Unavailable” is never estimated.',
+          'Provisional rows (Active) can still change; Final (Spot, fully verified coverage) and Closed (Futures, as observed) no longer do. Details and Chart open the event’s own evidence. The table refreshes itself when Spot or Futures values change.',
         ],
       },
+      {
+        h: 'Review queue, forward test and pipeline',
+        items: [
+          'Review queue: the latest CMC VMC candidates for a human chart review — not ranked by any later price move.',
+          'CMC Forward Test: the older, separate measurement with CMC daily Highs for events before the LBank cutover; never an LBank result.',
+          'Pipeline status: the newest run, stage by stage in the pipeline’s order, with each stage’s recorded duration and finish time (as on Runs & health). A stage without a record says so.',
+        ],
+      },
+      { h: 'Remember', items: [NOT_ADVICE] },
     ],
-    doc: 'docs/operator-guide.md § 2',
+    doc: 'docs/lbank-spot-observation.md § 8d',
   },
   queue: {
     title: 'How the review queue is built',

@@ -40,6 +40,15 @@ import {
 } from './observation.constants.js';
 import { microsIso, signalTimes, subsequentSignals } from './subsequent-signals.js';
 import { TIME_TO_HIGH_REASON, type TimeToHigh, timeToHigh } from './time-to-high.js';
+import {
+  LOOKBACK_MS,
+  type TopRiseCandidate,
+  type TopRiseLookback,
+  type TopRiseRanking,
+  type TopRiseStatusFilter,
+  type TopRiseVenue,
+  rankTopRises,
+} from './top-rises.js';
 
 export interface ObservationQuery {
   status?: ObservationStatus;
@@ -2216,6 +2225,166 @@ export class ObservationReadService {
       if (!page.rows.length || offset >= page.total) break;
     }
     return `${lines.join('\n')}\n`;
+  }
+
+  /**
+   * Overview ranking (docs § 8d): one venue's events by that venue's highest return vs its own
+   * reference, over every candidate of the lookback and stars filters (`rankTopRises` decides what
+   * ranks and in which order); the full rows of the top `limit` only. The other venue's values are
+   * in the rows (Details and Chart need them) but never decide this venue's order or eligibility.
+   */
+  async topRises(q: {
+    venue: TopRiseVenue;
+    status: TopRiseStatusFilter;
+    since: TopRiseLookback;
+    stars?: number;
+    limit: number;
+    now?: Date;
+  }): Promise<{
+    venue: TopRiseVenue;
+    status: TopRiseStatusFilter;
+    since: TopRiseLookback;
+    stars: number | null;
+    /** The lookback's lower bound on the window start (UTC); null = all. */
+    sinceAt: string | null;
+    asOf: string;
+    rulesVersion: string;
+    ranked: number;
+    byPhase: TopRiseRanking['byPhase'];
+    notRanked: Record<string, number>;
+    rows: ObservationRow[];
+  }> {
+    const now = q.now ?? new Date();
+    const params: unknown[] = [this.providerId];
+    const parts = ['o.provider_id = $1'];
+    if (q.stars) {
+      params.push(q.stars);
+      parts.push(`e.star_count = $${params.length}`);
+    }
+    const sinceAt = q.since === 'all' ? null : new Date(now.getTime() - LOOKBACK_MS[q.since]);
+    if (sinceAt) {
+      params.push(sinceAt);
+      // A row without a proven start is outside every bounded lookback (it is counted under "all").
+      parts.push(`o.observation_start >= $${params.length}`);
+    }
+    const raw = (await this.db.query(
+      `SELECT o.id, o.observation_start, o.status, o.reference_status,
+              o.reference_price IS NOT NULL AS ref_price, o.highest_return_pct::text AS high,
+              f.rules_version AS f_rules, f.status AS f_status,
+              f.reference_price IS NOT NULL AS f_ref, f.highest_return_pct::text AS f_high
+         FROM lbank_observation o JOIN lbank_obs_event e ON e.id = o.event_id
+         LEFT JOIN lbank_futures_observation f ON f.observation_id = o.id
+        WHERE ${parts.join(' AND ')}`,
+      params,
+    )) as Array<{
+      id: string;
+      observation_start: Date | null;
+      status: string;
+      reference_status: string;
+      ref_price: boolean;
+      high: string | null;
+      f_rules: string | null;
+      f_status: string | null;
+      f_ref: boolean | null;
+      f_high: string | null;
+    }>;
+    const candidates: TopRiseCandidate[] = raw.map((r) =>
+      q.venue === 'spot'
+        ? {
+            id: r.id,
+            startMs: r.observation_start?.getTime() ?? null,
+            status: r.status,
+            referenceOk: r.reference_status === 'VERIFIED' && r.ref_price,
+            highestPct: r.high,
+          }
+        : {
+            id: r.id,
+            startMs: r.observation_start?.getTime() ?? null,
+            status: r.f_status,
+            rulesVersion: r.f_rules,
+            referenceOk: r.f_ref === true,
+            highestPct: r.f_high,
+          },
+    );
+    const rank = rankTopRises(q.venue, candidates, q.status, q.limit);
+    const rows = rank.ids.length
+      ? ((await this.db.query(this.select('o.id = ANY($1::uuid[])', ''), [rank.ids])) as RawRow[])
+      : [];
+    const byId = new Map(rows.map((r) => [r.id, this.toRow(r)]));
+    return {
+      venue: q.venue,
+      status: q.status,
+      since: q.since,
+      stars: q.stars ?? null,
+      sinceAt: isoOf(sinceAt),
+      asOf: now.toISOString(),
+      rulesVersion: q.venue === 'spot' ? OBSERVATION_RULES_VERSION : FUTURES_QUOTE_RULES_VERSION,
+      ranked: rank.ranked,
+      byPhase: rank.byPhase,
+      notRanked: rank.notRanked,
+      rows: rank.ids.map((id) => byId.get(id)).filter((r): r is ObservationRow => !!r),
+    };
+  }
+
+  /**
+   * Overview attention checks: each a count with its own stored definition (no combined score).
+   * Spot: open windows with coverage gaps so far, ACTIVE rows still waiting for trade checks
+   * (`VERIFICATION_PENDING`), pairs of open observations whose last LBank fetch failed or is
+   * unsupported (the summary's definitions). Futures: the last minute request's outcome.
+   */
+  async attention(): Promise<{
+    asOf: string;
+    spot: {
+      openWindows: number;
+      activeWithGaps: number;
+      awaitingVerification: number;
+      pairsWithFetchErrors: number;
+    };
+    futures: {
+      openObservedRows: number;
+      lastPoll: { fetchedAt: string; ok: boolean } | null;
+    };
+  }> {
+    const now = new Date();
+    const [s] = (await this.db.query(
+      `SELECT count(*) FILTER (WHERE o.status = 'ACTIVE' AND o.observation_end > $2)::int AS open,
+              count(*) FILTER (WHERE o.status = 'ACTIVE' AND jsonb_array_length(o.gaps) > 0)::int AS gaps,
+              count(*) FILTER (WHERE o.status = 'ACTIVE' AND 'VERIFICATION_PENDING' = ANY (o.reasons))::int AS awaiting,
+              (SELECT count(*)::int FROM lbank_spot_pair p
+                WHERE p.last_fetch_status IN ('error', 'unsupported')
+                  AND EXISTS (SELECT 1 FROM lbank_observation o2 WHERE o2.pair_id = p.id AND o2.finalized_at IS NULL)) AS errors,
+              (SELECT count(*)::int FROM lbank_futures_observation f
+                WHERE f.provider_id = $1 AND f.finalized_at IS NULL AND f.rules_version = $3
+                  AND f.mapping_status = 'OK') AS f_open,
+              (SELECT row_to_json(p) FROM (SELECT fetched_at, ok FROM lbank_futures_poll
+                ORDER BY fetched_at DESC LIMIT 1) p) AS last_poll
+         FROM lbank_observation o WHERE o.provider_id = $1`,
+      [this.providerId, now, FUTURES_QUOTE_RULES_VERSION],
+    )) as [
+      {
+        open: number;
+        gaps: number;
+        awaiting: number;
+        errors: number;
+        f_open: number;
+        last_poll: { fetched_at: string; ok: boolean } | null;
+      },
+    ];
+    return {
+      asOf: now.toISOString(),
+      spot: {
+        openWindows: s.open,
+        activeWithGaps: s.gaps,
+        awaitingVerification: s.awaiting,
+        pairsWithFetchErrors: s.errors,
+      },
+      futures: {
+        openObservedRows: s.f_open,
+        lastPoll: s.last_poll
+          ? { fetchedAt: new Date(s.last_poll.fetched_at).toISOString(), ok: s.last_poll.ok }
+          : null,
+      },
+    };
   }
 
   async runs(limit = 20) {

@@ -563,6 +563,41 @@ a %, a status, coverage or any collection cadence (no migration, no job, no rule
   `superseded`, `firstOfRun`), `latestHigh`, `latestLow`, `records`. The path signature also covers
   the window's latest trade check, so a newly verified minute refreshes an open chart.
 
+## 8d. Overview: top observed rises after signal (2026-12-02, Task 5)
+
+The Overview's main table ranks events of **one venue at a time** (Spot or Futures tab) by that
+venue's stored highest return vs that same venue's own reference. Read-only and derived when read
+(`top-rises.ts`, pure; `GET /api/observations/top-rises?venue=&status=&since=&stars=&limit=`,
+`data:read`): no rule, stored value, status, rules version or cadence changes, and no migration.
+
+- **Rankable.** Spot (`lbank-spot-obs-2`): status ACTIVE (provisional) or FINAL, a VERIFIED reference
+  trade with a price, a stored highest return and a proven window start. Futures
+  (`lbank-futures-quote-1` only): ACTIVE (provisional) or CLOSED (window over, as observed; never
+  "Final"), a first observed quote as reference, a stored highest return and a proven start. Partial,
+  unavailable, no-trades, ambiguous, no-contract, pending, older-method (turnover-bracket) and
+  missing-reference rows are **not ranked**; the response counts them by reason for the same lookback
+  and stars.
+- **Whole filtered set.** The server reads every candidate of the lookback (on the window start:
+  24 h / 7 d / 30 d / all, back from the request time) and stars, applies the status filter
+  (all / provisional / the venue's completed status), ranks, and only then cuts to `limit` (at most 50).
+- **Order.** Highest return descending (exact decimals); equal values: the earlier window start
+  first, then the observation id. Deterministic for any input order.
+- **Row values.** Each row is the event's own observation (as the observation page sends it), so its
+  Details and Chart open from the Overview; the table shows only the selected venue's reference,
+  high, low, time to high (section 5a; Futures labelled "time to observed high": the first sampled
+  observation of that high), data / observed through and status. A coin can be in both tabs, each
+  with its own result; overlapping events are separate rows.
+- **Refresh.** The Overview reads `/observations/version` every 15 s while visible (the observation
+  page's cadence) and reloads the ranking and the attention counts when the Spot or the Futures
+  change token moves; open Details / Chart dialogs are told to reload. No LBank request is added.
+
+`GET /api/observations/attention` (Overview "Gaps / attention"): open Spot windows; ACTIVE rows with
+coverage gaps so far; ACTIVE rows with `VERIFICATION_PENDING`; pairs of open observations whose last
+LBank fetch failed or is unsupported (the summary's definitions); open observed-quote Futures rows and
+the last Futures request's outcome. Separate counts, never summed into a score. There is no stored
+Futures staleness threshold, so the Overview shows the Futures lag and the last request's outcome
+without calling a lag healthy or late.
+
 ## 9. Legacy wind-down
 
 Pre-cutover events keep their own rules and daily High update until each has an explicit terminal

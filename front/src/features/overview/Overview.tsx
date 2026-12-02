@@ -1,191 +1,210 @@
-// Overview: run pulse, the screen funnel, the queue strip, the forward test at a glance, window /
-// eligibility / star mixes and the Tier 1 rules. Data quality and exclusion reasons are on Data.
-import { Link } from 'react-router';
+// Coins Predicts Overview (Task 5): System pulse → Top observed rises after signal (one venue at a
+// time) → Review queue and CMC Forward Test → Pipeline status. Every value comes from stored records
+// through the existing APIs; the LBank parts refresh on the observation change tokens (Spot and
+// Futures separately), the run parts with the shell's overview poll.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { ChartBox, Donut, HBars } from '../../components/charts';
 import { SkeletonBlock } from '../../components/ui';
-import { QUEUE, statusText } from '../../lib/constants';
-import { fmtInt, fmtTime, fmtUsd } from '../../lib/format';
-import { pathOf } from '../../lib/routes';
-import { useApp } from '../../state/app';
+import { api } from '../../lib/api';
+import { fmtUsd } from '../../lib/format';
+import { useQueryState } from '../../lib/routes';
+import { useApp, useNow } from '../../state/app';
 import type { AppConfig } from '../../types/api';
 
-import ForwardPanel from './ForwardPanel';
-import Pulse from './Pulse';
-import QueueStrip from './QueueStrip';
-import { Funnel, type FunnelStage, StackRows } from './charts';
-import type { ScanCountsDetail, Tally } from './types';
+import { notifyObservationChange } from '../observation/changes';
+import type { ObservationRow, ObservationVersion } from '../observation/types';
+
+import PipelineStatus from './PipelineStatus';
+import { ForwardCard, QueueCard } from './SecondaryCards';
+import SystemPulse from './SystemPulse';
+import TopRises, { type RiseFilters } from './TopRises';
+import type {
+  Attention,
+  RiseSince,
+  RiseStatus,
+  RiseVenue,
+  TopRises as TopRisesData,
+} from './types';
+
+/** The observation page's cadence: one small version read while the page is visible. */
+const CHECK_MS = 15_000;
+
+const VENUES: readonly RiseVenue[] = ['spot', 'futures'];
+const STATUSES: readonly RiseStatus[] = ['all', 'active', 'final'];
+const SINCES: readonly RiseSince[] = ['24h', '7d', '30d', 'all'];
+const pick = <T extends string>(xs: readonly T[], v: string, d: T): T =>
+  (xs as readonly string[]).includes(v) ? (v as T) : d;
+
+/** What a row shows for its venue: a change in it highlights the row after an automatic reload. */
+function signature(r: ObservationRow, venue: RiseVenue): string {
+  if (venue === 'spot')
+    return [r.status, r.highest?.pct, r.lowest?.pct, r.freshness.dataThrough, r.timeToHigh.ms].join(
+      '|',
+    );
+  const f = r.futuresSampled;
+  return [f?.status, f?.highest?.pct, f?.lowest?.pct, f?.observedThrough, f?.timeToHigh.ms].join(
+    '|',
+  );
+}
+
+function useObservationFeed(filters: RiseFilters) {
+  const [rises, setRises] = useState<TopRisesData | null>(null);
+  const [attention, setAttention] = useState<Attention | null>(null);
+  const [version, setVersion] = useState<ObservationVersion | null>(null);
+  const [checkedAt, setCheckedAt] = useState<number | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [loading, setLoading] = useState(false);
+  const [changed, setChanged] = useState<ReadonlySet<string>>(new Set());
+  const tokens = useRef({ spot: '', futures: '' });
+  const sigs = useRef<{ key: string; map: Map<string, string> }>({ key: '', map: new Map() });
+  const key = `${filters.venue}|${filters.status}|${filters.since}|${filters.stars}`;
+
+  /**
+   * Tokens are read BEFORE the values, so the token kept is never newer than the values shown (as on
+   * the observation page): a change committed in between moves it again and is fetched next check.
+   */
+  const load = useCallback(
+    async (auto: boolean) => {
+      const q = new URLSearchParams({
+        venue: filters.venue,
+        status: filters.status,
+        since: filters.since,
+        limit: '15',
+      });
+      if (filters.stars) q.set('stars', filters.stars);
+      setLoading(true);
+      try {
+        const v = await api<ObservationVersion>('observations/version');
+        const [r, a] = await Promise.all([
+          api<TopRisesData>(`observations/top-rises?${q}`),
+          api<Attention>('observations/attention'),
+        ]);
+        tokens.current = { spot: v.spotToken, futures: v.futuresToken };
+        const map = new Map(r.rows.map((x) => [x.id, signature(x, filters.venue)]));
+        const prev = sigs.current;
+        setChanged(
+          auto && prev.key === key
+            ? new Set([...map].filter(([id, s]) => prev.map.get(id) !== s).map(([id]) => id))
+            : new Set(),
+        );
+        sigs.current = { key, map };
+        setVersion(v);
+        setRises(r);
+        setAttention(a);
+        setCheckedAt(Date.now());
+        setError(null);
+      } catch (e) {
+        setError(e);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [filters.venue, filters.status, filters.since, filters.stars, key],
+  );
+
+  useEffect(() => {
+    void load(false);
+  }, [load]);
+
+  useEffect(() => {
+    const check = async () => {
+      if (document.hidden) return;
+      try {
+        const v = await api<ObservationVersion>('observations/version');
+        setVersion(v);
+        setCheckedAt(Date.now());
+        const spot = !!tokens.current.spot && v.spotToken !== tokens.current.spot;
+        const futures = !!tokens.current.futures && v.futuresToken !== tokens.current.futures;
+        if (spot || futures) {
+          await load(true);
+          // Open Details / Chart dialogs reload too, as on the observation page.
+          notifyObservationChange({ spot, futures });
+        } else {
+          setAttention(await api<Attention>('observations/attention'));
+        }
+      } catch {
+        /* the shell's 30 s tick reports API errors */
+      }
+    };
+    const id = setInterval(() => void check(), CHECK_MS);
+    const onVis = () => void check();
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [load]);
+
+  return { rises, attention, version, checkedAt, error, loading, changed };
+}
 
 export default function Overview() {
   const { overview: ov, cfg } = useApp();
-  const b = ov ? ov.latestBatch : null,
-    sc = ov ? ov.scan : null;
-  const c: ScanCountsDetail = (sc?.counts as ScanCountsDetail | undefined) ?? {};
-  const pass = (k: 'pass3d' | 'pass7d' | 'pass30d'): Tally => c.pass?.[k] ?? {};
-  const st: Tally = c.stars ?? {};
-  const noScan = <div className="empty">No scan yet.</div>;
-
-  const stages: FunnelStage[] | null = sc
-    ? [
-        {
-          label: 'Listed on CMC',
-          value: c.assets || 0,
-          sub: b ? `${fmtInt(b.collected)} of ${fmtInt(b.listedTotal)} checked` : '',
-        },
-        {
-          label: 'Ranked 1–1,200',
-          value: c.screened ?? c.assets ?? 0,
-          sub: 'screened; the rest is checked by rank only',
-        },
-        {
-          label: 'Eligible',
-          value: c.eligible || 0,
-          sub: 'all hard filters pass, windows computed',
-        },
-        { label: 'Review queue', value: c.queue || 0, sub: statusText(QUEUE, sc.queueStatus) },
-      ]
-    : null;
+  const now = useNow(5_000);
+  const [query, setQuery] = useQueryState({
+    venue: 'spot',
+    rstatus: 'all',
+    since: '7d',
+    stars: '',
+  });
+  const filters = useMemo<RiseFilters>(
+    () => ({
+      venue: pick(VENUES, query.venue, 'spot'),
+      status: pick(STATUSES, query.rstatus, 'all'),
+      since: pick(SINCES, query.since, '7d'),
+      stars: ['1', '2', '3'].includes(query.stars) ? query.stars : '',
+    }),
+    [query.venue, query.rstatus, query.since, query.stars],
+  );
+  const onFilters = useCallback(
+    (f: Partial<RiseFilters>) =>
+      setQuery({
+        ...(f.venue !== undefined ? { venue: f.venue } : {}),
+        ...(f.status !== undefined ? { rstatus: f.status } : {}),
+        ...(f.since !== undefined ? { since: f.since } : {}),
+        ...(f.stars !== undefined ? { stars: f.stars } : {}),
+      }),
+    [setQuery],
+  );
+  const feed = useObservationFeed(filters);
 
   return (
-    <>
-      <div className="hero">
-        <Pulse />
-        <div className="panel funnel-panel">
-          <div className="panel-head">
-            <h2>From every listed coin to the review queue</h2>
-            <span className="hint">{sc ? `as of ${fmtTime(sc.asOf)}` : ''}</span>
-          </div>
-          <div>
-            {!ov ? (
-              <SkeletonBlock height={210} />
-            ) : !stages ? (
-              <div className="empty">No scan yet. The first run fills this in.</div>
-            ) : (
-              <ChartBox>{(W) => <Funnel W={W} stages={stages} />}</ChartBox>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div className="panel">
-        <div className="panel-head">
-          <h2>Review queue</h2>
-          <Link className="link" to={pathOf('queue')}>
-            Open the full queue
-          </Link>
-        </div>
-        <div className="queue-strip">
-          {ov ? <QueueStrip sc={sc} /> : <SkeletonBlock height={150} />}
-        </div>
-      </div>
-
-      <ForwardPanel />
-
-      <div className="grid-3">
+    <div className="ov-page">
+      {ov ? (
+        <SystemPulse
+          ov={ov}
+          version={feed.version}
+          attention={feed.attention}
+          checkedAt={feed.checkedAt}
+          now={now}
+        />
+      ) : (
         <div className="panel">
-          <div className="panel-head">
-            <h2>Window results</h2>
-            <span className="hint">evaluated coins</span>
-          </div>
-          <div>
-            {!ov ? (
-              <SkeletonBlock height={170} />
-            ) : sc ? (
-              <>
-                <StackRows
-                  rows={(['3d', '7d', '30d'] as const).map((w) => {
-                    const p = pass(`pass${w}`);
-                    return {
-                      label: w,
-                      segs: [
-                        { value: p.YES || 0, tone: 'surge', label: 'YES' },
-                        { value: p.NO || 0, tone: 'muted', label: 'NO' },
-                        { value: p['N/A'] || 0, tone: 'na', label: 'N/A' },
-                      ],
-                    };
-                  })}
-                />
-                <div className="legend-inline">
-                  <span>
-                    <i className="surge" />
-                    YES
-                  </span>
-                  <span>
-                    <i className="muted" />
-                    NO
-                  </span>
-                  <span>
-                    <i className="na" />
-                    N/A
-                  </span>
-                </div>
-              </>
-            ) : (
-              noScan
-            )}
-          </div>
+          <SkeletonBlock height={150} label="Loading the system pulse…" />
         </div>
-        <div className="panel">
-          <div className="panel-head">
-            <h2>Eligibility</h2>
-            <span className="hint">every coin in the batch; reasons on Data</span>
-          </div>
-          <div>
-            {!ov ? (
-              <SkeletonBlock height={170} />
-            ) : sc ? (
-              <Donut
-                totalLabel="coins"
-                segs={[
-                  { label: 'Eligible', value: c.eligible || 0, tone: 'base' },
-                  {
-                    label: 'Missing or ambiguous data',
-                    value: c.needsReview || 0,
-                    tone: 'warn',
-                  },
-                  { label: 'Excluded by a rule', value: c.excluded || 0, tone: 'muted' },
-                  {
-                    label: 'Outside rank 1–1,200',
-                    value: c.outsideUniverse || 0,
-                    tone: 'faint',
-                  },
-                ]}
-              />
-            ) : (
-              noScan
-            )}
-          </div>
-        </div>
-        <div className="panel">
-          <div className="panel-head">
-            <h2>Stars</h2>
-            <span className="hint">windows met, eligible coins</span>
-          </div>
-          <div>
-            {!ov ? (
-              <SkeletonBlock height={170} />
-            ) : sc ? (
-              <HBars
-                items={['3', '2', '1', '0'].map((k) => ({
-                  label: k === '0' ? 'No star' : `${k} ${k === '1' ? 'star' : 'stars'}`,
-                  value: st[k] || 0,
-                  tone: k === '0' ? 'muted' : `surge s${k}`,
-                }))}
-              />
-            ) : (
-              noScan
-            )}
-          </div>
-        </div>
+      )}
+      <TopRises
+        data={feed.rises}
+        error={feed.error}
+        loading={feed.loading}
+        filters={filters}
+        onFilters={onFilters}
+        changed={feed.changed}
+        checkedAt={feed.checkedAt}
+      />
+      <div className="grid-2 ov-pair">
+        <QueueCard sc={ov ? ov.scan : null} />
+        <ForwardCard />
       </div>
-
-      <p className="muted small overview-data-link">
-        Only the review queue is stored per coin. Data quality and why the other coins are left out
-        are on <Link to={pathOf('data')}>Data</Link>; any coin opens from the search box.
-      </p>
-
+      {ov ? (
+        <PipelineStatus ov={ov} now={now} />
+      ) : (
+        <div className="panel">
+          <SkeletonBlock height={120} label="Loading the latest run…" />
+        </div>
+      )}
       <Rules cfg={cfg} />
-    </>
+    </div>
   );
 }
 

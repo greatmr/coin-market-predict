@@ -32,6 +32,7 @@ import { JobLease } from '../pipeline/entities/job-lease.entity.js';
 import { PipelineRun } from '../pipeline/entities/pipeline-run.entity.js';
 import { PipelineStage } from '../pipeline/entities/pipeline-stage.entity.js';
 import { nextCronRun, runProgress } from '../pipeline/progress.js';
+import { SLOW_PUBLICATION_MS } from '../pipeline/publication-latency.js';
 import { Review } from '../reviews/entities/review.entity.js';
 import { ScanResult } from '../scan/entities/scan-result.entity.js';
 import { ScanRun } from '../scan/entities/scan-run.entity.js';
@@ -405,6 +406,7 @@ export class ReadModelService {
         `The newest crawl batch is ${crawlAgeMinutes} minutes old (older than ${this.cfg.MAX_QUOTE_AGE_MINUTES}); collection may have stopped.`,
       );
     const metrics = latestRun?.metrics as Record<string, unknown> | null | undefined;
+    const publication = lastGood ? await this.publication(lastGood) : null;
     return plain<Record<string, unknown>>({
       provider: provider
         ? {
@@ -460,6 +462,7 @@ export class ReadModelService {
             overridesVersion: lastGood.overridesVersion,
           }
         : null,
+      publication,
       latestScanStatus: latestScan
         ? { batchId: latestScan.batchId, status: latestScan.status, error: latestScan.error }
         : null,
@@ -488,6 +491,40 @@ export class ReadModelService {
       banners,
       openMappingTasks: await this.repo(VenueMappingTask).countBy({ providerId, status: 'OPEN' }),
     });
+  }
+
+  /**
+   * When the last successfully scanned batch's Review Queue was published, from stored records only:
+   * the crawl start (`crawl_batch.crawled_at`), the commit (`scan_run.finished_at`, written in the
+   * publishing transaction) and the scan stage's finish (`pipeline_stage`, recorded right after the
+   * commit: the observation's proven window start, SCAN_COMMIT). `slow` applies the pipeline's own
+   * rule (crawl start → commit over SLOW_PUBLICATION_MS). A later reprocess moves the commit time.
+   */
+  private async publication(scan: ScanRun) {
+    const [batch, stage] = await Promise.all([
+      this.repo(CrawlBatch).findOneBy({ id: scan.batchId }),
+      this.db.query(
+        `SELECT r.id AS run_id, s.finished_at FROM pipeline_run r
+           JOIN pipeline_stage s ON s.run_id = r.id AND s.stage = 'scan' AND s.status = 'succeeded'
+          WHERE r.provider_id = $1 AND r.metrics->>'batchId' = $2
+          ORDER BY s.finished_at DESC LIMIT 1`,
+        [this.providerId, scan.batchId],
+      ) as Promise<Array<{ run_id: string; finished_at: Date | null }>>,
+    ]);
+    const crawl = batch?.crawledAt ?? null;
+    const committed = scan.finishedAt;
+    const totalMs = crawl && committed ? committed.getTime() - crawl.getTime() : null;
+    return {
+      batchId: scan.batchId,
+      runId: stage[0]?.run_id ?? null,
+      crawlStartedAt: crawl,
+      committedAt: committed,
+      scanStageFinishedAt: stage[0]?.finished_at ?? null,
+      queueStatus: scan.queueStatus,
+      totalMs,
+      slowThresholdMs: SLOW_PUBLICATION_MS,
+      slow: totalMs !== null && totalMs > SLOW_PUBLICATION_MS,
+    };
   }
 
   /** Rows of the Review Queue (PDF p.17 sheet), with each asset's latest human review. */

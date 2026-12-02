@@ -2,6 +2,8 @@
 // LbankListStatus and read-model scanSheet).
 import type { Num } from '../../types/api';
 
+import type { ObservationRow } from '../observation/types';
+
 export type Tally = Record<string, number>;
 
 /** scan_run.counts as the scan writes it (everything the overview charts read). */
@@ -65,4 +67,38 @@ export interface StackSeg {
   value: number;
   tone: string;
   label: string;
+}
+
+export type RiseVenue = 'spot' | 'futures';
+export type RiseStatus = 'all' | 'active' | 'final';
+export type RiseSince = '24h' | '7d' | '30d' | 'all';
+
+/** GET /api/observations/top-rises (docs/lbank-spot-observation.md § 8d). */
+export interface TopRises {
+  venue: RiseVenue;
+  status: RiseStatus;
+  since: RiseSince;
+  stars: number | null;
+  sinceAt: string | null;
+  asOf: string;
+  rulesVersion: string;
+  ranked: number;
+  byPhase: { active: number; final: number };
+  notRanked: Record<string, number>;
+  rows: ObservationRow[];
+}
+
+/** GET /api/observations/attention. */
+export interface Attention {
+  asOf: string;
+  spot: {
+    openWindows: number;
+    activeWithGaps: number;
+    awaitingVerification: number;
+    pairsWithFetchErrors: number;
+  };
+  futures: {
+    openObservedRows: number;
+    lastPoll: { fetchedAt: string; ok: boolean } | null;
+  };
 }

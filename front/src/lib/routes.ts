@@ -49,8 +49,8 @@ export const SECTIONS: readonly Section[] = [
     primary: true,
     path: '/',
     label: 'Overview',
-    title: 'Overview',
-    sub: 'Hourly Tier 1 screen of every listed coin. Research only: no buy signal, no order.',
+    title: 'Coins Predicts Overview',
+    sub: 'What prices did after each published signal, and whether collection and publication are running. Research observation only: no buy signal, no order, no profit.',
   },
   {
     key: 'queue',

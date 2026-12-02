@@ -148,6 +148,23 @@ export interface SourceHealth {
   suspendedReason: string | null;
 }
 
+/** GET /api/overview `publication`: the last successfully scanned batch, from stored records. */
+export interface Publication {
+  batchId: string;
+  runId: string | null;
+  /** crawl_batch.crawled_at: the hourly crawl start. */
+  crawlStartedAt: string | null;
+  /** scan_run.finished_at: written in the transaction that published the Review Queue. */
+  committedAt: string | null;
+  /** pipeline_stage(scan).finished_at: recorded right after the commit (observation window start). */
+  scanStageFinishedAt: string | null;
+  queueStatus: string | null;
+  /** committedAt − crawlStartedAt. */
+  totalMs: number | null;
+  slowThresholdMs: number;
+  slow: boolean;
+}
+
 /** GET /api/overview */
 export interface Overview {
   provider: { id: string; name: string; isLive: boolean; attribution: string | null } | null;
@@ -156,6 +173,8 @@ export interface Overview {
   schedule: { enabled: boolean; cron: string; nextRunAt: Iso | null };
   latestBatch: CrawlBatch | null;
   scan: ScanSummary | null;
+  /** Absent from an API older than the Overview redesign. */
+  publication?: Publication | null;
   latestScanStatus: { batchId: string; status: string; error: string | null } | null;
   export: { batchId: string; exportedAt: Iso; files: unknown } | null;
   crawlAgeMinutes: number | null;

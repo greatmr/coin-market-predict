@@ -6,6 +6,7 @@ import { CrawlBatch } from '../src/modules/ingestion/entities/crawl-batch.entity
 import { MarketSnapshot } from '../src/modules/ingestion/entities/market-snapshot.entity.js';
 import { IngestionService } from '../src/modules/ingestion/ingestion.service.js';
 import { PipelineRun } from '../src/modules/pipeline/entities/pipeline-run.entity.js';
+import { PipelineStage } from '../src/modules/pipeline/entities/pipeline-stage.entity.js';
 import { LeaseService } from '../src/modules/pipeline/lease.service.js';
 import { PIPELINE_LEASE, PipelineService } from '../src/modules/pipeline/pipeline.service.js';
 import { ReadModelService } from '../src/modules/read-model/read-model.service.js';
@@ -56,9 +57,32 @@ describe('hourly pipeline', () => {
     const ov = (await ctx.app.get(ReadModelService).overview()) as {
       latestRun: { progress: unknown };
       schedule: { cron: string };
+      publication: {
+        batchId: string;
+        runId: string | null;
+        crawlStartedAt: string;
+        committedAt: string;
+        scanStageFinishedAt: string;
+        totalMs: number;
+        slow: boolean;
+        slowThresholdMs: number;
+      };
     };
     expect(ov.latestRun.progress).toBeNull();
     expect(ov.schedule.cron).toBeTruthy();
+    // Overview publication: stored times only, from this run's own records.
+    const scanRun = await ctx.repo(ScanRun).findOneByOrFail({ batchId: r.batchId! });
+    const scanStage = await ctx
+      .repo(PipelineStage)
+      .findOneByOrFail({ runId: r.runId!, stage: 'scan' });
+    const crawl = await ctx.repo(CrawlBatch).findOneByOrFail({ id: r.batchId! });
+    expect(ov.publication).toMatchObject({ batchId: r.batchId, runId: r.runId });
+    expect(new Date(ov.publication.committedAt).getTime()).toBe(scanRun.finishedAt!.getTime());
+    expect(new Date(ov.publication.scanStageFinishedAt).getTime()).toBe(
+      scanStage.finishedAt!.getTime(),
+    );
+    expect(ov.publication.totalMs).toBe(scanRun.finishedAt!.getTime() - crawl.crawledAt.getTime());
+    expect(ov.publication.slow).toBe(ov.publication.totalMs > ov.publication.slowThresholdMs);
     // Every listed coin is screened; only the Review Queue is stored per coin (D4).
     const counts = (await ctx.repo(ScanRun).findOneByOrFail({ batchId: r.batchId! })).counts as {
       assets: number;

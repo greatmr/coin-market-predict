@@ -31,6 +31,7 @@ import { SpotPair } from '../src/modules/lbank-observation/entities/spot-pair.en
 import { SpotTrade } from '../src/modules/lbank-observation/entities/spot-trade.entity.js';
 import { parseFuturesKlineResponse } from '../src/modules/lbank-observation/futures-candle.js';
 import { FuturesCandleService } from '../src/modules/lbank-observation/futures-candle.service.js';
+import { FUTURES_QUOTE_RULES_VERSION } from '../src/modules/lbank-observation/futures-quote-rules.js';
 import { FuturesQuoteService } from '../src/modules/lbank-observation/futures-quote.service.js';
 import { emptyFold } from '../src/modules/lbank-observation/futures-rules.js';
 import { FuturesSamplerService } from '../src/modules/lbank-observation/futures-sampler.service.js';
@@ -1342,6 +1343,83 @@ describe('LBank Spot measurement (rules v2)', () => {
     const guides = readFileSync('front/src/components/guides.tsx', 'utf8');
     expect(guides).toContain(OBSERVATION_RULES_VERSION);
     expect(guides).toMatch(/higher or lower/);
+  });
+
+  it('Overview ranking: one venue, the whole filtered set, deterministic ties; not-ranked rows counted', async () => {
+    await setCutover();
+    const commit = '2030-01-02T00:07:05.000Z';
+    await intake(row(1, 'abc', 3, '2030-01-02T00:07:00Z'), { scanCommitAt: commit });
+    await intake(row(2, 'def', 1, '2030-01-02T00:07:00Z'), { scanCommitAt: commit });
+    await intake(row(3, 'ghi', 2, '2030-01-02T00:07:00Z'), { scanCommitAt: commit });
+    lbank.unsupported.add('def_usdt');
+    await runJob('2030-01-02T00:20:00Z');
+    await runJob('2030-01-02T00:40:00Z');
+    const read = app.get(ObservationReadService);
+    const abc = await obsOf(1);
+    const ghi = await obsOf(3);
+    expect([abc.status, ghi.status]).toEqual(['ACTIVE', 'ACTIVE']);
+    // Controlled values (test database only): an exact tie, decided by start then id.
+    await db.query(`UPDATE lbank_observation SET highest_return_pct = 35.5 WHERE id = ANY($1)`, [
+      [abc.id, ghi.id],
+    ]);
+    const now = t('2030-01-02T01:00:00Z');
+    const top = await read.topRises({ venue: 'spot', status: 'all', since: '24h', limit: 10, now });
+    expect(top.rows.map((r) => r.id)).toEqual([abc.id, ghi.id].sort());
+    expect(top.ranked).toBe(2);
+    expect(top.byPhase).toEqual({ active: 2, final: 0 });
+    expect(top.notRanked).toEqual({ DATA_UNAVAILABLE: 1 });
+    expect(top.rulesVersion).toBe(OBSERVATION_RULES_VERSION);
+    // Each row is the event's own observation (Details, Chart) with its own time to high.
+    expect(top.rows[0]!.timeToHigh.basis).toBe('SPOT_TRADE_TIME');
+    // A higher value moves ahead; filters apply before the limit.
+    await db.query(`UPDATE lbank_observation SET highest_return_pct = 36 WHERE id = $1`, [ghi.id]);
+    const again = await read.topRises({
+      venue: 'spot',
+      status: 'all',
+      since: '24h',
+      limit: 1,
+      now,
+    });
+    expect(again.rows.map((r) => r.symbol)).toEqual(['GHI']);
+    expect(again.ranked).toBe(2);
+    expect(
+      (
+        await read.topRises({ venue: 'spot', status: 'all', since: '24h', stars: 3, limit: 5, now })
+      ).rows.map((r) => r.symbol),
+    ).toEqual(['ABC']);
+    expect(
+      (await read.topRises({ venue: 'spot', status: 'final', since: '24h', limit: 5, now })).rows,
+    ).toEqual([]);
+    // The lookback is on the window start: the events lie outside "24 h" a day later.
+    const later = t('2030-01-03T00:08:00Z');
+    expect(
+      (await read.topRises({ venue: 'spot', status: 'all', since: '24h', limit: 5, now: later }))
+        .ranked,
+    ).toBe(0);
+    // Futures: ranked only from Futures rows of the current method; nothing from Spot leaks in.
+    const fut = await read.topRises({
+      venue: 'futures',
+      status: 'all',
+      since: '24h',
+      limit: 5,
+      now,
+    });
+    expect(fut.rulesVersion).toBe(FUTURES_QUOTE_RULES_VERSION);
+    for (const r of fut.rows) expect(r.futuresSampled?.highest?.pct).toBeTruthy();
+    expect(fut.ranked + Object.values(fut.notRanked).reduce((a, b) => a + b, 0)).toBe(3);
+
+    const att = await read.attention();
+    expect(att.spot.openWindows).toBe(2);
+    expect(att.spot.pairsWithFetchErrors).toBeGreaterThanOrEqual(0);
+    expect(att.spot.activeWithGaps).toBe(
+      Number(
+        (
+          (await db.query(
+            `SELECT count(*) AS n FROM lbank_observation WHERE status = 'ACTIVE' AND jsonb_array_length(gaps) > 0`,
+          )) as [{ n: string }]
+        )[0].n,
+      ),
+    );
   });
 
   it('rules v1 rows move to v2 with an audit row; a finalized v1 result stays and reopens only through the log', async () => {

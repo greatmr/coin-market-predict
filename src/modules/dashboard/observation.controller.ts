@@ -19,6 +19,8 @@ import {
   ObservationListQuerySchema,
   type ObservationPathQueryDto,
   ObservationPathQuerySchema,
+  type TopRisesQueryDto,
+  TopRisesQuerySchema,
 } from './dto/observation.dto.js';
 
 /**
@@ -49,6 +51,21 @@ export class ObservationController {
   @Get('version')
   version() {
     return this.read.version();
+  }
+
+  /**
+   * Overview: one venue's events ranked by that venue's highest return vs its own reference, over
+   * the whole filtered set (docs § 8d). Market-derived data (`data:read`).
+   */
+  @Get('top-rises')
+  topRises(@Query(new ZodValidationPipe(TopRisesQuerySchema)) q: TopRisesQueryDto) {
+    return this.read.topRises(q);
+  }
+
+  /** Overview: Spot / Futures attention checks, each a count with its own definition. */
+  @Get('attention')
+  attention() {
+    return this.read.attention();
   }
 
   /** The job's recent runs. */

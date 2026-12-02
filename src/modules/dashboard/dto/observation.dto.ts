@@ -8,6 +8,12 @@ import {
   OBSERVATION_STATUSES,
   OBS_SORT_KEYS,
 } from '../../lbank-observation/observation.constants.js';
+import {
+  TOP_RISE_LIMIT_MAX,
+  TOP_RISE_LOOKBACKS,
+  TOP_RISE_STATUS_FILTERS,
+  TOP_RISE_VENUES,
+} from '../../lbank-observation/top-rises.js';
 
 const isoDateTime = z
   .string()
@@ -66,3 +72,13 @@ export const ObservationPathQuerySchema = z.object({
     .optional(),
 });
 export type ObservationPathQueryDto = z.infer<typeof ObservationPathQuerySchema>;
+
+/** `GET /api/observations/top-rises`: one venue's ranking for the Overview (docs § 8d). */
+export const TopRisesQuerySchema = z.object({
+  venue: z.enum(TOP_RISE_VENUES).default('spot'),
+  status: z.enum(TOP_RISE_STATUS_FILTERS).default('all'),
+  since: z.enum(TOP_RISE_LOOKBACKS).default('7d'),
+  stars: z.coerce.number().int().min(1).max(3).optional(),
+  limit: z.coerce.number().int().min(1).max(TOP_RISE_LIMIT_MAX).default(15),
+});
+export type TopRisesQueryDto = z.infer<typeof TopRisesQuerySchema>;
