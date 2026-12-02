@@ -94,6 +94,11 @@ of tappable choices.
 
 ### When the queue is withheld
 
+Run notices (failed batch or analysis, failed export, a crawl older than the quote age limit) and
+_Retry crawl now_ are shown at the top of **Data** and **Runs & health** (since 2026-12-02); the
+Overview counts them under _Gaps / attention_ with a link. The synthetic-data notice stays on every
+page.
+
 | Banner / status                  | Meaning                                                                                                   | What to do                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Withheld: incomplete batch       | Ranks 1–1200 had a gap or duplicate, or the listing was not read in full                                  | Check _Runs & health_ (the batch notes list every listing read). A website listing in which CMC gives one rank to two coins (its rank cache caught mid-refresh) is read again automatically, up to 3 times 60 s apart, so this remains only when every read was inconsistent. A stored hour cannot be crawled again (first write wins); the next hourly batch usually recovers. Rows remain inspectable but are not a complete queue, and no forward-test events open from it |

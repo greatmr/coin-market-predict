@@ -409,7 +409,10 @@ function SignedIn({ me, cfg }: { me: User; cfg: AppConfig }) {
           </div>
         </header>
 
-        <Banner overview={overview} />
+        <Banner
+          overview={overview}
+          runNotices={section?.key === 'data' || section?.key === 'batches'}
+        />
 
         <main tabIndex={-1}>
           {forbidden ? (
@@ -587,10 +590,15 @@ function BackToTop() {
 }
 
 /** Synthetic-data notice, server banners, and "Retry crawl now" when the newest crawl failed. */
-function Banner({ overview: ov }: { overview: Overview | null }) {
+/**
+ * The synthetic-data notice shows on every page; run notices (failed batch or analysis, failed
+ * export, an old crawl) and the crawl retry only on Data and Runs & health. The Overview counts
+ * them under Gaps / attention with a link.
+ */
+function Banner({ overview: ov, runNotices }: { overview: Overview | null; runNotices: boolean }) {
   const { live } = useApp();
   if (!ov) return null;
-  const msgs = [...(ov.banners || [])];
+  const msgs = runNotices ? [...(ov.banners || [])] : [];
   if (!live)
     msgs.unshift(
       'Synthetic fixture market: every coin, price and volume here is invented for testing.',
@@ -601,7 +609,7 @@ function Banner({ overview: ov }: { overview: Overview | null }) {
       {msgs.map((m, i) => (
         <div key={i}>{m}</div>
       ))}
-      <CrawlRetryRow ov={ov} />
+      {runNotices ? <CrawlRetryRow ov={ov} /> : null}
     </div>
   );
 }

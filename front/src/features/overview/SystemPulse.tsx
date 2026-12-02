@@ -115,10 +115,12 @@ export function attentionItems(ov: Overview, att: Attention | null): AttentionIt
     },
     {
       key: 'pipeline',
-      label: 'Pipeline notices',
+      label: 'Pipeline notices (on Runs & health)',
       n: ov.banners.length,
       to: pathOf('batches'),
-      hint: 'Notices from the latest run: a failed batch or analysis, a failed export or a crawl older than the quote age limit.',
+      hint: ov.banners.length
+        ? ov.banners.join('\n')
+        : 'Notices from the latest run: a failed batch or analysis, a failed export or a crawl older than the quote age limit.',
     },
   ];
 }
