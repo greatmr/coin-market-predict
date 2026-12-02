@@ -16,6 +16,13 @@ import {
 import { FuturesCandleService } from './futures-candle.service.js';
 import { FUTURES_QUOTE_RULES_VERSION, type QuoteSource } from './futures-quote-rules.js';
 import { FUTURES_TERMINAL, type FuturesStatus } from './futures-rules.js';
+import {
+  type MilestoneView,
+  futuresMilestones,
+  spotMilestones,
+  unavailable,
+} from './milestones.js';
+import type { Bar } from './observation-rules.js';
 import { MINUTE_MS, type ObservationStatus } from './observation.constants.js';
 import {
   type CandleColumns,
@@ -94,6 +101,8 @@ export interface SpotPathView {
   line: SpotLine | null;
   gaps: SpotGap[];
   coverage: { minutesPresent: number; minutesTraded: number; minutesMissing: number };
+  /** Record high / low milestones from verified trades (docs § 8c): read-time annotation only. */
+  milestones: MilestoneView;
 }
 
 export interface FuturesPathView {
@@ -131,6 +140,8 @@ export interface FuturesPathView {
   minuteRange: (MinuteRange & { source: string; priceType: string }) | null;
   /** Why there are no candles: NOT_READ_YET, UNSUPPORTED (V3 does not know the contract), null. */
   candleReason: string | null;
+  /** Observed sampled record high / low milestones from the observed quotes (docs § 8c). */
+  milestones: MilestoneView;
 }
 
 export interface PricePathView {
@@ -211,6 +222,7 @@ interface PathRow {
   c_through: Date | null;
   c_stored: Date | null;
   c_error: string | null;
+  tm_checked: Date | null;
 }
 
 const ROW_SQL = `
@@ -232,7 +244,11 @@ const ROW_SQL = `
          r.poll_id::text AS r_poll, r.source AS r_source, r.request_started_at AS r_sent,
          r.response_received_at AS r_received, r.last_price::text AS r_price,
          cs.from_minute AS c_from, cs.synced_until AS c_through, cs.last_stored_at AS c_stored,
-         cs.last_error AS c_error
+         cs.last_error AS c_error,
+         -- Trade checks of the window's minutes (the Spot line and record milestones read them).
+         (SELECT max(tm.checked_at) FROM lbank_spot_trade_minute tm
+           WHERE tm.pair_id = o.pair_id AND tm.minute_at >= date_trunc('minute', o.observation_start)
+             AND tm.minute_at < o.observation_end) AS tm_checked
     FROM lbank_observation o
     LEFT JOIN lbank_spot_pair p ON p.id = o.pair_id
     LEFT JOIN lbank_futures_observation f ON f.observation_id = o.id
@@ -389,9 +405,15 @@ export class PricePathService {
         minutesTraded: r.minutes_traded,
         minutesMissing: r.minutes_missing,
       },
+      milestones: unavailable('SPOT_VERIFIED_TRADES', `REFERENCE_${r.reference_status}`),
     };
-    if (!w) return { ...view, reason: SPOT_PATH_REASON.startPending };
-    if (r.pair_id === null) return { ...view, reason: SPOT_PATH_REASON.noPair };
+    const noSpot = (reason: string) => ({
+      ...view,
+      reason,
+      milestones: unavailable('SPOT_VERIFIED_TRADES', reason),
+    });
+    if (!w) return noSpot(SPOT_PATH_REASON.startPending);
+    if (r.pair_id === null) return noSpot(SPOT_PATH_REASON.noPair);
     const throughMs = r.data_through?.getTime() ?? null;
     const startMinute = floorMin(w.startMs);
     const loadTo = throughMs === null ? startMinute : Math.min(throughMs, ceilMin(w.endMs));
@@ -409,6 +431,23 @@ export class PricePathService {
     const line = spotLine({ window: w, dataThroughMs: throughMs, anchor, bars, lastVerified });
     const available = !!ref || !!anchor;
     const open = nowMs < w.endMs;
+    const storedGaps = (r.gaps ?? []).map((g) => ({
+      from: Date.parse(g.from),
+      to: Date.parse(g.to),
+      state: g.state,
+    }));
+    const milestones =
+      ref && throughMs !== null
+        ? await this.spotMilestones(
+            r.pair_id,
+            r.reference_trade_id!,
+            ref,
+            w,
+            throughMs,
+            bars,
+            storedGaps,
+          )
+        : view.milestones;
     return {
       ...view,
       available,
@@ -426,15 +465,80 @@ export class PricePathService {
       drawFrom: anchor ? new Date(anchor.fromMinuteMs).toISOString() : null,
       drawBasis: anchor?.basis ?? null,
       line,
-      gaps: spotGaps(
-        line,
-        (r.gaps ?? []).map((g) => ({
-          from: Date.parse(g.from),
-          to: Date.parse(g.to),
-          state: g.state,
-        })),
-      ),
+      gaps: spotGaps(line, storedGaps),
+      milestones,
     };
+  }
+
+  /**
+   * Spot record milestones (docs § 8c): only the verified trades that could be a record are read
+   * (strictly beyond the reference and every earlier verified trade of the window), with the
+   * window's trade-check statuses; candles only rule a minute out, never give a price.
+   */
+  private async spotMilestones(
+    pairId: number,
+    refTradeId: string,
+    ref: Marker,
+    w: PathWindow,
+    throughMs: number,
+    bars: Bar[],
+    storedGaps: Array<{ from: number; to: number; state: string }>,
+  ): Promise<MilestoneView> {
+    const refAt = new Date(ref.at);
+    const until = new Date(Math.min(w.endMs, throughMs));
+    const [o] = (await this.db.query(
+      `SELECT ms_ord FROM lbank_spot_trade WHERE pair_id = $1 AND trade_id = $2`,
+      [pairId, refTradeId],
+    )) as Array<{ ms_ord: number }>;
+    if (!o) return unavailable('SPOT_VERIFIED_TRADES', 'REFERENCE_TRADE_NOT_STORED');
+    const trades = (await this.db.query(
+      `WITH v AS (
+         SELECT t.trade_id, t.traded_at, t.ms_ord, t.price
+           FROM lbank_spot_trade t
+           JOIN lbank_spot_trade_minute c
+             ON c.pair_id = t.pair_id AND c.minute_at = date_trunc('minute', t.traded_at)
+            AND c.status = 'VERIFIED'
+          WHERE t.pair_id = $1 AND (t.traded_at, t.ms_ord) > ($2::timestamptz, $3::int)
+            AND t.traded_at < $4
+       ), r AS (
+         SELECT v.*,
+                max(price) OVER (ORDER BY traded_at RANGE BETWEEN UNBOUNDED PRECEDING
+                                 AND interval '1 millisecond' PRECEDING) AS hi,
+                min(price) OVER (ORDER BY traded_at RANGE BETWEEN UNBOUNDED PRECEDING
+                                 AND interval '1 millisecond' PRECEDING) AS lo,
+                count(*) OVER (PARTITION BY traded_at) AS n
+           FROM v
+       )
+       SELECT trade_id AS id, (extract(epoch FROM traded_at) * 1000)::bigint::text AS ms,
+              ms_ord, price::text AS price, n::int AS n
+         FROM r
+        WHERE price > greatest($5::numeric, coalesce(hi, $5::numeric))
+           OR price < least($5::numeric, coalesce(lo, $5::numeric))
+        ORDER BY traded_at, ms_ord`,
+      [pairId, refAt, o.ms_ord, until, ref.price],
+    )) as Array<{ id: string; ms: string; ms_ord: number; price: string; n: number }>;
+    const checks = (await this.db.query(
+      `SELECT (extract(epoch FROM minute_at) * 1000)::bigint::text AS m, status
+         FROM lbank_spot_trade_minute
+        WHERE pair_id = $1 AND minute_at >= $2 AND minute_at < $3`,
+      [pairId, new Date(floorMin(refAt.getTime())), until],
+    )) as Array<{ m: string; status: string }>;
+    return spotMilestones({
+      startMs: w.startMs,
+      endMs: w.endMs,
+      throughMs,
+      reference: { price: ref.price, atMs: refAt.getTime(), ord: o.ms_ord, id: refTradeId },
+      bars: new Map(bars.map((b) => [b.openMs, b])),
+      checks: new Map(checks.map((c) => [Number(c.m), c.status])),
+      trades: trades.map((t) => ({
+        id: t.id,
+        atMs: Number(t.ms),
+        ord: t.ms_ord,
+        price: new D(t.price).toFixed(),
+        instantSize: t.n,
+      })),
+      gapState: (m) => storedGaps.find((g) => g.from <= m && m < g.to)?.state ?? null,
+    });
   }
 
   /**
@@ -511,16 +615,21 @@ export class PricePathService {
       candles: null,
       minuteRange: null,
       candleReason: null,
+      milestones: unavailable('FUTURES_OBSERVED_QUOTES', 'NO_REFERENCE'),
     };
     const R = FUTURES_PATH_REASON;
-    if (!r.f_status) return { ...view, reason: R.noRow };
-    if (!w) return { ...view, reason: R.startPending };
-    if (!quote) return { ...view, reason: R.oldMethod };
-    if (r.f_status === 'NO_CONTRACT' || r.f_mapping_status === 'NONE')
-      return { ...view, reason: R.noContract };
-    if (r.f_status === 'MAPPING_AMBIGUOUS') return { ...view, reason: R.mappingAmbiguous };
-    if (r.f_status === 'MAPPING_UNKNOWN') return { ...view, reason: R.mappingUnknown };
-    if (r.f_mapping_status !== 'OK' || !r.f_contract) return { ...view, reason: R.mappingPending };
+    const no = (reason: string) => ({
+      ...view,
+      reason,
+      milestones: unavailable('FUTURES_OBSERVED_QUOTES', reason),
+    });
+    if (!r.f_status) return no(R.noRow);
+    if (!w) return no(R.startPending);
+    if (!quote) return no(R.oldMethod);
+    if (r.f_status === 'NO_CONTRACT' || r.f_mapping_status === 'NONE') return no(R.noContract);
+    if (r.f_status === 'MAPPING_AMBIGUOUS') return no(R.mappingAmbiguous);
+    if (r.f_status === 'MAPPING_UNKNOWN') return no(R.mappingUnknown);
+    if (r.f_mapping_status !== 'OK' || !r.f_contract) return no(R.mappingPending);
     const samples =
       through === null
         ? []
@@ -569,6 +678,15 @@ export class PricePathService {
       points: quoteColumns(points, w.startMs),
       gaps: quoteGaps(points, w.startMs, until),
       ...(await this.candleView(r.f_contract, w, ref?.price ?? null, r)),
+      milestones:
+        ref && through
+          ? futuresMilestones({
+              startMs: w.startMs,
+              reference: { price: ref.price, atMs: Date.parse(ref.at), pollId: ref.pollId },
+              points: points.map((q) => ({ id: q.poll, atMs: q.t, ord: q.s, price: q.p })),
+              throughMs: through.getTime(),
+            })
+          : view.milestones,
     };
   }
 

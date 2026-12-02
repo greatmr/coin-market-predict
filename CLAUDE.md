@@ -96,6 +96,10 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   `observation:path-check` audits it.
   Later published signals of the same CMC id inside the window (actionable_at strictly between
   start and end, µs) are annotation markers (`GET /api/observations/:id/subsequent`, docs § 8b).
+  Record high / low milestones (`milestones.ts`, docs § 8c) are derived on read: strictly beyond
+  every earlier price since the venue's reference, same-type runs compressed; Spot from verified
+  trades only (INCOMPLETE at a minute that could hold a record unverified), Futures "observed
+  sampled" from the eligible quotes. Never stored, never a candle price, never a rule input.
 - **Storage scope** (`docs/adr/0008-storage-scope.md`, D4): every coin is screened hourly and kept
   in the registry, but only ranks 1–1200 are stored as snapshots and only Review Queue rows as
   `scan_result`; other coins are counted on `scan_run.counts` and traced on request

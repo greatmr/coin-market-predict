@@ -506,6 +506,63 @@ stored for it (no migration, no new job, no change to any collection cadence).
   `sinceBaseStartMs`, `times` (ms, null when an instant is not stored), `row`), `unplaced[]`.
   Three queries per call, whatever the number of signals.
 
+## 8c. Record high / low milestones on the Chart view (2026-12-02, ADR-0016 amendment 4)
+
+A read-time annotation of each venue's observed path, for chart review: when the price first went
+beyond every earlier price since the venue's own reference. Derived from the stored evidence on every
+read (`milestones.ts`, pure); nothing is stored and nothing changes a reference, the overall High / Low,
+a %, a status, coverage or any collection cadence (no migration, no job, no rule version).
+
+- **Rule**: the running maximum and minimum both start at the reference price. Evidence after the
+  reference is taken in chronological order; a price strictly above the running maximum is a HIGH
+  record, strictly below the running minimum a LOW record. Equal prices are never records; the
+  extremes are never reset (crossing back through the reference or an opposite record changes
+  nothing). Exact decimals, compared at stored precision.
+- **Display compression**: a record of the same type as the last retained milestone replaces it (its
+  own price, time and evidence; the replaced records are counted and the run's first one is named); an
+  opposite record is appended, so retained milestones alternate. Examples (% vs reference):
+  −2.5, +4.25, +1, +6 → LOW −2.5, HIGH +6; −2.5, +4.5, −3, +10 → all four; +3, −2, −1, −4, +5, −6 →
+  HIGH +3, LOW −4, HIGH +5, LOW −6; +2, +2, +1, +3, 0, −1, −1, −2 → HIGH +3, LOW −2.
+- **Spot evidence**: verified LBank Spot trades only, strictly after the reference trade (time, then
+  LBank's same-millisecond order) and before min(window end, data-through); never a candle price.
+  Minutes are walked from the reference minute: a zero-volume candle is a minute without trades; a
+  minute whose trade list is VERIFIED adds its trades; a traded minute without one is passed only when
+  its candle (whose High / Low bound its trades, § 4) cannot hold a record (High ≤ running maximum and
+  Low ≥ running minimum). Otherwise (or at a minute with no candle) the sequence is **INCOMPLETE** from
+  that minute: the records before it stand, nothing after it is shown, and the chart marks the stop
+  ("records ?"). SQL reads only the verified trades that could be a record (beyond the reference and
+  every earlier verified trade, a window `max / min` over earlier milliseconds) plus the window's
+  trade-check statuses; checked against a full re-derivation from every verified trade on the local
+  production copy (402 events, 1.3 M trades: identical).
+- **Futures evidence**: the eligible observed quotes of rule `lbank-futures-quote-1` (the chart's
+  Futures points), by our response receipt, after the reference quote. Labelled **observed sampled
+  record high / low**: about one quote a minute, nothing between two quotes is known, and a receipt time
+  is not when the market first traded there. The 1-minute candles (§ 13d) are not used. The older
+  turnover-bracket method has no path and no records.
+- **Same instant**: points of one instant have no proven order (Spot: one millisecond, as `SAME_MS`;
+  Futures: one receipt millisecond). One instant with both a new HIGH and a new LOW makes the sequence
+  **AMBIGUOUS** from there (none on the production copy on 2026-12-02); a same-type tie keeps the first
+  by LBank's order, flagged "shares its instant".
+- **States**: DERIVED (provisional while the observation runs / the Futures row is not CLOSED),
+  INCOMPLETE, AMBIGUOUS (each with where and why), UNAVAILABLE (no verified reference / no observed
+  reference, no pair or contract, older Futures method). With no record the panel says so explicitly.
+  The latest retained records equal the stored highest / lowest whenever the sequence covers the data
+  (checked on all 351 DERIVED venue sequences of the production copy). On 2026-12-02 most Spot
+  sequences (360 of 410 events) stop INCOMPLETE early, because about 2 % of traded minutes have
+  verified trade lists; verifying the minutes whose candle could hold a record would complete them
+  (a collection change, not made here).
+- **Display**: each milestone is a stem from its exact price and time to a numbered tag at the plot's
+  top (H n, record high) or bottom (L n, record low), on both panels, outside the stored ▲ / ▼
+  markers; hover (title) / focus names type, price, %, time, t-offset, evidence id and the run it
+  replaced; click / tap / Enter selects it. Under the chart, per venue: state, basis, latest (known)
+  record high and low, the numbered history (each brings its record into view), counts, evidence
+  through, and the stop text. Small moves keep two significant digits (never "+0.00%").
+- **API**: `spot.milestones` and `futures.milestones` on `GET /api/observations/:id/path` (sent whole
+  on delta answers too): `status`, `reason`, `basis`, `reference`, `knownThrough`, `stop`,
+  `milestones[]` (`type`, `price`, `pct`, `at`, `fromStartMs`, `evidenceId`, `sameInstant`,
+  `superseded`, `firstOfRun`), `latestHigh`, `latestLow`, `records`. The path signature also covers
+  the window's latest trade check, so a newly verified minute refreshes an open chart.
+
 ## 9. Legacy wind-down
 
 Pre-cutover events keep their own rules and daily High update until each has an explicit terminal

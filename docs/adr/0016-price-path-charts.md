@@ -125,3 +125,16 @@ existing tables, no stored data, no rule, cadence or value change; the markers a
 scales, the readout and every stored value. Alternatives not taken: adding the list to the `/path`
 answer (its `unless` signature covers only this event's values, so a new publication or another
 event's reference would not refresh it); matching by ticker (two coins can share one).
+
+## Amendment 2026-12-02 (4): record high / low milestones
+
+Each Chart view shows, per venue, the chronological record highs and lows since that venue's
+reference (strictly beyond every earlier price; same-type runs compressed to their last record), with
+the latest record high and low and the history under the chart (docs § 8c). Read-time only, from the
+stored evidence: Spot verified trades (never a candle price; the sequence stops, INCOMPLETE, at the
+first minute whose trades are not verified and whose candle could hold a record), Futures eligible
+observed quotes ("observed sampled" records). No stored data, rule, cadence or value change; the
+overall High / Low stay the stored values. Alternatives not taken: candle highs / lows as Spot records
+(a candle price is not a verified trade, and its second is unknown); Futures 1-minute candles (minute
+level, and their order inside a minute is unknown); storing the milestones (they follow from stored
+evidence, and a stored copy could drift from it).

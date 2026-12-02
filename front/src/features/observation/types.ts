@@ -679,6 +679,41 @@ export interface SpotLine {
   lows: string[];
 }
 
+/** One retained record milestone (docs § 8c): a record when it happened, at its own price and time. */
+export interface Milestone {
+  type: 'HIGH' | 'LOW';
+  price: string;
+  /** Against the venue's own reference, rounded like the stored returns. */
+  pct: string;
+  at: string;
+  fromStartMs: number;
+  /** Spot: the LBank trade id; Futures: the poll id of the observed quote. */
+  evidenceId: string;
+  sameInstant: boolean;
+  /** Earlier records of the same run this one replaced (each was a record when it happened). */
+  superseded: number;
+  firstOfRun: { price: string; at: string; evidenceId: string } | null;
+}
+
+/** Record high / low milestones of one venue: a read-time annotation, never a stored value. */
+export interface MilestoneView {
+  status: 'DERIVED' | 'INCOMPLETE' | 'AMBIGUOUS' | 'UNAVAILABLE';
+  reason: string | null;
+  basis: 'SPOT_VERIFIED_TRADES' | 'FUTURES_OBSERVED_QUOTES';
+  reference: { price: string; at: string } | null;
+  /** Derived over the evidence before this instant. */
+  knownThrough: string | null;
+  stop: {
+    at: string;
+    reason: 'NO_CANDLE' | 'TRADES_NOT_VERIFIED' | 'SAME_INSTANT_HIGH_AND_LOW';
+    detail: string | null;
+  } | null;
+  milestones: Milestone[];
+  latestHigh: Milestone | null;
+  latestLow: Milestone | null;
+  records: number;
+}
+
 export interface SpotPath {
   available: boolean;
   reason: string | null;
@@ -700,6 +735,8 @@ export interface SpotPath {
   line: SpotLine | null;
   gaps: Array<{ from: number; to: number; state: string }>;
   coverage: { minutesPresent: number; minutesTraded: number; minutesMissing: number };
+  /** Record milestones from verified trades only (docs § 8c). */
+  milestones: MilestoneView;
 }
 
 /**
@@ -770,6 +807,8 @@ export interface FuturesPath {
   minuteRange: MinuteRange | null;
   /** NOT_READ_YET, UNSUPPORTED (V3 does not know the contract), or null. */
   candleReason: string | null;
+  /** Observed sampled record milestones from the observed quotes (docs § 8c). */
+  milestones: MilestoneView;
 }
 
 /** GET /api/observations/:id/path: one event's whole-window price path (its Chart view). */

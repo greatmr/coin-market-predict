@@ -3436,6 +3436,136 @@ describe('price path for the Chart view (docs § 8a)', () => {
     await matchesDetail(id, p3);
   });
 
+  /** The fixture coin of the first scenario up to 00:20:10, with `override` candles (synthetic). */
+  async function recordScenario(
+    override: Map<number, [string, string, string, string, string]> = new Map(),
+    tradesFailAtEnd = false,
+  ) {
+    await setCutover();
+    await futuresList('2030-01-01T20:00:00Z');
+    const S = t('2030-01-02T00:15:32.457Z').getTime();
+    const sm = floorMin(S);
+    minute('abc_usdt', sm, [
+      [10_000, '7'],
+      [40_123, '1.01', '3'],
+      [50_000, '1.02'],
+    ]);
+    lbank.barOverride.set(
+      'abc_usdt',
+      new Map([[sm, ['1', '7', '1.01', '1.01', '4']], ...override]),
+    );
+    minute('abc_usdt', sm + MIN, [
+      [5_000, '1.05'],
+      [50_000, '0.98'],
+    ]);
+    minute('abc_usdt', sm + 2 * MIN, [[20_000, '1.08']]);
+    lbank.quiet.set('abc_usdt', [[sm + 3 * MIN, sm + 4 * MIN]]);
+    lbank.futuresPath.set('ABCUSDT', [
+      { atMs: S - 30_000, price: '1.020', turnover: '100' },
+      { atMs: S + 90_000, price: '1.03', turnover: '101' },
+      { atMs: S + 150_000, price: '0.995', turnover: '102' },
+    ]);
+    lbank.futuresLatencyMs = 400;
+    await intake(row(1, 'abc', 2, '2030-01-02T00:07:00.078Z', { price: new D('1.003') }), {
+      scanCommitAt: '2030-01-02T00:15:32.457Z',
+    });
+    const id = (await obsOf(1)).id;
+    await publish(S + 10, 1);
+    await tick(sm + MIN + 300);
+    await minuteCycle('2030-01-02T00:16:07Z');
+    await tick(sm + 2 * MIN + 5_000);
+    await minuteCycle('2030-01-02T00:17:07Z');
+    await tick(sm + 3 * MIN + 5_000);
+    await minuteCycle('2030-01-02T00:18:07Z');
+    await minuteCycle('2030-01-02T00:19:07Z');
+    if (tradesFailAtEnd) lbank.tradesDown.add('abc_usdt'); // 00:19's trades cannot be read
+    await minuteCycle('2030-01-02T00:20:07Z');
+    return { id, S, sm, now: t('2030-01-02T00:20:10Z').getTime() };
+  }
+  const recordSeq = (v: PricePathView['spot']['milestones']) =>
+    v.milestones.map((m) => [m.type, m.price, m.at, m.superseded]);
+
+  it('record milestones (docs § 8c): Spot from verified trades only, Futures from the observed quotes; the latest records agree with the stored highest / lowest; a delta carries them whole', async () => {
+    const { id, S, sm, now } = await recordScenario();
+    const v = await pathOf(id, now);
+    // Spot, reference 1.01 at 00:15:40.123: 1.02 then 1.05 (one HIGH run: 1.05 kept), 0.98, 1.08.
+    // The trade before t = 0 (7) and the start minute's candle high (7) are never records; the
+    // unread minute 00:19 (candle 1, inside 0.98–1.08) cannot hold one, so it is passed.
+    expect(v.spot.milestones).toMatchObject({
+      status: 'DERIVED',
+      basis: 'SPOT_VERIFIED_TRADES',
+      reference: { price: '1.01', at: '2030-01-02T00:15:40.123Z' },
+      knownThrough: '2030-01-02T00:20:00.000Z',
+      stop: null,
+      records: 4,
+    });
+    expect(recordSeq(v.spot.milestones)).toEqual([
+      ['HIGH', '1.05', iso(sm + MIN + 5_000), 1],
+      ['LOW', '0.98', iso(sm + MIN + 50_000), 0],
+      ['HIGH', '1.08', iso(sm + 2 * MIN + 20_000), 0],
+    ]);
+    expect(v.spot.milestones.milestones[0]!.firstOfRun).toMatchObject({
+      price: '1.02',
+      at: iso(sm + 50_000),
+    });
+    expect(v.spot.milestones.latestHigh).toMatchObject({
+      price: v.spot.highest!.price,
+      at: v.spot.highest!.at,
+      evidenceId: v.spot.highest!.tradeId,
+      pct: v.spot.highest!.pct,
+    });
+    expect(v.spot.milestones.latestLow).toMatchObject({
+      price: v.spot.lowest!.price,
+      at: v.spot.lowest!.at,
+      pct: v.spot.lowest!.pct,
+    });
+    // Futures, reference 1.02 (publication request): the equal 1.02 tick is no record.
+    expect(v.futures.milestones).toMatchObject({
+      status: 'DERIVED',
+      basis: 'FUTURES_OBSERVED_QUOTES',
+      reference: { price: '1.02', at: iso(S + 410) },
+      knownThrough: v.futures.observedThrough,
+      records: 2,
+    });
+    expect(recordSeq(v.futures.milestones)).toEqual([
+      ['HIGH', '1.03', iso(sm + 2 * MIN + 5_400), 0],
+      ['LOW', '0.995', iso(sm + 3 * MIN + 5_400), 0],
+    ]);
+    expect(v.futures.milestones.latestHigh).toMatchObject({
+      price: v.futures.highest!.price,
+      at: v.futures.highest!.at,
+      pct: v.futures.highest!.pct,
+    });
+    // An annotation: the stored values are what Details serves, unchanged.
+    await matchesDetail(id, v);
+    // An open chart's delta read still gets the whole sequence.
+    const d = (await paths().path(id, new Date(now), undefined, haveOf(v))) as PricePathView;
+    expect(d.delta).not.toBeNull();
+    expect(d.spot.milestones).toEqual(v.spot.milestones);
+    expect(d.futures.milestones).toEqual(v.futures.milestones);
+  });
+
+  it('record milestones stop where an unread minute’s candle could hold a record: INCOMPLETE, and no candle value becomes a record', async () => {
+    const sm = floorMin(t('2030-01-02T00:15:32.457Z').getTime());
+    const { id, now } = await recordScenario(
+      new Map([
+        [sm + 4 * MIN, ['1', '1.2', '0.9', '1', '2'] as [string, string, string, string, string]],
+      ]),
+      true,
+    );
+    const v = await pathOf(id, now);
+    expect(pointsOf(v).at(-1)).toMatchObject({ m: sm + 4 * MIN, k: 'C' });
+    expect(v.spot.milestones).toMatchObject({
+      status: 'INCOMPLETE',
+      knownThrough: iso(sm + 4 * MIN),
+      stop: { at: iso(sm + 4 * MIN), reason: 'TRADES_NOT_VERIFIED' },
+    });
+    expect(recordSeq(v.spot.milestones).map((x) => x[1])).toEqual(['1.05', '0.98', '1.08']);
+    expect(v.spot.milestones.milestones.some((m) => m.price === '1.2' || m.price === '0.9')).toBe(
+      false,
+    );
+  });
+
   it('overlapping events of one coin share the stored series, each read from its own start: nothing from the earlier event or an older snapshot', async () => {
     await setCutover();
     await futuresList('2030-01-01T20:00:00Z');

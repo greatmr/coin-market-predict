@@ -39,6 +39,17 @@ import {
 } from './labels';
 import { type MarkKind, type Readout, pctVsRef, readoutOf } from './readout';
 import {
+  BASIS_TEXT,
+  noRecordText,
+  recordName,
+  recordPct,
+  recordTag,
+  runText,
+  stateText,
+  stopText,
+  unavailableText,
+} from './records';
+import {
   type SignalGroup,
   type VenueInfo,
   exactMicros,
@@ -50,6 +61,8 @@ import {
 } from './signals';
 import type {
   FuturesPath,
+  Milestone,
+  MilestoneView,
   MinuteRange,
   ObservationRow,
   PricePath,
@@ -571,7 +584,7 @@ interface Panel {
 
 function yRange(
   sr: Series | null,
-  marks: Mark[],
+  marks: ReadonlyArray<Pick<Mark, 't' | 'price'>>,
   from: number,
   to: number,
   /** Futures: the window's 1-minute candles, so a hovered minute's high / low band fits. */
@@ -639,6 +652,9 @@ interface StageProps {
   sigFocus: SigFocus | null;
   setSigFocus: Dispatch<SetStateAction<SigFocus | null>>;
   openSignal: (s: SubsequentSignal, to: 'detail' | 'chart') => void;
+  /** The record milestone selected ("spot:2"), from its glyph or the records list. */
+  recPick: string | null;
+  setRecPick: Dispatch<SetStateAction<string | null>>;
 }
 
 interface SigFocus {
@@ -677,6 +693,8 @@ function Stage({
   sigFocus,
   setSigFocus,
   openSignal,
+  recPick,
+  setRecPick,
 }: StageProps) {
   const [boxRef, w] = useWidth<HTMLDivElement>();
   const start = Date.parse(path.window!.start);
@@ -725,9 +743,18 @@ function Stage({
       continue;
     }
     const own = marks.filter((m) => m.venue === key);
-    const r = yRange(series, own, view.from, view.to, key === 'futures' ? candleIdx : null) ?? [
-      0, 1,
-    ];
+    // Record milestones are evidence prices too: the scale fits them (docs § 8c).
+    const recs = path[key].milestones.milestones.map((m) => ({
+      t: Date.parse(m.at),
+      price: m.price,
+    }));
+    const r = yRange(
+      series,
+      [...own, ...recs],
+      view.from,
+      view.to,
+      key === 'futures' ? candleIdx : null,
+    ) ?? [0, 1];
     const ticks = niceTicks(r[0], r[1], narrow ? 3 : 4);
     panels.push({
       key,
@@ -765,6 +792,8 @@ function Stage({
     x: number;
     v: View;
     moved: boolean;
+    /** A record milestone glyph under the pointer ("spot:2"). */
+    rec: string | null;
     /** The marker the press began on: a click on it selects it. */
     mark: string | null;
     /** The signal group the press began on, and the pointer's type (mouse, touch, pen). */
@@ -861,6 +890,7 @@ function Stage({
       x,
       v: view,
       moved: false,
+      rec: (e.target as Element).closest('[data-record]')?.getAttribute('data-record') ?? null,
       mark: m?.id ?? null,
       signal: sg,
       ptype: e.pointerType,
@@ -922,6 +952,12 @@ function Stage({
         return;
       }
       if (sigFocus?.pinned) setSigFocus(null);
+      // A record milestone: a click or tap selects it (again: clears it).
+      if (d.rec) {
+        const k = d.rec;
+        setRecPick((p) => (p === k ? null : k));
+        return;
+      }
       // A click or tap on a marker selects it (again: clears it); elsewhere it clears the selection.
       const m = d.mark ? marks.find((x) => x.id === d.mark) : undefined;
       if (m) {
@@ -1076,6 +1112,8 @@ function Stage({
                   strip={signals.length > 0}
                   onFlagKey={flagKey}
                   onFlagFocus={flagFocus}
+                  recPick={recPick}
+                  setRecPick={setRecPick}
                 />
               ),
             )}
@@ -1131,6 +1169,8 @@ interface PanelProps {
   strip: boolean;
   onFlagKey: (e: ReactKeyboardEvent<SVGGElement>, g: SignalGroup) => void;
   onFlagFocus: (g: SignalGroup) => void;
+  recPick: string | null;
+  setRecPick: Dispatch<SetStateAction<string | null>>;
 }
 
 function PanelView({
@@ -1151,6 +1191,8 @@ function PanelView({
   strip,
   onFlagKey,
   onFlagFocus,
+  recPick,
+  setRecPick,
 }: PanelProps) {
   // With signals, a strip above the plot holds their flags, so no flag covers a price or marker.
   const top = strip ? SIGNAL_STRIP : 10;
@@ -1421,8 +1463,117 @@ function PanelView({
               onBlur={() => setHover((h) => (h?.mark === m.id ? null : h))}
             />
           ))}
+        <RecordLayer
+          venue={p.key}
+          v={venue.milestones}
+          fx={fx}
+          fy={fy}
+          top={top}
+          bottom={bottom}
+          picked={recPick}
+          setPicked={setRecPick}
+        />
       </svg>
     </div>
+  );
+}
+
+/**
+ * Record high / low milestones (docs § 8c): a stem from the record's exact price and time to its tag
+ * at the plot's top (H n, a record high) or bottom (L n, a record low), so shape, position and letter
+ * say which it is without color, and no stored ▲ / ▼ marker is covered. An annotation only.
+ */
+function RecordLayer({
+  venue,
+  v,
+  fx,
+  fy,
+  top,
+  bottom,
+  picked,
+  setPicked,
+}: {
+  venue: VenueKey;
+  v: MilestoneView;
+  fx: XFrame;
+  fy: (price: number) => number;
+  top: number;
+  bottom: number;
+  picked: string | null;
+  setPicked: Dispatch<SetStateAction<string | null>>;
+}) {
+  const stopAt = v.stop ? Date.parse(v.stop.at) : null;
+  if (!v.milestones.length && stopAt === null) return null;
+  const spot = venue === 'spot';
+  const stopNote = stopText(v, fmtExact);
+  return (
+    <g className={`pc-records ${venue}`}>
+      {stopAt !== null && stopAt >= fx.from && stopAt <= fx.to && stopNote ? (
+        // Where the record sequence stops being known (incomplete or ambiguous evidence).
+        <g className="pc-rec-stop-mark" aria-label={stopNote} role="img">
+          <title>{stopNote}</title>
+          <line x1={xOf(fx, stopAt)} x2={xOf(fx, stopAt)} y1={top} y2={bottom} />
+          <text x={xOf(fx, stopAt) + 4} y={bottom - 3}>
+            records ?
+          </text>
+        </g>
+      ) : null}
+      {v.milestones.map((m, i) => {
+        const t = Date.parse(m.at);
+        if (t < fx.from || t > fx.to) return null;
+        const key = `${venue}:${i}`;
+        const x = xOf(fx, t);
+        const y = fy(Number(m.price));
+        const up = m.type === 'HIGH';
+        const run = runText(m, fmtExact);
+        const what = `${recordTag(m, i)}: ${recordName(v.basis, m.type)} ${m.price} (${recordPct(m.pct)} vs reference), ${spot ? 'traded' : 'received'} ${clockExact(t, true)}, ${relExact(m.fromStartMs)} after t = 0; ${spot ? 'trade' : 'poll'} ${m.evidenceId}${m.sameInstant ? '; shares its instant with other evidence' : ''}${run ? `; ${run}` : ''}`;
+        const on = picked === key;
+        const toggle = () => setPicked((k) => (k === key ? null : key));
+        return (
+          <g
+            key={key}
+            className={`pc-rec ${up ? 'high' : 'low'}${on ? ' on' : ''}`}
+            data-record={key}
+            data-price={m.price}
+            data-t={t}
+            tabIndex={0}
+            role="button"
+            aria-pressed={on}
+            aria-label={what}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                toggle();
+              }
+            }}
+          >
+            <title>{what}</title>
+            <line
+              className="pc-rec-stem"
+              x1={x}
+              x2={x}
+              y1={up ? y - 4 : y + 4}
+              y2={up ? top + 12 : bottom - 13}
+            />
+            <path
+              className="pc-rec-dot"
+              d={`M${x} ${y - 3.5} L${x + 3.5} ${y} L${x} ${y + 3.5} L${x - 3.5} ${y} Z`}
+            />
+            <rect
+              className="pc-rec-hit"
+              x={x - 11}
+              y={up ? top : bottom - 13}
+              width={22}
+              height={13}
+            />
+            <text className="pc-rec-tag" x={x} y={up ? top + 9 : bottom - 3} textAnchor="middle">
+              {recordTag(m, i)}
+            </text>
+          </g>
+        );
+      })}
+    </g>
   );
 }
 
@@ -2316,6 +2467,137 @@ function Summary({
   );
 }
 
+/**
+ * Record high / low milestones per venue (docs § 8c): the latest retained record high and low, the
+ * whole retained sequence, and what limits it. Separate from the overall High / Low in the summary,
+ * which stay the stored values.
+ */
+function Records({
+  path,
+  picked,
+  show,
+}: {
+  path: PricePath;
+  picked: string | null;
+  show: (key: string, t: number) => void;
+}) {
+  const venues = [
+    {
+      key: 'spot' as const,
+      title: 'Spot record milestones',
+      v: path.spot.milestones,
+      provisional: !path.spot.final,
+    },
+    {
+      key: 'futures' as const,
+      title: 'Futures observed sampled record milestones',
+      v: path.futures.milestones,
+      provisional: !path.futures.closed,
+    },
+  ];
+  return (
+    <details className="pc-recs" open>
+      <summary>Record high / low milestones</summary>
+      <p className="muted small">
+        A record is a price strictly beyond every earlier one since the venue&apos;s reference
+        (equal prices are not records; the running high and low are never reset). A run of records
+        of one type keeps its last one; an opposite record starts the next entry. A review
+        annotation only: the High / Low above stay the stored values.
+      </p>
+      <div className="pc-recs-grid">
+        {venues.map(({ key, title, v, provisional }) => {
+          const tagOf = (m: Milestone) => `${key}:${v.milestones.indexOf(m)}`;
+          const latest = (m: Milestone | null, type: Milestone['type']) => {
+            if (!m)
+              return (
+                <span className="muted">{`none (no ${recordName(v.basis, type).toLowerCase()})`}</span>
+              );
+            const k = tagOf(m);
+            return (
+              <button
+                type="button"
+                className={`pc-pick${picked === k ? ' on' : ''}`}
+                aria-pressed={picked === k}
+                onClick={() => show(k, Date.parse(m.at))}
+                title={`Show ${recordTag(m, v.milestones.indexOf(m))} on the chart`}
+              >
+                <b className={type === 'HIGH' ? 'pc-up' : 'pc-down'}>{recordPct(m.pct)}</b>{' '}
+                <span className="mono">{m.price}</span>
+                {` · ${fmtExact(m.at)} · ${relExact(m.fromStartMs)}`}
+              </button>
+            );
+          };
+          const stop = stopText(v, fmtExact);
+          const none = noRecordText(v, provisional);
+          // With a stop, later records are not known: the latest ones are the latest known.
+          const known = v.stop ? 'known ' : '';
+          return (
+            <section key={key} className={`pc-rec-venue ${key}`} aria-label={title}>
+              <h4>
+                <span className={`pc-key ${key}`} aria-hidden="true" />
+                {title}{' '}
+                <span className={`pc-state ${provisional ? 'live' : 'final'}`}>
+                  {stateText(v, provisional)}
+                </span>
+              </h4>
+              <p className="muted small">{BASIS_TEXT[v.basis]}</p>
+              {v.status === 'UNAVAILABLE' ? (
+                <p className="pc-sum-missing">{unavailableText(v)}</p>
+              ) : (
+                <>
+                  <dl className="pc-rec-latest">
+                    <dt>{`Latest ${known}${recordName(v.basis, 'HIGH').toLowerCase()}`}</dt>
+                    <dd>{latest(v.latestHigh, 'HIGH')}</dd>
+                    <dt>{`Latest ${known}${recordName(v.basis, 'LOW').toLowerCase()}`}</dt>
+                    <dd>{latest(v.latestLow, 'LOW')}</dd>
+                  </dl>
+                  {none ? <p className="small pc-rec-none">{none}</p> : null}
+                  {v.milestones.length ? (
+                    <ol className="pc-rec-list">
+                      {v.milestones.map((m, i) => {
+                        const run = runText(m, fmtExact);
+                        const k = `${key}:${i}`;
+                        return (
+                          <li key={k} className={picked === k ? 'on' : undefined}>
+                            <button
+                              type="button"
+                              className={`pc-rec-chip ${m.type === 'HIGH' ? 'high' : 'low'}`}
+                              aria-pressed={picked === k}
+                              title="Show on the chart"
+                              onClick={() => show(k, Date.parse(m.at))}
+                            >
+                              {recordTag(m, i)}
+                            </button>{' '}
+                            {`${m.type === 'HIGH' ? '▲' : '▼'} ${recordName(v.basis, m.type)} `}
+                            <b className={m.type === 'HIGH' ? 'pc-up' : 'pc-down'}>
+                              {recordPct(m.pct)}
+                            </b>{' '}
+                            <span className="mono">{m.price}</span>
+                            {` · ${fmtExact(m.at)} (${relExact(m.fromStartMs)})`}
+                            <span className="muted small">
+                              {` · ${key === 'spot' ? 'trade' : 'poll'} ${m.evidenceId}`}
+                              {m.sameInstant ? ' · shares its instant' : ''}
+                              {run ? ` · ${run}` : ''}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  ) : null}
+                  <p className="muted small">
+                    {`${v.records} record${v.records === 1 ? '' : 's'} found, ${v.milestones.length} kept after merging runs${v.reference ? `; reference ${v.reference.price}` : ''}${v.knownThrough ? `; evidence through ${fmtExact(v.knownThrough)}` : ''}.`}
+                  </p>
+                  {stop ? <p className="pc-rec-stop small">{stop}</p> : null}
+                </>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    </details>
+  );
+}
+
 function Methodology({
   path,
   view,
@@ -2620,6 +2902,7 @@ function ChartView({ row }: { row: ObservationRow }) {
   const [view, setViewState] = useState<View | null>(null);
   const [hover, setHover] = useState<Hover | null>(null);
   const [pinned, setPinned] = useState<string | null>(null);
+  const [recPick, setRecPick] = useState<string | null>(null);
   const marks = useMemo(
     () =>
       path
@@ -2812,6 +3095,8 @@ function ChartView({ row }: { row: ObservationRow }) {
           sigFocus={sigFocus}
           setSigFocus={setSigFocus}
           openSignal={openSignal}
+          recPick={recPick}
+          setRecPick={setRecPick}
         />
       ) : (
         <p className="pc-missing">Neither venue has a stored price after t = 0 for this event.</p>
@@ -2824,6 +3109,18 @@ function ChartView({ row }: { row: ObservationRow }) {
         </p>
       ) : null}
       {error ? <p className="form-error small">{`Refresh failed: ${error}`}</p> : null}
+      <Records
+        path={path}
+        picked={recPick}
+        show={(key, t) => {
+          setRecPick(key);
+          updateView((v) =>
+            t >= v.from && t <= v.to
+              ? v
+              : clamp(t - (v.to - v.from) / 2, t + (v.to - v.from) / 2, domain),
+          );
+        }}
+      />
       <Methodology path={path} view={view} spot={spot} futures={futures} />
     </div>
   );
