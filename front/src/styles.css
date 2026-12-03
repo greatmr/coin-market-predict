@@ -6543,7 +6543,12 @@ a.ov-id {
 .xls-form {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
+}
+.xls-segs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
 }
 .xls-scope {
   margin: 0;
@@ -6577,7 +6582,7 @@ a.ov-id {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-height: 200px;
+  max-height: 150px;
   overflow: auto;
   border: 1px solid var(--edge);
   border-radius: 12px;

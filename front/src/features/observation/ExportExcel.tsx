@@ -261,9 +261,11 @@ function ExportDialog() {
         </div>
         {badDates ? <span className="form-error">“From” is after “To”.</span> : null}
       </div>
-      <Seg label="Market" items={MARKETS} value={f.market} onPick={(v) => set({ market: v })} />
-      <Seg label="Stars" items={STARS} value={f.stars} onPick={(v) => set({ stars: v })} />
-      <Seg label="Status" items={GROUPS} value={f.group} onPick={(v) => set({ group: v })} />
+      <div className="xls-segs">
+        <Seg label="Market" items={MARKETS} value={f.market} onPick={(v) => set({ market: v })} />
+        <Seg label="Stars" items={STARS} value={f.stars} onPick={(v) => set({ stars: v })} />
+        <Seg label="Status" items={GROUPS} value={f.group} onPick={(v) => set({ group: v })} />
+      </div>
       <div className="xls-foot">
         <p className="xls-summary">{filterSummary(f)}</p>
         <p className="xls-count" aria-live="polite">
