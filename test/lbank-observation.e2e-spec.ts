@@ -4227,6 +4227,37 @@ describe('price path for the Chart view (docs § 8a)', () => {
     ]);
     await matchesDetail(id, p1);
 
+    // Excel export (docs § 8e): the real FINAL and CLOSED rows are "Completed", with the same values;
+    // the window start's Asia/Tehran date (00:15:32 UTC = 03:45:32 on 2030-01-02) bounds the range.
+    const exp = app.get(ObservationReadService);
+    const done = await exp.exportRows({ market: 'all', group: 'completed' }, new Date(nowF));
+    expect(done.map((x) => [x.market, x.method, x.status])).toEqual([
+      ['Spot', 'SPOT_TRADES', 'FINAL'],
+      ['Futures', 'FUTURES_QUOTES', 'CLOSED'],
+    ]);
+    expect(done[0]).toMatchObject({
+      signalStartMs: S,
+      highest: 1.25,
+      lowest: 0.7,
+      coverage: 'Complete',
+      group: 'completed',
+    });
+    expect(done[1]).toMatchObject({
+      reference: 1.02,
+      highest: 1.1,
+      lowest: 1.02,
+      coverage: 'Closed (window ended)',
+    });
+    expect(await exp.exportRows({ market: 'all', group: 'in_progress' }, new Date(nowF))).toEqual(
+      [],
+    );
+    const spotOn = (from?: string, to?: string) =>
+      exp.exportRows({ market: 'spot', group: 'all', from, to }).then((r) => r.length);
+    expect(await spotOn('2030-01-02', '2030-01-02')).toBe(1);
+    expect(await spotOn(undefined, '2030-01-01')).toBe(0);
+    expect(await spotOn('2030-01-03')).toBe(0);
+    expect(await exp.exportRows({ market: 'all', group: 'all', stars: 2 })).toEqual([]);
+
     // Later reads give the same path (only the read time differs).
     const p2 = await pathOf(id, end + 3 * 24 * H);
     expect({ ...p2, now: null }).toEqual({ ...p1, now: null });
@@ -4461,6 +4492,47 @@ describe('price path for the Chart view (docs § 8a)', () => {
     expect((await pathOf(id, sm + 6 * MIN + 50_000)).futures.minuteRange).toEqual(
       v.futures.minuteRange,
     );
+    // Excel export (docs § 8e): each event's candle row holds the Chart's minute range against the
+    // first observed quote, its observed-quote row keeps the quote values; the events stay apart.
+    const ex = await read().exportRows(
+      { market: 'futures', group: 'all' },
+      new Date(sm + 6 * MIN + 50_000),
+    );
+    const exOf = (oid: string, m: string) =>
+      ex.filter((x) => x.observationId === oid && x.method === m);
+    const frac = (p: string) => Number(new D(p).div(100).toString());
+    expect(exOf(id, 'FUTURES_CANDLES')).toEqual([
+      expect.objectContaining({
+        reference: 1.02,
+        highest: 1.1,
+        highestPct: frac(pct('1.1', '1.02')),
+        lowest: 0.97,
+        lowestPct: frac(pct('0.97', '1.02')),
+        dataThroughMs: sm + 6 * MIN,
+        rulesVersion: 'lbank-futures-candle-1',
+        coverage: 'Provisional (window open)',
+      }),
+    ]);
+    // The observed-quote values as stored now (the second event's publication quote, 1, lies in this
+    // window too), the same as the Chart's.
+    const q1 = (await pathOf(id, sm + 6 * MIN + 50_000)).futures;
+    expect(exOf(id, 'FUTURES_QUOTES')).toEqual([
+      expect.objectContaining({
+        reference: 1.02,
+        highest: Number(q1.highest!.price),
+        lowest: Number(q1.lowest!.price),
+      }),
+    ]);
+    expect([q1.highest!.price, q1.lowest!.price]).toEqual(['1.02', '1']);
+    expect(exOf(id2, 'FUTURES_CANDLES')).toEqual([
+      expect.objectContaining({
+        reference: 1,
+        highest: 1.1,
+        lowest: 1,
+        highestPct: 0.1,
+        lowestPct: 0,
+      }),
+    ]);
 
     // Later minutes append; the minute not served stays a gap, never filled.
     expect(await runCandles(sm + 11 * MIN + 40_000)).toMatchObject({ requests: 1, barsStored: 5 });

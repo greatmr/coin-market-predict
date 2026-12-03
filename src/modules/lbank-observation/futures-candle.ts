@@ -314,6 +314,18 @@ export function minuteRange(i: {
   };
 }
 
+/**
+ * How far a contract's candles count for one window: the sync record's exclusive end, but only when
+ * the record starts at or before the window's first whole minute (else the window's first minutes were
+ * never requested and its range is not read yet). Null: not read for this window.
+ */
+export function candleReadThrough(
+  sync: { fromMs: number; untilMs: number } | null,
+  windowStartMs: number,
+): number | null {
+  return sync && sync.fromMs <= ceilMin(windowStartMs) ? sync.untilMs : null;
+}
+
 // ── Which contracts to fetch, and the requests ──────────────────────────────────────────────
 
 /** One contract's need: the minutes its Futures windows cover and what is stored already. */

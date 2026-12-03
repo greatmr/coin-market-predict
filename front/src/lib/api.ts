@@ -72,6 +72,41 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   return (res ? res.data : null) as T;
 }
 
+/**
+ * A file download (GET) with the cookie session: the body as a Blob, the response headers and the
+ * server's file name. Errors arrive as the usual envelope and throw an ApiError.
+ */
+export async function apiDownload(
+  path: string,
+): Promise<{ blob: Blob; headers: Headers; filename: string | null }> {
+  let r: Response;
+  try {
+    r = await fetch(apiUrl(path), { credentials: 'include' });
+  } catch (e) {
+    throw new ApiError(
+      `The API is unreachable (${e instanceof Error ? e.message : String(e)})`,
+      0,
+      'NETWORK',
+      '',
+    );
+  }
+  if (!r.ok) {
+    const res = await readEnvelope<unknown>(r);
+    const errors = res && Array.isArray(res.errors) ? res.errors : [];
+    const code = errors[0]?.code ?? null;
+    const detail = errors
+      .map((e) => e?.message)
+      .filter(Boolean)
+      .join(', ');
+    if (code === 'AUTH_REQUIRED' && onAuthLost)
+      onAuthLost('login', 'Your session ended. Sign in again.');
+    throw new ApiError(detail || `HTTP ${r.status}`, r.status, code, detail);
+  }
+  const cd = r.headers.get('content-disposition') ?? '';
+  const filename = /filename="([^"]+)"/.exec(cd)?.[1] ?? null;
+  return { blob: await r.blob(), headers: r.headers, filename };
+}
+
 export const api = <T>(path: string) => request<T>('GET', path);
 export const apiPost = <T>(path: string, body?: unknown) => request<T>('POST', path, body);
 export const apiPatch = <T>(path: string, body?: unknown) => request<T>('PATCH', path, body);

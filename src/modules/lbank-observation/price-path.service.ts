@@ -11,6 +11,7 @@ import {
   CANDLE_PRICE_TYPE,
   CANDLE_SOURCE,
   type MinuteRange,
+  candleReadThrough,
   minuteRange,
 } from './futures-candle.js';
 import { FuturesCandleService } from './futures-candle.service.js';
@@ -700,10 +701,12 @@ export class PricePathService {
     referencePrice: string | null,
     r: PathRow,
   ): Promise<Pick<FuturesPathView, 'candles' | 'minuteRange' | 'candleReason'>> {
-    const through =
-      r.c_through && r.c_from && r.c_from.getTime() <= ceilMin(w.startMs)
-        ? r.c_through.getTime()
-        : null;
+    const through = candleReadThrough(
+      r.c_through && r.c_from
+        ? { fromMs: r.c_from.getTime(), untilMs: r.c_through.getTime() }
+        : null,
+      w.startMs,
+    );
     if (through === null)
       return {
         candles: null,

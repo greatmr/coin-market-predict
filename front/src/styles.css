@@ -6538,3 +6538,82 @@ a.ov-id {
     white-space: normal;
   }
 }
+
+/* Excel export dialog (observation page): its own filters, the row count, one download button. */
+.xls-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.xls-scope {
+  margin: 0;
+}
+.xls-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.xls-row > .k {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.xls-row .field {
+  width: 100%;
+}
+.xls-coin {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.xls-dates {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.xls-matches {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: 200px;
+  overflow: auto;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+}
+.xls-matches button {
+  padding: 7px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.xls-matches button + button {
+  border-top: 1px solid var(--edge);
+}
+.xls-matches button:hover,
+.xls-matches button:focus-visible {
+  background: var(--glass-strong);
+}
+.xls-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--edge);
+}
+.xls-foot p {
+  margin: 0;
+}
+.xls-summary {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.xls-count {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}

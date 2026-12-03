@@ -374,7 +374,7 @@ cycle, so the freshness bar updates without a reload. An open Details dialog rel
 | Surface   | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Dashboard | **LBank Spot price observation** (`/lbank-spot`): filters (search, status, Spot / Futures class, coverage, flags, CMC crawl date from / to, stars) and the sortable table (coin, stars, points, CMC crawl, window start and its proof, pair, reference price + delay + _delayed_, highest and lowest (% · price · trade time), status with reasons, coverage with gaps and data freshness, Spot / Futures evidence, flags, _N overlapping_, _Chart_: the event's Spot and Futures price paths over its whole window (§ 8a), _Details_: every piece of evidence, gaps, flags with context, results and rules history, rules-v1 audit values). Sorting and filtering use the displayed v2 values. The summary (cutover, Final-only statistics with event and coin denominators, flagged counts, data freshness, the last update and whether it fetched data), CSV export and _Update now_ are on the **Data** page, which also shows the dashboard's and the API's build commit; the rules behind the page's **?** button. |
-| API       | `GET /api/observations` (filters `status`, `futures`, `eligibility`, `stars`, `coverage`, `flags`, `from`, `to`, `search`, `sort` incl. `futuresHighest` / `futuresLowest`, `dir`, `limit`, `offset`; each row carries `futuresSampled`), `GET /api/observations/version` (Spot and Futures change tokens, § 13b), the detail's `timeline` (crawl → publication → reference trade → verified → stored) and `futuresEvidence`, `GET /api/observations/summary`, `GET /api/observations/:id` (all evidence, result versions, rules changes, v1 audit, the displayed rules version), `GET /api/observations/:id/overlaps`, `GET /api/observations/:id/path` (the Chart view, § 8a), `GET /api/observations/runs`, `GET /api/observations/routing-check` (`health:read`), `GET /api/observations/export.csv` (`exports:read`; `rules_version` per row), `POST /api/observations/update` (`scan:operate`); legacy: `GET /api/forward/legacy`, `GET /api/forward/legacy/closures.csv`; `/healthz` names the build |
+| API       | `GET /api/observations` (filters `status`, `futures`, `eligibility`, `stars`, `coverage`, `flags`, `from`, `to`, `search`, `sort` incl. `futuresHighest` / `futuresLowest`, `dir`, `limit`, `offset`; each row carries `futuresSampled`), `GET /api/observations/version` (Spot and Futures change tokens, § 13b), the detail's `timeline` (crawl → publication → reference trade → verified → stored) and `futuresEvidence`, `GET /api/observations/summary`, `GET /api/observations/:id` (all evidence, result versions, rules changes, v1 audit, the displayed rules version), `GET /api/observations/:id/overlaps`, `GET /api/observations/:id/path` (the Chart view, § 8a), `GET /api/observations/runs`, `GET /api/observations/routing-check` (`health:read`), `GET /api/observations/export.csv` (`exports:read`; `rules_version` per row), `GET /api/observations/export/coins`, `/export/count` and `/export.xlsx` (`exports:read`; the Excel export, § 8e), `POST /api/observations/update` (`scan:operate`); legacy: `GET /api/forward/legacy`, `GET /api/forward/legacy/closures.csv`; `/healthz` names the build |
 | CLI       | `observation:cutover [--at ISO] [--note]`, `observation:status`, `observation:update`, `observation:futures [--tick]`, `observation:candles [--tick]` (§ 13d), `observation:probe`, `observation:list`, `observation:check`, `observation:path (--id \| --latest) [--json]` and `observation:path-check [--json]` (§ 8a), `observation:time-to-high [--json]` (§ 5a: the same value on the table, Details, overlap list and CSV, resting on the earliest stored evidence of the highest inside its own window; lists the events where it cannot be established; exit 1 when a value is not reliable), `forward:legacy`                                                                                                                                                                                       |
 
 **Statistics**: FINAL observations of the current rules only; median, mean and 25th–75th percentile
@@ -655,6 +655,56 @@ never replaces a newer one.
 The representative is chosen in hindsight: overlapping signals may share one market move, so the
 coins view is a presentation for variety, not an independent sample, and peaks are never summed or
 averaged.
+
+## 8e. Excel export (2026-12-03, Task 6)
+
+Operator request 2026-12-03: the observation results as an Excel workbook for the owner's own
+analysis. The workbook holds stored values only: no new calculation, rule, status or stored row.
+
+**Where.** One **Export Excel** button in the page's controls (Spot and Futures tabs; not Compare)
+for users with `exports:read`. It opens a dialog with its own filters, all combined with AND: coin (a
+name or symbol search; several matching assets must be chosen from by CMC id, never by symbol),
+signal-start date range (window start `observation_start`, Asia/Tehran calendar dates, inclusive),
+market (All / Spot / Futures), stars (All / 1 / 2 / 3) and status group (All / In progress /
+Completed / Unavailable). The table's page, sort and filters are never inherited: the defaults mean
+every row. The dialog shows the selected filters and "N rows match" (`GET
+/api/observations/export/count`, the same row builder as the file), and offers no download for no
+match (the server answers `OBSERVATION_EXPORT_EMPTY` instead of a file).
+
+**Rows.** `GET /api/observations/export.xlsx` reads everything in one read-only REPEATABLE READ
+snapshot, through the page's own row read (`ObservationReadService.select` / `toRow`), with no page
+size. One sheet row per event, market and method:
+
+| Row                          | Values                                                                                                                                                                                                                                                                                       |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Spot — verified trades       | the stored reference, highest and lowest (§ 5) and their stored %; status = the Spot status                                                                                                                                                                                                  |
+| Futures — observed quotes    | the stored first observed quote, highest and lowest (§ 13a) and their stored %; status = the Futures status                                                                                                                                                                                  |
+| Futures — 1-minute candles   | only when the candles hold a value: the minute range of § 13d, read exactly as the Chart view reads it (`candleReadThrough` + `minuteRange`), against the first observed quote; status = the Futures status, coverage from the range's status (RUNNING / COMPLETE / INCOMPLETE)                |
+| Futures — old sampled method | `lbank-futures-sampled-1` rows: their stored bounds, labelled apart                                                                                                                                                                                                                          |
+
+A row without a value (no contract, mapping ambiguous, data unavailable, no reference) is still one
+row with empty cells and its real status; a missing value is never 0. Overlapping events of one coin
+stay separate rows. Rows are newest signal first, then Spot, Futures quotes, Futures candles.
+
+**Status groups** (per sheet row, each by its own market's status): In progress = Spot ACTIVE,
+Futures ACTIVE and PENDING; Completed = Spot FINAL and Futures CLOSED only; Unavailable = every
+other status (Spot DATA_UNAVAILABLE, MAPPING_AMBIGUOUS, PARTIAL, ELIGIBILITY_UNKNOWN, NO_TRADES,
+UNVERIFIABLE; Futures NO_REFERENCE, NO_CONTRACT, MAPPING_AMBIGUOUS, HISTORY_UNAVAILABLE,
+MAPPING_UNKNOWN). Spot PARTIAL, ELIGIBILITY_UNKNOWN, NO_TRADES and UNVERIFIABLE and Futures PENDING,
+HISTORY_UNAVAILABLE and MAPPING_UNKNOWN were placed by closest meaning, pending the owner's decision
+(`STATUS_GROUP_UNDECIDED`). The Status column keeps the exact status text.
+
+**Sheet.** "Observations": four note lines (scope "LBank observation events since the cutover
+only.", export time in Asia/Tehran, row count, the applied filters, and what the methods mean), then
+a real Excel table (header filters, banded rows) with the header frozen. Columns: coin symbol, name,
+stars, signal start, market, LBank pair or contract, reference price, reference delay (seconds after
+the start: Spot = the reference trade, Futures = the quote's response receipt), highest, max rise %,
+lowest, max drop %, status, coverage, flags (the page's labels and "N overlapping"), data through,
+method (with its rules version), reason (the stored reason codes), event ID. Prices are numbers
+converted once from the exact decimal text; percentages are the stored percentage ÷ 100 shown as
+`0.00%`; times are Excel date-times of the Asia/Tehran wall clock (fixed UTC+03:30). Legacy
+forward-test events, deleted events and 0-star coins are not in it. The writer is dependency-free
+(`common/files/xlsx.ts`).
 
 ## 9. Legacy wind-down
 

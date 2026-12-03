@@ -330,7 +330,10 @@ evidence around the signal. Rules, evidence and statuses: [lbank-spot-observatio
   CMC deviation, old mapping), _Chart_ (the event's Spot and Futures price paths over its whole window,
   zoomable and live, [lbank-spot-observation.md § 8a](lbank-spot-observation.md)) and _Details_ with every
   piece of evidence; when the same coin's
-  windows overlap, an _N overlapping_ button lists those events. The summary (cutover, Final-only
+  windows overlap, an _N overlapping_ button lists those events. _Export Excel_ (Spot and Futures
+  tabs, `exports:read`) downloads an `.xlsx` with its own filters: coin by CMC id, signal-start
+  dates in Asia/Tehran, market, stars and status group; every matching row, one per event, market
+  and method, stored values only ([lbank-spot-observation.md § 8e](lbank-spot-observation.md)). The summary (cutover, Final-only
   statistics by stars and Spot / Futures class, data freshness, the legacy wind-down), _Export CSV_
   and _Update now_ (which says whether it fetched new data or only recomputed) are on the **Data**
   page.

@@ -43,6 +43,7 @@ import {
 import { useQueryState } from '../../lib/routes';
 import { useApp, useNow } from '../../state/app';
 
+import { openExportExcel } from './ExportExcel';
 import { openObservationDetail } from './ObservationDetail';
 import { openObservationOverlaps } from './Overlaps';
 import { openObservationChart } from './PriceChart';
@@ -696,7 +697,7 @@ function MoreFilters({
 }
 
 export default function Observation() {
-  const { openCoin, dataVersion, setNavCount } = useApp();
+  const { openCoin, dataVersion, setNavCount, can } = useApp();
   const now = useNow(15_000);
   const [query, setQuery] = useQueryState({
     venue: 'spot',
@@ -1138,6 +1139,17 @@ export default function Observation() {
             <input type="date" value={to} onChange={(e) => pick('to')(e.target.value)} />
           </label>
         </MoreFilters>
+        {venue !== 'compare' && can('exports:read') ? (
+          <button
+            type="button"
+            className="obs-more-btn"
+            aria-haspopup="dialog"
+            title="Download observations as an Excel workbook, with its own filters (not the table’s page or filters)"
+            onClick={openExportExcel}
+          >
+            Export Excel
+          </button>
+        ) : null}
       </div>
       {error ? <div className="banner inline">{errorMessage(error)}</div> : null}
       <div className="panel flush obs-panel">

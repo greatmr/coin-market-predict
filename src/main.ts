@@ -69,6 +69,8 @@ async function main() {
       credentials: true,
       methods: ['GET', 'POST', 'PATCH', 'DELETE'],
       allowedHeaders: ['content-type', 'accept'],
+      // The Excel export states its row count (and its file name) for the dashboard to check.
+      exposedHeaders: ['x-row-count', 'content-disposition'],
       maxAge: 600,
     });
   app.enableShutdownHooks();

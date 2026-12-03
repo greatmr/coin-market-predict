@@ -2,6 +2,10 @@ import { z } from 'zod';
 
 import { FUTURES_STATUSES } from '../../lbank-observation/futures-rules.js';
 import {
+  EXPORT_MARKETS,
+  STATUS_GROUP_FILTERS,
+} from '../../lbank-observation/observation-export.js';
+import {
   COVERAGE_FILTERS,
   ELIGIBILITY_CLASSES,
   FLAG_FILTERS,
@@ -51,6 +55,39 @@ export const ObservationExportQuerySchema = ObservationFilterSchema.extend({
   dir: z.enum(['asc', 'desc']).default('desc'),
 });
 export type ObservationExportQueryDto = z.infer<typeof ObservationExportQuerySchema>;
+
+const calendarDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'not a YYYY-MM-DD date')
+  .refine((s) => {
+    const d = new Date(`${s}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s);
+  }, 'not a calendar date');
+
+/**
+ * `GET /api/observations/export/count` and `export.xlsx` (docs § 8e): one CMC id, Asia/Tehran
+ * calendar dates of the window start (inclusive), market, stars and status group, combined with AND.
+ */
+export const ObservationXlsxQuerySchema = z
+  .object({
+    cmcId: z.coerce.number().int().positive().optional(),
+    from: calendarDate.optional(),
+    to: calendarDate.optional(),
+    market: z.enum(EXPORT_MARKETS).default('all'),
+    stars: z.coerce.number().int().min(1).max(3).optional(),
+    group: z.enum(STATUS_GROUP_FILTERS).default('all'),
+  })
+  .refine((q) => !q.from || !q.to || q.from <= q.to, {
+    message: '`from` is after `to`',
+    path: ['from'],
+  });
+export type ObservationXlsxQueryDto = z.infer<typeof ObservationXlsxQuerySchema>;
+
+/** `GET /api/observations/export/coins`: the export dialog's coin search. */
+export const ObservationExportCoinsQuerySchema = z.object({
+  search: z.string().trim().min(1).max(64),
+});
+export type ObservationExportCoinsQueryDto = z.infer<typeof ObservationExportCoinsQuerySchema>;
 
 /**
  * `GET /api/observations/:id/path`: the whole-window price path of one event's Chart view. `unless`:

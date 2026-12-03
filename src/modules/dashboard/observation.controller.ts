@@ -5,12 +5,19 @@ import { ErrorCodes } from '../../common/dto/error-codes.js';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 
 import { RequirePermission } from '../auth/auth.guard.js';
+import {
+  exportFilterText,
+  observationWorkbook,
+  tehranText,
+} from '../lbank-observation/observation-export.js';
 import { ObservationReadService } from '../lbank-observation/observation-read.service.js';
 import { ObservationService } from '../lbank-observation/observation.service.js';
 import { PricePathService } from '../lbank-observation/price-path.service.js';
 
 import { UuidSchema } from './dto/common.dto.js';
 import {
+  type ObservationExportCoinsQueryDto,
+  ObservationExportCoinsQuerySchema,
   type ObservationExportQueryDto,
   ObservationExportQuerySchema,
   type ObservationFilterDto,
@@ -19,6 +26,8 @@ import {
   ObservationListQuerySchema,
   type ObservationPathQueryDto,
   ObservationPathQuerySchema,
+  type ObservationXlsxQueryDto,
+  ObservationXlsxQuerySchema,
   type TopRiseCoinsQueryDto,
   TopRiseCoinsQuerySchema,
   type TopRiseHistoryQueryDto,
@@ -115,6 +124,65 @@ export class ObservationController {
       'content-disposition',
       `attachment; filename="lbank-spot-observation_${stamp}Z.csv"`,
     );
+    res.send(body);
+  }
+
+  /** Excel export dialog (docs § 8e): coins with observations matching a name or symbol. */
+  @RequirePermission('exports:read')
+  @Get('export/coins')
+  exportCoins(
+    @Query(new ZodValidationPipe(ObservationExportCoinsQuerySchema))
+    q: ObservationExportCoinsQueryDto,
+  ) {
+    return this.read.exportCoins(q.search);
+  }
+
+  /** The rows the Excel export would hold for these filters (same rows, same snapshot rule). */
+  @RequirePermission('exports:read')
+  @Get('export/count')
+  async exportCount(
+    @Query(new ZodValidationPipe(ObservationXlsxQuerySchema)) q: ObservationXlsxQueryDto,
+  ) {
+    const rows = await this.read.exportRows(q);
+    const spot = rows.filter((r) => r.market === 'Spot').length;
+    return { rows: rows.length, spot, futures: rows.length - spot };
+  }
+
+  /**
+   * The Excel workbook (docs § 8e): one row per event, market and method, every matching row (no
+   * page size). No file for no match. `x-row-count` = the rows in the file.
+   */
+  @RequirePermission('exports:read')
+  @Get('export.xlsx')
+  async exportXlsx(
+    @Query(new ZodValidationPipe(ObservationXlsxQuerySchema)) q: ObservationXlsxQueryDto,
+    @Res() res: Response,
+  ) {
+    const now = new Date();
+    const rows = await this.read.exportRows(q, now);
+    if (!rows.length)
+      throw new NotFoundException({
+        message: 'No matching observations',
+        code: ErrorCodes.OBSERVATION_EXPORT_EMPTY,
+      });
+    const coin = q.cmcId
+      ? ((await this.read.exportCoins(String(q.cmcId))).find((c) => c.cmcId === q.cmcId) ?? null)
+      : null;
+    const body = observationWorkbook(rows, {
+      exportedAtMs: now.getTime(),
+      filters: exportFilterText(q, coin),
+    });
+    const stamp = tehranText(now.getTime()).slice(0, 16).replace(' ', '_').replace(':', '');
+    res.setHeader(
+      'content-type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'content-disposition',
+      `attachment; filename="lbank-observation_${stamp}_Tehran.xlsx"`,
+    );
+    res.setHeader('cache-control', 'no-store');
+    res.setHeader('x-row-count', String(rows.length));
     res.send(body);
   }
 

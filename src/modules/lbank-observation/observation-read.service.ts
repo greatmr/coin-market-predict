@@ -11,8 +11,19 @@ import { CutoverService, type CutoverStatus } from '../star-events/cutover.servi
 import { ObsRun } from './entities/obs-run.entity.js';
 import { ObservationResult } from './entities/observation-result.entity.js';
 import { ObsRulesChange } from './entities/rules-change.entity.js';
+import { type MinuteRange, candleReadThrough, minuteRange } from './futures-candle.js';
+import { FuturesCandleService } from './futures-candle.service.js';
 import { FUTURES_QUOTE_PRICE_SOURCE, FUTURES_QUOTE_RULES_VERSION } from './futures-quote-rules.js';
 import { FUTURES_PRICE_SOURCE, type FuturesStatus } from './futures-rules.js';
+import {
+  type ExportMarket,
+  type ExportRow,
+  type StatusGroupFilter,
+  exportRowsOf,
+  filterExportRows,
+  sortExportRows,
+  tehranDateRange,
+} from './observation-export.js';
 import {
   type CoverageTimes,
   FUTURES_EVIDENCE_CLASSES,
@@ -68,6 +79,17 @@ export interface ObservationQuery {
   dir?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
+}
+
+/** Filters of the Excel export (docs § 8e); all combined with AND. */
+export interface ObservationExportFilter {
+  cmcId?: number;
+  /** Asia/Tehran calendar dates, inclusive, of the window start (`observation_start`). */
+  from?: string;
+  to?: string;
+  market: ExportMarket;
+  stars?: number;
+  group: StatusGroupFilter;
 }
 
 export interface ObservationRow {
@@ -821,6 +843,7 @@ export class ObservationReadService {
     @InjectDataSource() private readonly db: DataSource,
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
     private readonly cutover: CutoverService,
+    private readonly futuresCandles: FuturesCandleService,
   ) {}
 
   get providerId() {
@@ -2228,6 +2251,131 @@ export class ObservationReadService {
       if (!page.rows.length || offset >= page.total) break;
     }
     return `${lines.join('\n')}\n`;
+  }
+
+  /**
+   * The Excel export's sheet rows (docs § 8e) from ONE read-only snapshot: the page's own row read
+   * (`select` / `toRow`), the Futures 1-minute candle range by the Chart view's rule, then market and
+   * status group per sheet row. Event filters: CMC id, stars and the window start (`observation_start`)
+   * within Asia/Tehran calendar dates. Nothing is written; no page size applies.
+   */
+  async exportRows(f: ObservationExportFilter, now: Date = new Date()): Promise<ExportRow[]> {
+    return this.db.transaction('REPEATABLE READ', async (m) => {
+      await m.query('SET TRANSACTION READ ONLY');
+      const params: unknown[] = [this.providerId];
+      const parts = ['o.provider_id = $1'];
+      const add = (sql: string, v: unknown) => {
+        params.push(v);
+        parts.push(sql.replaceAll('?', `$${params.length}`));
+      };
+      if (f.cmcId) add('e.cmc_id = ?', f.cmcId);
+      if (f.stars) add('e.star_count = ?', f.stars);
+      const { fromAt, toAt } = tehranDateRange(f.from, f.to);
+      if (fromAt) add('o.observation_start >= ?', fromAt);
+      if (toAt) add('o.observation_start < ?', toAt);
+      const raw = (await m.query(
+        this.select(parts.join(' AND '), 'ORDER BY o.observation_start DESC NULLS LAST, o.id'),
+        params,
+      )) as RawRow[];
+      const obs = raw.map((r) => this.toRow(r));
+      const candles =
+        f.market === 'spot' ? new Map<string, MinuteRange>() : await this.exportCandles(obs, m);
+      const rows = obs.flatMap((r) => exportRowsOf(r, candles.get(r.id) ?? null, now.getTime()));
+      return sortExportRows(filterExportRows(rows, f));
+    });
+  }
+
+  /**
+   * The minute-level range of each observation's Futures 1-minute candles, read as the Chart view
+   * reads it (`PricePathService.candleView`): only observed-quote rows with a mapped contract and a
+   * proven window, through the contract's sync record, against the first observed quote. Bars are
+   * loaded once per contract.
+   */
+  private async exportCandles(
+    obs: readonly ObservationRow[],
+    m: Pick<DataSource, 'query'>,
+  ): Promise<Map<string, MinuteRange>> {
+    const byContract = new Map<string, ObservationRow[]>();
+    for (const r of obs) {
+      const f = r.futuresSampled;
+      if (
+        !r.window ||
+        !f ||
+        f.method !== 'OBSERVED_QUOTE' ||
+        ['NO_CONTRACT', 'MAPPING_AMBIGUOUS', 'MAPPING_UNKNOWN'].includes(f.status) ||
+        f.mapping !== 'OK' ||
+        !f.contract
+      )
+        continue;
+      byContract.set(f.contract, [...(byContract.get(f.contract) ?? []), r]);
+    }
+    const out = new Map<string, MinuteRange>();
+    if (!byContract.size) return out;
+    const syncs = (await m.query(
+      `SELECT contract, from_minute, synced_until FROM lbank_futures_candle_sync WHERE contract = ANY($1)`,
+      [[...byContract.keys()]],
+    )) as Array<{ contract: string; from_minute: Date | null; synced_until: Date | null }>;
+    const sync = new Map<string, { fromMs: number; untilMs: number }>();
+    for (const x of syncs)
+      if (x.from_minute && x.synced_until)
+        sync.set(x.contract, {
+          fromMs: x.from_minute.getTime(),
+          untilMs: x.synced_until.getTime(),
+        });
+    const MIN = 60_000;
+    for (const [contract, rows] of byContract) {
+      const reads: Array<{ r: ObservationRow; startMs: number; endMs: number; through: number }> =
+        [];
+      for (const r of rows) {
+        const startMs = Date.parse(r.window!.start);
+        const through = candleReadThrough(sync.get(contract) ?? null, startMs);
+        if (through !== null) reads.push({ r, startMs, endMs: Date.parse(r.window!.end), through });
+      }
+      if (!reads.length) continue;
+      // The union of what the windows read: [first whole minute, min(end minute, read-through)).
+      let from = Infinity;
+      let to = -Infinity;
+      for (const x of reads) {
+        const first = Math.ceil(x.startMs / MIN) * MIN;
+        const until = Math.min(Math.floor(x.endMs / MIN) * MIN, Math.floor(x.through / MIN) * MIN);
+        from = Math.min(from, first);
+        to = Math.max(to, first, until);
+      }
+      const bars = await this.futuresCandles.load(contract, from, to, m);
+      for (const x of reads)
+        out.set(
+          x.r.id,
+          minuteRange({
+            window: { startMs: x.startMs, endMs: x.endMs },
+            referencePrice: x.r.futuresSampled!.quote?.price ?? null,
+            bars,
+            throughMs: x.through,
+          }),
+        );
+    }
+    return out;
+  }
+
+  /**
+   * Coins with at least one observation whose symbol or name contains `search` (or whose CMC id it
+   * is): one entry per CMC id with its latest symbol and name, for the export dialog's coin choice.
+   */
+  async exportCoins(
+    search: string,
+  ): Promise<Array<{ cmcId: number; symbol: string; name: string; events: number }>> {
+    const s = search.trim();
+    const id = /^\d{1,9}$/.test(s) ? Number(s) : null;
+    const rows = (await this.db.query(
+      `SELECT e.cmc_id, (array_agg(e.symbol ORDER BY o.t0 DESC))[1] AS symbol,
+              (array_agg(e.name ORDER BY o.t0 DESC))[1] AS name, count(*)::int AS events
+         FROM lbank_observation o JOIN lbank_obs_event e ON e.id = o.event_id
+        WHERE o.provider_id = $1 AND (e.symbol ILIKE $2 OR e.name ILIKE $2 OR e.cmc_id = $3)
+        GROUP BY e.cmc_id
+        ORDER BY bool_or(upper(e.symbol) = upper($4)) DESC, count(*) DESC, e.cmc_id
+        LIMIT 25`,
+      [this.providerId, `%${s.replace(/[%_\\]/g, '\\$&')}%`, id, s],
+    )) as Array<{ cmc_id: number; symbol: string; name: string; events: number }>;
+    return rows.map((r) => ({ cmcId: r.cmc_id, symbol: r.symbol, name: r.name, events: r.events }));
   }
 
   /**

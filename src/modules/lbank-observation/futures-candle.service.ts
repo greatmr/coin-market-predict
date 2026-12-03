@@ -340,10 +340,18 @@ export class FuturesCandleService
     need.lastFetchMs = at.getTime();
   }
 
-  /** The stored bars of a contract with open time in [fromMs, toMs), ascending. */
-  async load(contract: string, fromMs: number, toMs: number): Promise<FuturesBar[]> {
+  /**
+   * The stored bars of a contract with open time in [fromMs, toMs), ascending; `q` = the caller's
+   * transaction (the export reads everything in one snapshot).
+   */
+  async load(
+    contract: string,
+    fromMs: number,
+    toMs: number,
+    q: Pick<DataSource, 'query'> = this.db,
+  ): Promise<FuturesBar[]> {
     if (toMs <= fromMs) return [];
-    const rows = (await this.db.query(
+    const rows = (await q.query(
       `SELECT (extract(epoch FROM open_time) * 1000)::bigint::text AS ms, open::text AS open, high::text AS high,
               low::text AS low, close::text AS close, qty::text AS qty, amount::text AS amount
          FROM lbank_futures_candle

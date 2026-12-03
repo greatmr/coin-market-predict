@@ -60,6 +60,11 @@ minute": Spot with verified trades (exact times), Futures with the highest high 
 window's whole minutes (minute-level, no exact second). The once-a-minute observed quotes stay as
 they were, with their source named.
 
+Added 2026-12-03 (`docs/lbank-spot-observation.md` § 8e): an Excel export of the LBank price
+observation for the owner's own analysis: one row per event, market and method (Spot verified
+trades, Futures observed quotes, Futures 1-minute candles), stored values only, with its own coin,
+Asia/Tehran date, market, star and status-group filters. No new rule, status or "success" label.
+
 Changed 2026-11-24 (`docs/adr/0008-storage-scope.md`, D4): the Eligible, Needs review and Excluded
 pages and exports are gone. Every coin is still screened each hour and kept in the coin registry,
 but only what the strategy found (the Review Queue) is stored per coin; everything else is counted
