@@ -45,4 +45,10 @@ describe('redaction', () => {
     });
     expect(redact(leaky)).not.toMatch(/AAAbbb/);
   });
+
+  it('masks personal API tokens anywhere, in headers or free text', () => {
+    const t = `cpt_${'A1b2_C3d-'.repeat(4)}xyzAB12`;
+    for (const line of [`Authorization: Bearer ${t}`, `token=${t} failed`, JSON.stringify({ t })])
+      expect(redact(line)).not.toContain(t.slice(4));
+  });
 });

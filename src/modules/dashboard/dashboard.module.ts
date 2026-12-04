@@ -25,6 +25,7 @@ import { PipelineController } from './pipeline.controller.js';
 import { ReviewsController } from './reviews.controller.js';
 import { ScanController } from './scan.controller.js';
 import { TelegramAccessController } from './telegram-access.controller.js';
+import { TokensController } from './tokens.controller.js';
 import { UsersController } from './users.controller.js';
 
 /**
@@ -49,6 +50,7 @@ import { UsersController } from './users.controller.js';
   providers: [{ provide: APP_GUARD, useClass: AuthGuard }, OwnerBootstrap],
   controllers: [
     AuthController,
+    TokensController,
     UsersController,
     DashboardController,
     ScanController,

@@ -18,6 +18,8 @@ const PATTERNS: Array<[RegExp, string]> = [
   [/bot\d{5,}:[A-Za-z0-9_-]{20,}/g, 'bot<redacted>'],
   // Claude OAuth / API key shapes
   [/sk-ant-[A-Za-z0-9_-]{10,}/g, 'sk-ant-<redacted>'],
+  // Personal API tokens (docs/adr/0018-personal-api-tokens.md), wherever they appear
+  [/cpt_[A-Za-z0-9_-]{8,}/g, 'cpt_<redacted>'],
   [/((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1<redacted>'],
   [
     /(authorization|x-api-key|x-cmc_pro_api_key|x-cg-demo-api-key|x-cg-pro-api-key)(["']?\s*[:=]\s*["']?)(?!(?:Bearer|Basic)\s)([^\s"',]+)/gi,

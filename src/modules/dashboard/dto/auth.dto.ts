@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { API_TOKEN_SCOPES } from '../../auth/api-token.js';
 import { USER_ROLES } from '../../auth/permissions.js';
 
 /** `POST /api/auth/login`. Lengths are bounded so an oversized body never reaches scrypt. */
@@ -46,3 +47,17 @@ export type UpdateUserDto = z.infer<typeof UpdateUserSchema>;
 /** `POST /api/users/:id/password`: a temporary password the user must change at next sign-in. */
 export const ResetPasswordSchema = z.object({ password: z.string().min(1).max(256) }).strict();
 export type ResetPasswordDto = z.infer<typeof ResetPasswordSchema>;
+
+/** `POST /api/auth/tokens`: a personal read-only API token (days bounded again by API_TOKEN_MAX_DAYS). */
+export const CreateApiTokenSchema = z
+  .object({
+    name: z.string().trim().min(1).max(60),
+    expiresInDays: z.number().int().min(1).max(365).optional(),
+    scopes: z
+      .array(z.enum(API_TOKEN_SCOPES))
+      .min(1)
+      .max(API_TOKEN_SCOPES.length)
+      .default(['research:read']),
+  })
+  .strict();
+export type CreateApiTokenDto = z.infer<typeof CreateApiTokenSchema>;

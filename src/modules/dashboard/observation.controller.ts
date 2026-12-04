@@ -4,7 +4,7 @@ import type { Response } from 'express';
 import { ErrorCodes } from '../../common/dto/error-codes.js';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 
-import { RequirePermission } from '../auth/auth.guard.js';
+import { AllowBearer, RequirePermission } from '../auth/auth.guard.js';
 import {
   exportFilterText,
   observationWorkbook,
@@ -39,7 +39,8 @@ import {
 /**
  * LBank Spot Price Observation (docs/lbank-spot-observation.md): observations of CMC star events
  * detected at or after the cutover, measured on LBank Spot 1-minute candles. Market-derived data
- * (`data:read`); the CSV export needs `exports:read`; starting a run needs `scan:operate`.
+ * (`data:read`); the CSV export needs `exports:read`; starting a run needs `scan:operate`. The
+ * list, its change token and the price path also accept a read-only API token (`@AllowBearer`).
  */
 @Controller('observations')
 export class ObservationController {
@@ -49,6 +50,7 @@ export class ObservationController {
     private readonly paths: PricePathService,
   ) {}
 
+  @AllowBearer()
   @Get()
   list(@Query(new ZodValidationPipe(ObservationListQuerySchema)) q: ObservationListQueryDto) {
     return this.read.list({ ...q, search: q.search || undefined });
@@ -61,6 +63,7 @@ export class ObservationController {
   }
 
   /** Change token: the page reloads when the latest run or stored change differs. */
+  @AllowBearer()
   @Get('version')
   version() {
     return this.read.version();
@@ -203,6 +206,7 @@ export class ObservationController {
    * chart holds, answered with `{ unchanged: true }` while nothing behind it changed; `have` = what it
    * holds, so only the new tail is sent when that prefix is unchanged.
    */
+  @AllowBearer()
   @Get(':id/path')
   async path(
     @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
