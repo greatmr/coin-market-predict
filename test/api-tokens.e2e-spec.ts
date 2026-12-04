@@ -369,6 +369,21 @@ describe('API tokens over HTTP', () => {
       viaProxy('203.0.113.2', { authorization: `Bearer ${token}` }),
     );
     expect(list.status).toBe(200);
+    const reviews = await call(
+      'GET',
+      '/api/reviews/latest?limit=5',
+      viaProxy('203.0.113.2', { authorization: `Bearer ${token}` }),
+    );
+    expect(reviews.status).toBe(200);
+    expect(Array.isArray(reviews.json!.data.rows)).toBe(true);
+    // The per-coin review history stays cookie-only.
+    const history = await call(
+      'GET',
+      '/api/reviews?cmcId=1',
+      viaProxy('203.0.113.2', { authorization: `Bearer ${token}` }),
+    );
+    expect(history.status).toBe(403);
+    expect(history.json!.errors[0].code).toBe('BEARER_NOT_ALLOWED');
     const head = await fetch(`${base}/api/observations/version`, {
       method: 'HEAD',
       headers: viaProxy('203.0.113.2', { authorization: `Bearer ${token}` }),

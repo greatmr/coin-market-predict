@@ -26,6 +26,7 @@ import { VenueMappingTask } from '../venues/entities/venue-mapping-task.entity.j
 
 import { VenueDecisionSchema } from './dto/venue-decision.dto.js';
 import { Review } from './entities/review.entity.js';
+import { type LatestReviewRow, type LatestReviewView, latestReviewView } from './latest-review.js';
 
 export { VenueDecisionSchema } from './dto/venue-decision.dto.js';
 
@@ -212,6 +213,66 @@ export class ReviewService {
       .getRepository(Review)
       .find({ where: { providerId, cmcId }, order: { reviewedAt: 'DESC', revision: 'DESC' } });
     return plain<Array<Record<string, unknown>>>(rows.map(({ tier1Snapshot: _s, ...r }) => r));
+  }
+
+  /**
+   * The current (highest) revision per (provider, CMC id, batch), limited to those saved at or
+   * after `since`, oldest first. A later revision replaces an earlier one in this list, so a
+   * withdrawn plan shows up as its new decision, never as the old PLAN_READY.
+   */
+  async latest(
+    providerId: string,
+    opts: { since?: Date; limit: number },
+  ): Promise<{ rows: LatestReviewView[]; serverTime: string }> {
+    const params: unknown[] = [providerId];
+    let since = '';
+    if (opts.since) {
+      params.push(opts.since);
+      since = `AND cur.reviewed_at >= $${params.length}`;
+    }
+    params.push(Math.min(500, Math.max(1, opts.limit)));
+    const raw = (await this.db.query(
+      `SELECT cur.* FROM (
+         SELECT DISTINCT ON (provider_id, cmc_id, batch_id) *
+           FROM review WHERE provider_id = $1
+          ORDER BY provider_id, cmc_id, batch_id, revision DESC
+       ) cur
+       WHERE TRUE ${since}
+       ORDER BY cur.reviewed_at ASC, cur.id ASC
+       LIMIT $${params.length}`,
+      params,
+    )) as Array<Record<string, unknown>>;
+    const rows = raw.map((r): LatestReviewRow => ({
+      id: String(r.id),
+      revision: Number(r.revision),
+      supersedesId: (r.supersedes_id as string | null) ?? null,
+      providerId: String(r.provider_id),
+      cmcId: Number(r.cmc_id),
+      batchId: String(r.batch_id),
+      reviewer: String(r.reviewer),
+      reviewedAt: new Date(r.reviewed_at as string | Date),
+      venueDecision: String(r.venue_decision),
+      venueNote: (r.venue_note as string | null) ?? null,
+      eventDay: String(r.event_day),
+      lbankPair: (r.lbank_pair as string | null) ?? null,
+      chartExchange: (r.chart_exchange as string | null) ?? null,
+      chartSymbol: (r.chart_symbol as string | null) ?? null,
+      chartUrl: (r.chart_url as string | null) ?? null,
+      chartTimezone: (r.chart_timezone as string | null) ?? null,
+      chartProxyReason: (r.chart_proxy_reason as string | null) ?? null,
+      rangeLow: (r.range_low as string | null) ?? null,
+      chartHistory: (r.chart_history as string | null) ?? null,
+      priorPumpResponse: (r.prior_pump_response as string | null) ?? null,
+      candleState: (r.candle_state as string | null) ?? null,
+      marketRegime: (r.market_regime as string | null) ?? null,
+      finalDecision: String(r.final_decision),
+      rationale: (r.rationale as string | null) ?? null,
+      planStatus: (r.plan_status as string | null) ?? null,
+      plan: (r.plan as LatestReviewRow['plan']) ?? null,
+      validation: (r.validation as LatestReviewRow['validation']) ?? null,
+      tier1Snapshot: (r.tier1_snapshot as Record<string, unknown> | null) ?? null,
+    }));
+    return { rows: rows.map(latestReviewView), serverTime: new Date().toISOString() };
   }
 
   /** One review with the Tier 1 record it was based on (PDF p.27: export alongside its Tier 1 snapshot). */

@@ -650,6 +650,38 @@ describe('replay, revisions and human records', () => {
     ).rejects.toThrow(/no stored Review Queue row/);
   });
 
+  it('the latest-review list shows only the current revision per coin and batch, oldest first', async () => {
+    const reviews = ctx.app.get(ReviewService);
+    const all = await reviews.latest('fixture', { limit: 500 });
+    const mine = all.rows.filter((r) => r.cmcId === S.YNY && r.batchId === batchId);
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({
+      revision: 3,
+      finalDecision: 'PLAN_READY',
+      planStatus: 'COMPLETE',
+      lbankPair: 'YNY/USDT',
+      tier1: { batch: { isLive: false } },
+    });
+    expect(mine[0]!.plan?.deadline).toBe('2026-11-12T00:00:00.000Z');
+    expect(mine[0]!.tier1.stars).toBeGreaterThanOrEqual(1);
+    const times = all.rows.map((r) => r.reviewedAt);
+    expect([...times].sort()).toEqual(times);
+    // `since` after the newest revision returns nothing; a later revision replaces the plan.
+    const after = new Date(Date.parse(mine[0]!.reviewedAt) + 1);
+    expect((await reviews.latest('fixture', { since: after, limit: 10 })).rows).toEqual([]);
+    const withdrawn = await reviews.create({
+      cmcId: S.YNY,
+      batchId,
+      reviewer: 'tester',
+      finalDecision: 'NO_TRADE',
+      rationale: 'withdrawn',
+    });
+    const now = await reviews.latest('fixture', { since: after, limit: 10 });
+    expect(now.rows.map((r) => [r.id, r.revision, r.finalDecision])).toEqual([
+      [withdrawn.review.id, 4, 'NO_TRADE'],
+    ]);
+  });
+
   it('with LBANK_REQUIRE_MANUAL_VERIFICATION a listed pair waits for a reviewer; the verification makes it eligible', async () => {
     const manual = await makeApp({
       TIER1_VENUE_MAX_ASSETS_PER_RUN: '500',

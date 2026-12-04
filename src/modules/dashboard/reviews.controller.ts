@@ -15,7 +15,12 @@ import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 
 import { APP_CONFIG, type AppConfig } from '../../config/index.js';
 
-import { type AuthContext, CurrentAuth, RequirePermission } from '../auth/auth.guard.js';
+import {
+  AllowBearer,
+  type AuthContext,
+  CurrentAuth,
+  RequirePermission,
+} from '../auth/auth.guard.js';
 import { ReadModelService } from '../read-model/read-model.service.js';
 import { type CreateReviewDto, CreateReviewSchema } from '../reviews/dto/create-review.dto.js';
 import { type VenueDecisionDto, VenueDecisionSchema } from '../reviews/dto/venue-decision.dto.js';
@@ -23,6 +28,8 @@ import { ReviewInputError, ReviewService } from '../reviews/review.service.js';
 
 import { UuidSchema } from './dto/common.dto.js';
 import {
+  type LatestReviewsQueryDto,
+  LatestReviewsQuerySchema,
   type MappingTasksQueryDto,
   MappingTasksQuerySchema,
   type ReviewsQueryDto,
@@ -55,6 +62,19 @@ export class ReviewsController {
   @Get('reviews')
   list(@Query(new ZodValidationPipe(ReviewsQuerySchema)) q: ReviewsQueryDto) {
     return this.reviews.list(this.cfg.DATA_SOURCE, q.cmcId);
+  }
+
+  /**
+   * The current revision of each review (ADR-0018 addendum): read-only, also with an API token, for
+   * an external client that shows the human decisions. Stored records only; nothing is evaluated.
+   */
+  @AllowBearer()
+  @Get('reviews/latest')
+  latest(@Query(new ZodValidationPipe(LatestReviewsQuerySchema)) q: LatestReviewsQueryDto) {
+    return this.reviews.latest(this.cfg.DATA_SOURCE, {
+      since: q.since ? new Date(q.since) : undefined,
+      limit: q.limit,
+    });
   }
 
   @Get('reviews/:id/export')
