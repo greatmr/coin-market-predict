@@ -176,6 +176,35 @@ the proxy's hop count) so the app sees real client addresses and marks the sessi
 `Secure` (`COOKIE_SECURE=auto`; `true` forces it). Sessions last `SESSION_TTL_HOURS` (default 12)
 after their last use. MCP keeps its own bearer tokens, and `/healthz` stays open for health checks.
 
+### API tokens (external research clients)
+
+An owner can let a read-only research client (such as the Backtest Lab on another origin) read the
+observation data without a password: _Settings → API tokens_ ([ADR-0018](adr/0018-personal-api-tokens.md),
+reference [api-tokens.md](api-tokens.md)).
+
+- **Create**: name it, pick a lifetime (7–90 days), _Create token_, then copy it at once: it is shown
+  only this time. At most 5 active tokens. Put it in the client as `Authorization: Bearer cpt_…`;
+  a browser client's origin must be in `API_TOKEN_CORS_ORIGINS`.
+- **Rotate**: create the new token, switch the client to it, check _Last used_ moves, then revoke the
+  old one.
+- **Revoke**: _Revoke_ on its row; the next request with it gets 401. Disabling your account, losing
+  the owner role or deleting the account stops all of its tokens too.
+- Without the panel (same session cookie):
+
+```bash
+# sign in once; the cookie lands in cookies.txt (keep it private, delete it afterwards)
+curl -sc cookies.txt -H 'content-type: application/json' \
+  -d '{"username":"owner","password":"…"}' https://predict.jahantalab.com/api/auth/login
+curl -sb cookies.txt -H 'content-type: application/json' -d '{"name":"Backtest Lab","expiresInDays":30}' \
+  https://predict.jahantalab.com/api/auth/tokens            # the token is in data.token, once
+curl -sb cookies.txt https://predict.jahantalab.com/api/auth/tokens                 # list, no secrets
+curl -sb cookies.txt -X DELETE -H 'content-type: application/json' -d '{}' \
+  https://predict.jahantalab.com/api/auth/tokens/<id>                               # revoke
+```
+
+- Audit: `api_token_event` records creations, revocations, refused tokens (with the reason, which the
+  client never sees) and rate limiting, with the client IP.
+
 ## 3b. Live chart and the Claude agent
 
 **Live chart** (everyone, Review tab of a coin). It loads as soon as the coin opens: TradingView's

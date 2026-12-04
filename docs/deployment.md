@@ -115,6 +115,37 @@ still works):
    run `certbot --nginx -d api-predict.jahantalab.com`.
 MCP clients then use `https://api-predict.jahantalab.com/mcp`. Without these steps nothing changes.
 
+## API tokens for external research clients
+Personal read-only tokens ([ADR-0018](adr/0018-personal-api-tokens.md), reference
+[api-tokens.md](api-tokens.md)). The update brings migration **M024** (`api_token`,
+`api_token_event`), applied at start by `RUN_MIGRATIONS=true`: take the backup first.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `API_TOKEN_CORS_ORIGINS` | empty (no browser client) | exact origins of research clients, e.g. `http://localhost:8765`; no wildcard, no `null`, never also in `CORS_ORIGINS` |
+| `API_TOKEN_MAX_DAYS` | 90 | longest lifetime of a new token (default lifetime 30) |
+| `API_TOKEN_RATE_LIMIT_PER_MIN` | 120 | requests per token per minute |
+| `API_TOKEN_FAILED_AUTH_PER_MIN` | 20 | failed Bearer authentications per client IP per minute |
+| `API_TOKEN_MAX_STREAMS` | 4 | open streaming responses per token |
+| `API_TOKEN_REQUIRE_HTTPS` | true | refuse Bearer over plain HTTP (set `false` only for a local API on `http://127.0.0.1`) |
+
+**Nginx.** The host vhost (`deploy/nginx/predict.jahantalab.com.conf`) now has `location /api/` and
+`location /api/research/` blocks: `Authorization` and `OPTIONS` pass through, nothing is cached,
+JSON / NDJSON is gzipped, `proxy_read_timeout` and `send_timeout` are 300 s, and research streams
+are unbuffered. Certbot has edited the live vhost (443 block and redirect), so copy these two
+`location` blocks into the live file's 443 `server` block by hand rather than replacing it, then
+`nginx -t && systemctl reload nginx`. Keep certbot's HTTP→HTTPS redirect: Bearer traffic is HTTPS
+only (the API also refuses it otherwise). The `web` container's template has the same settings.
+With the optional API subdomain, its vhost already passes everything unbuffered with a 300 s timeout.
+
+**Client IPs.** The failed-auth throttle and the audit log key on the client IP. The path is host
+Nginx (sets `X-Forwarded-For: <client>`) → `web` (appends the host proxy's address) → `api`, whose
+`TRUST_PROXY=loopback, uniquelocal` skips exactly those private / loopback hops, so `req.ip` is the
+first address the host proxy saw; a client-supplied `X-Forwarded-For` entry sits further left and is
+ignored. Check after deploying: a wrong token from your machine, then
+`SELECT ip, reason, created_at FROM api_token_event ORDER BY id DESC LIMIT 1` shows your public IP
+(not 172.x or 127.0.0.1).
+
 ## Configuration notes
 - Edit `.env.prod`, then `dc up -d` (recreates the app with the new values).
 - **`TELEGRAM_MODE=live` needs both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`**, otherwise the app

@@ -222,6 +222,12 @@ decision in `intend.md`: confirm the data provider's terms.
   `PERMISSION_DENIED`; `modules/auth/permissions.ts`); writes must also be same-origin JSON (403
   `WRITE_FORBIDDEN`). Export downloads are plain files; `GET /healthz` is a liveness probe outside
   `/api`.
+- **External research clients → `/api` with a personal API token** (`Authorization: Bearer cpt_…`,
+  `modules/auth/api-token*.ts`, [ADR-0018](adr/0018-personal-api-tokens.md), reference
+  [api-tokens.md](api-tokens.md)): an owner creates a read-only token in the panel; it works on
+  `GET` / `HEAD` of `@AllowBearer` routes only, with its scope AND the user's current role,
+  rate-limited, audited in `api_token_event`; browser origins in `API_TOKEN_CORS_ORIGINS` get CORS
+  without credentials.
 - **External hosts → `/mcp`** (Streamable HTTP, stateless, bearer token, DNS-rebinding
   protection on loopback) or **stdio** (`npm run mcp:stdio`). Tools: `get_scan_summary`,
   `get_scan_results`, `get_asset_trace`, `list_batches`, `get_mapping_tasks`, `get_coverage`,

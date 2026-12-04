@@ -122,6 +122,12 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   `data:read`); give any new route that is not plain market data a `@RequirePermission(...)`. The
   role table is `modules/auth/permissions.ts`. Never weaken the last-active-owner rules in
   `UsersService`. An empty database gets `owner` / `owner` (must change) on server start.
+- **Personal API tokens** (`modules/auth/api-token*.ts`, `docs/adr/0018-personal-api-tokens.md`,
+  M024): owner-created read-only Bearer tokens for external research clients, hashed at rest, shown
+  once. Bearer works only on GET / HEAD of routes marked `@AllowBearer` (`@BearerStream` for
+  streaming), with scope AND the user's current role; everything else answers 403
+  `BEARER_NOT_ALLOWED`. Their browser origins are `API_TOKEN_CORS_ORIGINS` (never credentials), not
+  the dashboard's `CORS_ORIGINS`. Never put a write, export, admin or MCP route on the allowlist.
 - **Dashboard** (`front/`, `docs/adr/0006-react-dashboard.md`): React 19 + strict TypeScript + Vite +
   React Router, its own package and container (`front/Dockerfile`: nginx serves the build and
   proxies `/api`, `/mcp`, `/healthz` to the `api` container). The NestJS app is API-only; another

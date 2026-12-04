@@ -65,6 +65,12 @@ observation for the owner's own analysis: one row per event, market and method (
 trades, Futures observed quotes, Futures 1-minute candles), stored values only, with its own coin,
 Asia/Tehran date, market, star and status-group filters. No new rule, status or "success" label.
 
+Added 2026-12-04 (`docs/adr/0018-personal-api-tokens.md`): personal read-only API tokens, so an
+external research client of the owner's (the Backtest Lab, on another origin) can read the
+observation data with `Authorization: Bearer` instead of the session cookie. Created, shown once and
+revoked in the panel; GET only on an explicit route allowlist; rate-limited and audited. No write,
+export, admin or MCP access, and no change to any rule or stored result.
+
 Changed 2026-11-24 (`docs/adr/0008-storage-scope.md`, D4): the Eligible, Needs review and Excluded
 pages and exports are gone. Every coin is still screened each hour and kept in the coin registry,
 but only what the strategy found (the Review Queue) is stored per coin; everything else is counted
