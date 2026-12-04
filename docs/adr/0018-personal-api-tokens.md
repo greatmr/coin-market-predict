@@ -88,3 +88,27 @@ users): it would mint the same tokens, and the Bearer check below stays as it is
 - The login has no 2FA; it has the five-failure / 15-minute lockout. Token creation needs a cookie
   session, so it inherits that sign-in; it does not ask for the password again.
 - Out of scope: OAuth (option B), write access, MCP and admin routes with tokens, tokens in URLs.
+
+## Addendum 2026-12-04: current reviews for an execution client
+
+The operator's separate trade-bot (paper by default, live only as an explicit operator setting) reads
+the human Tier 2 decisions, so that it acts only on a review saved as `PLAN_READY` with a `COMPLETE`
+plan, and never on a Tier 1 star, the Overview or an observation. No allowlisted route carried
+reviews (`GET /api/reviews` needs a `cmcId` and is cookie-only), and option A above (a password in
+an outside client) was already rejected.
+
+- New route `GET /api/reviews/latest` (`@AllowBearer`, default permission `data:read`, so the
+  existing `research:read` scope covers it): the current revision per (provider, CMC id, batch) via
+  `DISTINCT ON … ORDER BY revision DESC`, filtered by `reviewed_at >= since`, ordered by
+  `reviewed_at, id`, `limit` 1–500. The mapper (`reviews/latest-review.ts`, pure) passes stored
+  values through and adds the Tier 1 record of the review's snapshot (stars, passes, multiples,
+  VMC, rank, LBank pairs, ruleset versions, `batch { status, isLive }`); missing values are `null`,
+  never derived.
+- Read-only: nothing is evaluated, written or ranked, and no strategy rule, ruleset version or
+  stored result changes. A review is still review material; what an outside client does with it is
+  that client's decision and its own documentation.
+- Consequence: a token now also reads reviewer names, rationale and trade plans. Revoke a token
+  when its client no longer needs them.
+- The route exists in production only after this change is deployed; an older server answers the
+  client with 403 `BEARER_NOT_ALLOWED` (or 404).
+

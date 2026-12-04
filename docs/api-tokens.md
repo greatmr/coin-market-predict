@@ -19,6 +19,7 @@ envelope; an error carries a stable `code`.
 | `GET /api/observations` | the LBank observation list (same query as the dashboard) |
 | `GET /api/observations/version` | change token, for cheap polling |
 | `GET /api/observations/:id/path` | one event's stored Spot / Futures price path |
+| `GET /api/reviews/latest?since=&limit=` | the current revision of each Tier 2 review per (coin, batch), oldest first by `reviewedAt` (`since` inclusive ISO time, `limit` 1–500, default 200); each row carries the plan as decimal strings and the Tier 1 record it was made from. Returns `{ rows, serverTime }`. [ADR-0018 addendum](adr/0018-personal-api-tokens.md#addendum-2026-12-04-current-reviews-for-an-execution-client) |
 | `GET /api/research/*` | when built (Research API Request v3); not on this branch yet |
 
 Every other route answers a Bearer request with 403 `BEARER_NOT_ALLOWED`.

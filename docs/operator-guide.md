@@ -185,6 +185,11 @@ reference [api-tokens.md](api-tokens.md)).
 - **Create**: name it, pick a lifetime (7–90 days), _Create token_, then copy it at once: it is shown
   only this time. At most 5 active tokens. Put it in the client as `Authorization: Bearer cpt_…`;
   a browser client's origin must be in `API_TOKEN_CORS_ORIGINS`.
+- **trade-bot** (a server-side client, no CORS needed): create a token named for it and put it in
+  trade-bot's `SIGNAL_SOURCE_TOKEN`, with `SIGNAL_SOURCE_URL` set to this server's HTTPS address. It
+  reads `GET /api/reviews/latest` (the current Tier 2 reviews, including reviewer names, rationale
+  and plans) and `GET /api/observations`. Only a review saved as `PLAN_READY` with a `COMPLETE` plan
+  can be acted on there.
 - **Rotate**: create the new token, switch the client to it, check _Last used_ moves, then revoke the
   old one.
 - **Revoke**: _Revoke_ on its row; the next request with it gets 401. Disabling your account, losing
