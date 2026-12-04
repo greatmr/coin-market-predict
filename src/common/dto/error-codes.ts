@@ -15,6 +15,15 @@ export const ErrorCodes = {
   USERNAME_TAKEN: 'USERNAME_TAKEN',
   LAST_OWNER: 'LAST_OWNER',
 
+  // ─── Personal API tokens (Bearer) ────────────────────────────────────────
+  /** One answer for every unusable token (unknown, expired, revoked, wrong scope, user gone). */
+  TOKEN_INVALID: 'TOKEN_INVALID',
+  /** A Bearer token on a route or method that does not accept one, or over plain HTTP. */
+  BEARER_NOT_ALLOWED: 'BEARER_NOT_ALLOWED',
+  RATE_LIMITED: 'RATE_LIMITED',
+  TOKEN_LIMIT_REACHED: 'TOKEN_LIMIT_REACHED',
+  TOKEN_NOT_FOUND: 'TOKEN_NOT_FOUND',
+
   // ─── Tier 1 records, reviews and decisions ───────────────────────────────
   TIER1_RECORD_NOT_FOUND: 'TIER1_RECORD_NOT_FOUND',
   REVIEW_INVALID: 'REVIEW_INVALID',

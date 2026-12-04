@@ -3,7 +3,8 @@
  * tests all read this one table, so a permission never means two different things.
  *
  *  - owner     everything, including user management, the Telegram audience (personal chat ids),
- *              recovering failed or missed pipeline runs, the Claude coin agent and the Claude chat
+ *              recovering failed or missed pipeline runs, the Claude coin agent, the Claude chat and
+ *              personal API tokens
  *  - analyzer  every data page, run health and exports; operates the screen (reprocess a batch,
  *              refresh the LBank list) but records no human decisions
  *  - reviewer  the market pages and coin details; records reviews and LBank decisions, nothing
@@ -33,6 +34,8 @@ export const PERMISSIONS = [
   'agent:use',
   /** Chat with the Claude analyst desk (owner only; limited messages per conversation). */
   'chat:use',
+  /** Create, list and revoke your own read-only API tokens for external research clients. */
+  'tokens:manage',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 

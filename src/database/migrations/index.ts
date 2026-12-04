@@ -21,6 +21,7 @@ import { M020ObservationFreshness1793923200020 } from './1793923200020-M020Obser
 import { M021ObservationCohortDeletion1793923200021 } from './1793923200021-M021ObservationCohortDeletion.js';
 import { M022SpotObservationChanged1793923200022 } from './1793923200022-M022SpotObservationChanged.js';
 import { M023LbankFuturesCandles1793923200023 } from './1793923200023-M023LbankFuturesCandles.js';
+import { M024ApiTokens1793923200024 } from './1793923200024-M024ApiTokens.js';
 
 /**
  * Every migration, in order, listed explicitly (no glob, so TypeScript tests and compiled ESM load
@@ -51,4 +52,5 @@ export const MIGRATIONS = [
   M021ObservationCohortDeletion1793923200021,
   M022SpotObservationChanged1793923200022,
   M023LbankFuturesCandles1793923200023,
+  M024ApiTokens1793923200024,
 ];

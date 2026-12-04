@@ -1,5 +1,7 @@
 import { Injectable, Module, type OnApplicationBootstrap } from '@nestjs/common';
 
+import { ApiTokenLimits } from './api-token-limits.js';
+import { ApiTokenService } from './api-token.service.js';
 import { AuthService } from './auth.service.js';
 import { UsersService } from './users.service.js';
 
@@ -14,12 +16,12 @@ export class OwnerBootstrap implements OnApplicationBootstrap {
 }
 
 /**
- * Dashboard users and sessions (no HTTP here: routes live in the dashboard module, which also
+ * Dashboard users, sessions and personal API tokens (no HTTP here: routes live in the dashboard module, which also
  * registers the guard and the owner bootstrap). Loaded by every entry point so the CLI can manage
  * users on an empty database.
  */
 @Module({
-  providers: [AuthService, UsersService],
-  exports: [AuthService, UsersService],
+  providers: [AuthService, UsersService, ApiTokenService, ApiTokenLimits],
+  exports: [AuthService, UsersService, ApiTokenService, ApiTokenLimits],
 })
 export class AuthModule {}

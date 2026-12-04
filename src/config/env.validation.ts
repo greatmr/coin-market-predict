@@ -226,6 +226,30 @@ const schema = z
           .map((o) => o.trim().replace(/\/+$/, ''))
           .filter(Boolean),
       ),
+    /**
+     * Personal read-only API tokens (docs/adr/0018-personal-api-tokens.md). Browser origins of
+     * external research clients that may call the Bearer routes, comma-separated exact origins
+     * (e.g. http://localhost:8765). Never credentialed: no cookie, GET / HEAD only. Empty: none.
+     */
+    API_TOKEN_CORS_ORIGINS: z
+      .string()
+      .optional()
+      .transform((v) =>
+        (v ?? '')
+          .split(',')
+          .map((o) => o.trim().replace(/\/+$/, ''))
+          .filter(Boolean),
+      ),
+    /** Longest lifetime a new token may ask for, in days (the default is 30, or this when shorter). */
+    API_TOKEN_MAX_DAYS: z.coerce.number().int().min(1).max(365).default(90),
+    /** Requests per token per minute; beyond it 429 with Retry-After. */
+    API_TOKEN_RATE_LIMIT_PER_MIN: z.coerce.number().int().min(1).max(10_000).default(120),
+    /** Failed Bearer authentications per client IP per minute; beyond it 429 with Retry-After. */
+    API_TOKEN_FAILED_AUTH_PER_MIN: z.coerce.number().int().min(1).max(1_000).default(20),
+    /** Streaming (bulk) responses one token may have open at once. */
+    API_TOKEN_MAX_STREAMS: z.coerce.number().int().min(1).max(64).default(4),
+    /** Refuse Bearer tokens on plain HTTP (behind the proxy: X-Forwarded-Proto, with TRUST_PROXY). */
+    API_TOKEN_REQUIRE_HTTPS: bool.default(true),
     /** Password for the bootstrap owner created on an empty database (default "owner", must be changed at first sign-in). */
     INITIAL_OWNER_PASSWORD: optionalSecret,
 
@@ -314,21 +338,37 @@ const schema = z
         message: 'must be at least 24 characters',
       });
     }
-    for (const origin of c.CORS_ORIGINS) {
-      let ok: boolean;
-      try {
-        const u = new URL(origin);
-        ok = (u.protocol === 'https:' || u.protocol === 'http:') && u.origin === origin;
-      } catch {
-        ok = false;
+    for (const [key, list] of [
+      ['CORS_ORIGINS', c.CORS_ORIGINS],
+      ['API_TOKEN_CORS_ORIGINS', c.API_TOKEN_CORS_ORIGINS],
+    ] as const)
+      for (const origin of list) {
+        let ok: boolean;
+        try {
+          const u = new URL(origin);
+          // URL accepts "*" in a host name; an exact-origin list never holds a wildcard.
+          ok =
+            (u.protocol === 'https:' || u.protocol === 'http:') &&
+            u.origin === origin &&
+            !origin.includes('*');
+        } catch {
+          ok = false;
+        }
+        if (!ok)
+          ctx.addIssue({
+            code: 'custom',
+            path: [key],
+            message: `"${origin}" is not an exact origin (scheme://host[:port], no path, no wildcard)`,
+          });
       }
-      if (!ok)
+    // One origin, one policy: a dashboard origin gets the cookie, a research client never does.
+    for (const origin of c.API_TOKEN_CORS_ORIGINS)
+      if (c.CORS_ORIGINS.includes(origin))
         ctx.addIssue({
           code: 'custom',
-          path: ['CORS_ORIGINS'],
-          message: `"${origin}" is not an origin (scheme://host[:port], no path)`,
+          path: ['API_TOKEN_CORS_ORIGINS'],
+          message: `"${origin}" is also in CORS_ORIGINS (credentialed dashboard origins); list it in one only`,
         });
-    }
     if (c.MCP_WRITE_TOKEN && c.MCP_WRITE_TOKEN.length < 24) {
       ctx.addIssue({
         code: 'custom',

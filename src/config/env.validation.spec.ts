@@ -52,6 +52,41 @@ describe('configuration', () => {
     expect(loadConfig({ ...base, HOST: '0.0.0.0' }).HOST).toBe('0.0.0.0');
   });
 
+  it('parses API_TOKEN_CORS_ORIGINS as exact origins, refuses "null", wildcards and overlap with CORS_ORIGINS', () => {
+    const c = loadConfig(base);
+    expect(c.API_TOKEN_CORS_ORIGINS).toEqual([]);
+    expect([
+      c.API_TOKEN_MAX_DAYS,
+      c.API_TOKEN_RATE_LIMIT_PER_MIN,
+      c.API_TOKEN_FAILED_AUTH_PER_MIN,
+      c.API_TOKEN_MAX_STREAMS,
+      c.API_TOKEN_REQUIRE_HTTPS,
+    ]).toEqual([90, 120, 20, 4, true]);
+    expect(
+      loadConfig({
+        ...base,
+        API_TOKEN_CORS_ORIGINS: 'http://localhost:8765, https://lab.example.com/',
+      }).API_TOKEN_CORS_ORIGINS,
+    ).toEqual(['http://localhost:8765', 'https://lab.example.com']);
+    for (const bad of [
+      'null',
+      '*',
+      'https://*.example.com',
+      'file:///lab.html',
+      'https://lab.example.com/app',
+    ])
+      expect(() => loadConfig({ ...base, API_TOKEN_CORS_ORIGINS: bad })).toThrow(
+        /API_TOKEN_CORS_ORIGINS/,
+      );
+    expect(() =>
+      loadConfig({
+        ...base,
+        CORS_ORIGINS: 'https://lab.example.com',
+        API_TOKEN_CORS_ORIGINS: 'https://lab.example.com',
+      }),
+    ).toThrow(/also in CORS_ORIGINS/);
+  });
+
   it('parses CORS_ORIGINS as exact origins (empty: same origin only) and refuses anything else', () => {
     expect(loadConfig(base).CORS_ORIGINS).toEqual([]);
     expect(loadConfig({ ...base, CORS_ORIGINS: ' ' }).CORS_ORIGINS).toEqual([]);

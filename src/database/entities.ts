@@ -2,6 +2,8 @@ import { AgentAnalysis } from '../modules/agent/entities/agent-analysis.entity.j
 import { ChatConversation } from '../modules/agent/entities/chat-conversation.entity.js';
 import { ChatMessage } from '../modules/agent/entities/chat-message.entity.js';
 import { AppState } from '../modules/app-state/entities/app-state.entity.js';
+import { ApiTokenEvent } from '../modules/auth/entities/api-token-event.entity.js';
+import { ApiToken } from '../modules/auth/entities/api-token.entity.js';
 import { AppUser } from '../modules/auth/entities/app-user.entity.js';
 import { UserSession } from '../modules/auth/entities/user-session.entity.js';
 import { DailyFetchState } from '../modules/daily-metrics/entities/daily-fetch-state.entity.js';
@@ -82,6 +84,8 @@ export const ENTITIES = [
   // dashboard users
   AppUser,
   UserSession,
+  ApiToken,
+  ApiTokenEvent,
   // market data (ingestion)
   Asset,
   AssetIdentity,

@@ -45,4 +45,8 @@ describe('dashboard roles', () => {
   it('keeps the Claude chat owner-only', () => {
     for (const role of USER_ROLES) expect(can(role, 'chat:use')).toBe(role === 'owner');
   });
+
+  it('keeps personal API tokens owner-only', () => {
+    for (const role of USER_ROLES) expect(can(role, 'tokens:manage')).toBe(role === 'owner');
+  });
 });
