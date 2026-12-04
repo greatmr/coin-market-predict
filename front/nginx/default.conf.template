@@ -49,7 +49,35 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $forwarded_proto;
         proxy_set_header X-Forwarded-Host $http_host;
+        # Personal API tokens (docs/adr/0018-personal-api-tokens.md): Authorization and OPTIONS
+        # preflights pass through unchanged; nothing is cached; JSON / NDJSON is gzipped.
+        proxy_set_header Authorization $http_authorization;
+        proxy_no_cache 1;
+        proxy_cache_bypass 1;
+        gzip on;
+        gzip_proxied any;
+        gzip_types application/json application/x-ndjson;
         proxy_read_timeout 300s;
+        send_timeout 300s;
+    }
+    # Bulk research data streams: no buffering, so rows reach the client as they are written.
+    location /api/research/ {
+        proxy_pass $api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header Authorization $http_authorization;
+        proxy_buffering off;
+        proxy_no_cache 1;
+        proxy_cache_bypass 1;
+        gzip on;
+        gzip_proxied any;
+        gzip_types application/json application/x-ndjson;
+        proxy_read_timeout 300s;
+        send_timeout 300s;
     }
     location /mcp {
         proxy_pass $api_upstream;

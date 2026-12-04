@@ -30,6 +30,7 @@ export type GuideKey =
   | 'batches'
   | 'access'
   | 'users'
+  | 'tokens'
   | 'chat'
   | 'account';
 
@@ -440,6 +441,24 @@ export const GUIDES: Record<GuideKey, Guide> = {
       },
     ],
     doc: 'docs/adr/0003-dashboard-users.md',
+  },
+  tokens: {
+    title: 'API tokens',
+    intro:
+      'Personal read-only tokens that let an external research client (such as the Backtest Lab) read research data without your password or session cookie.',
+    sections: [
+      {
+        h: 'Rules',
+        items: [
+          'Read-only: GET requests on the research routes only. Every write, export, admin route and MCP refuses a token.',
+          'Shown once at creation; the server keeps only a hash. Lost? Revoke it and create a new one.',
+          'At most 5 active tokens; each lasts 1 to 90 days (30 by default).',
+          'A token works only while your account is active and still has the owner role.',
+          'Limited per token per minute; repeated wrong tokens from one address are blocked for a minute.',
+        ],
+      },
+    ],
+    doc: 'docs/adr/0018-personal-api-tokens.md',
   },
   account: {
     title: 'Preferences',

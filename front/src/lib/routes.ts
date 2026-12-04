@@ -16,6 +16,7 @@ export type SectionKey =
   | 'batches'
   | 'access'
   | 'users'
+  | 'tokens'
   | 'chat'
   | 'account';
 
@@ -125,6 +126,15 @@ export const SECTIONS: readonly Section[] = [
     title: 'Users',
     sub: 'Who can sign in to this dashboard, and what each role may see and do.',
     permission: 'users:manage',
+  },
+  {
+    key: 'tokens',
+    group: 'settings',
+    path: '/api-tokens',
+    label: 'API tokens',
+    title: 'API tokens',
+    sub: 'Personal read-only tokens for external research clients. Shown once; revoke any time.',
+    permission: 'tokens:manage',
   },
   {
     key: 'account',

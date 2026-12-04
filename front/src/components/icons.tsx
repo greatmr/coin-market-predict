@@ -58,6 +58,14 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M18 14.5a6.5 6.5 0 0 1 3.5 5.5" />
     </>
   ),
+  tokens: (
+    <>
+      <circle cx="8" cy="12" r="4" />
+      <path d="M12 12h9" />
+      <path d="M18 12v3" />
+      <path d="M21 12v2" />
+    </>
+  ),
   account: (
     <>
       <circle cx="12" cy="8" r="4" />

@@ -18,6 +18,7 @@ const Data = lazy(() => import('./features/data/Data'));
 const Batches = lazy(() => import('./features/health/Batches'));
 const Access = lazy(() => import('./features/telegram/Access'));
 const Users = lazy(() => import('./features/users/Users'));
+const ApiTokens = lazy(() => import('./features/tokens/ApiTokens'));
 const Account = lazy(() => import('./features/account/Account'));
 const CoinPage = lazy(() => import('./features/coin/CoinPage'));
 
@@ -56,6 +57,7 @@ const ELEMENTS: Record<SectionKey, ReactNode> = {
   batches: <Batches />,
   access: <Access />,
   users: <Users />,
+  tokens: <ApiTokens />,
   chat: <Chat />,
   account: <Account />,
 };

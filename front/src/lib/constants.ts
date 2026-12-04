@@ -147,4 +147,5 @@ export const PERMISSION_TEXT: Record<Permission, string> = {
   'pipeline:recover': 'Recover a failed or missed pipeline run',
   'agent:use': 'Ask the Claude agent for its view on a coin (limited runs)',
   'chat:use': 'Chat with the Claude analyst desk (limited messages per conversation)',
+  'tokens:manage': 'Create and revoke read-only API tokens for external research clients',
 };
