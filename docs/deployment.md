@@ -129,7 +129,8 @@ Personal read-only tokens ([ADR-0018](adr/0018-personal-api-tokens.md), referenc
 | `API_TOKEN_MAX_STREAMS` | 4 | open streaming responses per token |
 | `API_TOKEN_REQUIRE_HTTPS` | true | refuse Bearer over plain HTTP (set `false` only for a local API on `http://127.0.0.1`) |
 
-**Nginx.** The host vhost (`deploy/nginx/predict.jahantalab.com.conf`) now has `location /api/` and
+**Nginx** (applied 2026-12-04; backup of the previous live vhost in `/root/`). The host vhost
+(`deploy/nginx/predict.jahantalab.com.conf`) now has `location /api/` and
 `location /api/research/` blocks: `Authorization` and `OPTIONS` pass through, nothing is cached,
 JSON / NDJSON is gzipped, `proxy_read_timeout` and `send_timeout` are 300 s, and research streams
 are unbuffered. Certbot has edited the live vhost (443 block and redirect), so copy these two
@@ -138,7 +139,11 @@ are unbuffered. Certbot has edited the live vhost (443 block and redirect), so c
 only (the API also refuses it otherwise). The `web` container's template has the same settings.
 With the optional API subdomain, its vhost already passes everything unbuffered with a 300 s timeout.
 
-**Client IPs.** The failed-auth throttle and the audit log key on the client IP. The path is host
+**Client IPs.** The failed-auth throttle and the audit log key on the client IP. The site is behind
+Cloudflare, so host Nginx first restores the client's address from `CF-Connecting-IP`, trusted only
+from Cloudflare's ranges (`deploy/nginx/cloudflare-realip.conf` → `/etc/nginx/snippets/`, included in
+the vhost; installed 2026-12-04; refresh it from https://www.cloudflare.com/ips when Cloudflare
+changes them). Without it every client would appear as a Cloudflare edge. The path is then host
 Nginx (sets `X-Forwarded-For: <client>`) → `web` (appends the host proxy's address) → `api`, whose
 `TRUST_PROXY=loopback, uniquelocal` skips exactly those private / loopback hops, so `req.ip` is the
 first address the host proxy saw; a client-supplied `X-Forwarded-For` entry sits further left and is
