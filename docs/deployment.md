@@ -14,6 +14,7 @@ Deploys are manual: update the code on the server, rebuild, restart. There is no
 | Request path | host Nginx → `web` → (`/api`, `/mcp`, `/healthz`) `api`; pages from `web` ([ADR-0006](adr/0006-react-dashboard.md)) |
 | Nginx | host Nginx; vhost `/etc/nginx/sites-available/predict.jahantalab.com`, TLS by certbot |
 | Volumes | `coins-predicts-prod_pgdata` (database), `coins-predicts-prod_app_var` (exports) |
+| Backups | `/root/jahan/backups` (mode 700): database dumps, `.env.prod` and Nginx vhost copies ([Backups](#backups)) |
 
 Other stacks on the server: `dimension-*` (host ports 2354, 2355), `extraction-engine` (its vhost
 proxies to 3000 and 8000), `maple`, `services`. Host ports in use: 22, 80, 443, 631, 2354, 2355.
@@ -72,6 +73,7 @@ alias dc='docker compose -f deploy/docker-compose.prod.yml --env-file .env.prod'
    The scheduler also runs at minute 7 of every hour (UTC).
 
 ## Update
+Take the [backup](#backups) first (database, `.env.prod`, Nginx vhost), then:
 ```bash
 cd /root/jahan/market-predict && git pull
 GIT_COMMIT=$(git rev-parse HEAD) BUILD_TIME=$(date -u +%FT%TZ) dc up -d --build --remove-orphans
@@ -83,7 +85,7 @@ Without them the build reads `unknown`. `--remove-orphans` matters once, on the 
 removes the old single `app` container, which otherwise keeps port 38417 and stops `web` from
 starting. The exports volume (`app_var`) is reused by `api`.
 Data survives: it lives in the named volumes. When the update brings a new migration (for example
-M008, the Star Event Forward Test), take the backup below first: the app applies migrations at
+M008, the Star Event Forward Test), the [backup](#backups) is required: the app applies migrations at
 container start. Check with `dc exec api node dist/cli.js db:status`; forward-test commands are in
 [forward-test.md § 12](forward-test.md#12-runbook).
 
@@ -93,7 +95,7 @@ deletes nothing. Remove the earlier rows once, by hand, right after an hourly ru
 (minute ~15; the command holds the pipeline lease, so a run starting meanwhile is skipped):
 ```bash
 dc exec -T postgres pg_dump -U coins -Fc -t scan_result -t market_snapshot -t crawl_batch \
-  -t scan_run -t app_state coins > ~/coins-pre-prune-$(date +%F).dump   # backup first
+  -t scan_run -t app_state coins > /root/jahan/backups/coins-pre-prune-$(date +%F).dump   # backup first
 dc exec api node dist/cli.js storage:prune                    # dry run: counts only
 dc exec api node dist/cli.js storage:prune --apply --vacuum   # delete, then return the space
 ```
@@ -124,12 +126,24 @@ Personal read-only tokens ([ADR-0018](adr/0018-personal-api-tokens.md), referenc
 | --- | --- | --- |
 | `API_TOKEN_CORS_ORIGINS` | empty (no browser client) | exact origins of research clients, e.g. `http://localhost:8765`; no wildcard, no `null`, never also in `CORS_ORIGINS` |
 | `API_TOKEN_MAX_DAYS` | 90 | longest lifetime of a new token (default lifetime 30) |
-| `API_TOKEN_RATE_LIMIT_PER_MIN` | 120 | requests per token per minute |
+| `API_TOKEN_RATE_LIMIT_PER_MIN` | 600 (120 before 2026-12-05; do not pin 120 in `.env`) | requests per token per minute |
 | `API_TOKEN_FAILED_AUTH_PER_MIN` | 20 | failed Bearer authentications per client IP per minute |
 | `API_TOKEN_MAX_STREAMS` | 4 | open streaming responses per token |
 | `API_TOKEN_REQUIRE_HTTPS` | true | refuse Bearer over plain HTTP (set `false` only for a local API on `http://127.0.0.1`) |
+| `API_TOKEN_MAX_BULK` | 2 | bulk / delta requests per token running at once (ADR-0019) |
+| `RESEARCH_MAX_RESPONSE_BYTES` | 10485760 (10 MiB) | largest raw bulk / delta response; the rest comes on the next page |
+| `RESEARCH_CHANGES_RETENTION_HOURS` | 6 | change-log retention; an older cursor gets a reset (`CURSOR_EXPIRED`) |
 
-**Nginx** (applied 2026-12-04; backup of the previous live vhost in `/root/`). The host vhost
+**Research delta and bulk** (2026-12-05, [ADR-0019](adr/0019-research-api-delta.md)): migration
+**M025** (`research_change`, `research_change_horizon`, and insert-only triggers on the observation,
+Spot candle / trade-minute and Futures quote / candle tables), applied at start by
+`RUN_MIGRATIONS=true`: take the backup first. Then check that JSON comes back gzipped through
+the host nginx (`curl -sI -H 'Accept-Encoding: gzip' -H "Authorization: Bearer $T"
+'https://predict.jahantalab.com/api/observations?limit=50'` shows `content-encoding: gzip`;
+bodies under 1 KB, such as a 401, are never compressed).
+
+**Nginx** (applied 2026-12-04; that backup of the previous live vhost is in `/root/`; new ones go to
+`/root/jahan/backups`, see [Backups](#backups)). The host vhost
 (`deploy/nginx/predict.jahantalab.com.conf`) now has `location /api/` and
 `location /api/research/` blocks: `Authorization` and `OPTIONS` pass through, nothing is cached,
 JSON / NDJSON is gzipped, `proxy_read_timeout` and `send_timeout` are 300 s, and research streams
@@ -178,10 +192,32 @@ dc down                            # stop (keeps data)
 Copy the production data to a local machine: `npm run db:pull-prod` there (needs `ssh jahantalab`;
 `docs/operator-guide.md` § 9).
 
-Database backup (restore steps: `docs/operator-guide.md`):
+## Backups
+
+Every backup goes to **`/root/jahan/backups`** on the server, never into the repo or the home
+directory. Take all three before every update, and before any hand edit of `.env.prod` or the
+vhost:
 ```bash
-dc exec -T postgres pg_dump -U coins coins | gzip > ~/coins-$(date +%F).sql.gz
+B=/root/jahan/backups; T=$(date -u +%Y%m%dT%H%MZ)
+install -d -m 700 "$B"
+cd /root/jahan/market-predict
+dc exec -T postgres pg_dump -U coins -Fc coins > "$B/coins-$T.dump"     # database (custom format)
+install -m 600 .env.prod "$B/env.prod-$T"                                # config with secrets: never print it
+cp /etc/nginx/sites-available/predict.jahantalab.com "$B/nginx-predict.jahantalab.com-$T.conf"
+git rev-parse HEAD > "$B/commit-$T.txt"                                 # the code that was running
+dc exec -T postgres pg_restore -l < "$B/coins-$T.dump" > /dev/null && echo dump ok
+ls -lh "$B" | tail -5; df -h / | tail -1
 ```
+- Name a dump for its reason when there is one, e.g. `coins-pre-m025-$T.dump`. A plain SQL copy
+  (`pg_dump -U coins coins | gzip > "$B/coins-$T.sql.gz"`) is larger and slower to restore. Use it
+  only when you need to read the SQL.
+- The directory holds secrets (`env.prod-*`): keep it `700` and its files `600`, and copy it off the
+  server only over `scp` / `ssh`. Check a copied `.env` by key name and length only (`awk` above).
+- Disk is tight (75 GB, about 14 GB free on 2026-12-05; the database is about 2.4 GB). Delete dumps
+  older than the last few updates by hand, and keep at least the newest one.
+- Restore steps: `docs/operator-guide.md`. Roll back the code with `git checkout <commit>` from
+  `commit-$T.txt`, then the update command. A database restore is needed only when a migration must
+  be undone.
 
 ## Troubleshooting
 

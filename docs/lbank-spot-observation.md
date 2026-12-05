@@ -727,7 +727,7 @@ change (docs/deployment.md):
 ```bash
 ssh jahantalab && cd /root/jahan/market-predict
 alias dc='docker compose -f deploy/docker-compose.prod.yml --env-file .env.prod'
-dc exec -T postgres pg_dump -U coins -Fc coins > ~/coins-pre-<migration>-$(date +%F).dump   # backup
+dc exec -T postgres pg_dump -U coins -Fc coins > /root/jahan/backups/coins-pre-<migration>-$(date +%F).dump   # backup
 git pull && GIT_COMMIT=$(git rev-parse HEAD) BUILD_TIME=$(date -u +%FT%TZ) dc up -d --build
 dc exec api node dist/cli.js db:status          # the new migration applied
 curl -fsS http://127.0.0.1:38417/healthz        # build.commit = the pulled commit

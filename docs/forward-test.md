@@ -399,7 +399,7 @@ npm run cli -- forward:export             # CSV + manifest under TIER1_EXPORT_DI
 ssh jahantalab
 cd /root/jahan/market-predict
 alias dc='docker compose -f deploy/docker-compose.prod.yml --env-file .env.prod'
-dc exec -T postgres pg_dump -U coins coins | gzip > ~/coins-$(date +%F)-pre-m008.sql.gz
+dc exec -T postgres pg_dump -U coins coins | gzip > /root/jahan/backups/coins-$(date +%F)-pre-m008.sql.gz
 git pull
 dc up -d --build                          # applies M008, then starts the app
 dc exec api node dist/cli.js db:status    # all migrations applied, M008 included
