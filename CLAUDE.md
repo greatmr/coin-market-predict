@@ -128,6 +128,11 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   streaming), with scope AND the user's current role; everything else answers 403
   `BEARER_NOT_ALLOWED`. Their browser origins are `API_TOKEN_CORS_ORIGINS` (never credentials), not
   the dashboard's `CORS_ORIGINS`. Never put a write, export, admin or MCP route on the allowlist.
+- **Research delta and bulk** (`ResearchService`, `research-cursor.ts`, `docs/adr/0019-research-api-delta.md`,
+  M025): `GET /api/observations/changes` (opaque snapshot-xmin cursor over `research_change`, a log
+  written only by insert-only triggers; items replace a series from an offset) and
+  `GET /api/research/paths` (each item exactly `/path`), both `@BearerBulk`. A table that feeds a
+  path needs a change-log trigger, or the delta silently misses its changes. Never a rule input.
 - **Dashboard** (`front/`, `docs/adr/0006-react-dashboard.md`): React 19 + strict TypeScript + Vite +
   React Router, its own package and container (`front/Dockerfile`: nginx serves the build and
   proxies `/api`, `/mcp`, `/healthz` to the `api` container). The NestJS app is API-only; another

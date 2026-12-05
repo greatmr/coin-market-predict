@@ -61,7 +61,14 @@ describe('configuration', () => {
       c.API_TOKEN_FAILED_AUTH_PER_MIN,
       c.API_TOKEN_MAX_STREAMS,
       c.API_TOKEN_REQUIRE_HTTPS,
-    ]).toEqual([90, 120, 20, 4, true]);
+      c.API_TOKEN_MAX_BULK,
+      c.RESEARCH_MAX_RESPONSE_BYTES,
+      c.RESEARCH_CHANGES_RETENTION_HOURS,
+    ]).toEqual([90, 600, 20, 4, true, 2, 10 * 1024 * 1024, 6]);
+    // The per-token limit stays an operator setting (ADR-0019).
+    expect(
+      loadConfig({ ...base, API_TOKEN_RATE_LIMIT_PER_MIN: '120' }).API_TOKEN_RATE_LIMIT_PER_MIN,
+    ).toBe(120);
     expect(
       loadConfig({
         ...base,

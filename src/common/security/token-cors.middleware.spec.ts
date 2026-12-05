@@ -43,7 +43,8 @@ describe('token CORS', () => {
       'access-control-allow-origin': 'http://localhost:8765',
       'access-control-allow-methods': 'GET, HEAD, OPTIONS',
       'access-control-allow-headers': 'Authorization, Content-Type, If-None-Match',
-      'access-control-expose-headers': 'ETag, X-Next-Cursor, Retry-After, X-Request-Id',
+      'access-control-expose-headers':
+        'ETag, X-Next-Cursor, Retry-After, X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset',
       'access-control-max-age': '600',
     });
     expect(r.headers['access-control-allow-credentials']).toBeUndefined();

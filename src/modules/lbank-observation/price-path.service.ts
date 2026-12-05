@@ -27,6 +27,7 @@ import type { Bar } from './observation-rules.js';
 import { MINUTE_MS, type ObservationStatus } from './observation.constants.js';
 import {
   type CandleColumns,
+  type LineAnchor,
   type PathWindow,
   type QuoteGap,
   type QuotePoint,
@@ -44,6 +45,7 @@ import {
   quoteGaps,
   spotGaps,
   spotLine,
+  spotLineLength,
 } from './price-path.js';
 import { type TimeToHigh, timeToHigh } from './time-to-high.js';
 
@@ -167,13 +169,34 @@ export interface PricePathView {
   futures: FuturesPathView;
 }
 
+/**
+ * One item of the Research API delta (`GET /api/observations/changes`): the stored values exactly as
+ * `path()` serves them, and each changed series as a tail that replaces the client's copy from index
+ * `from` on (null: that series did not change, keep it). Reasons, gaps, milestones and the candles'
+ * minute range are in the whole path only.
+ */
+export interface PathChange {
+  observationId: string;
+  sig: string;
+  now: string;
+  window: { start: string; end: string } | null;
+  windowOpen: boolean;
+  available: { from: string; to: string } | null;
+  from: { spot: number | null; futures: number | null; candles: number | null };
+  spot: Omit<
+    SpotPathView,
+    'available' | 'reason' | 'drawFrom' | 'drawBasis' | 'gaps' | 'milestones'
+  >;
+  futures: Omit<FuturesPathView, 'available' | 'reason' | 'gaps' | 'minuteRange' | 'milestones'>;
+}
+
 export interface UnchangedPath {
   observationId: string;
   sig: string;
   unchanged: true;
 }
 
-interface PathRow {
+export interface PathRow {
   id: string;
   status: ObservationStatus;
   rules_version: string;
@@ -226,7 +249,8 @@ interface PathRow {
   tm_checked: Date | null;
 }
 
-const ROW_SQL = `
+/** One path row per observation (the same columns, in the same order, for one id or many). */
+const rowSql = (where: string) => `
   SELECT o.id, o.status, o.rules_version, o.pair_id, o.pair_symbol,
          o.observation_start, o.observation_end, o.data_through, o.gaps,
          o.minutes_present, o.minutes_traded, o.minutes_missing,
@@ -255,7 +279,9 @@ const ROW_SQL = `
     LEFT JOIN lbank_futures_observation f ON f.observation_id = o.id
     LEFT JOIN lbank_futures_reference r ON r.futures_observation_id = f.id AND r.kind = 'ENTRY'
     LEFT JOIN lbank_futures_candle_sync cs ON cs.contract = f.contract
-   WHERE o.id = $1 AND o.provider_id = $2`;
+   WHERE ${where}`;
+const ROW_SQL = rowSql('o.id = $1 AND o.provider_id = $2');
+const ROWS_SQL = rowSql('o.id = ANY($1::uuid[]) AND o.provider_id = $2');
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 const plain = (v: string | null) => (v === null ? null : new D(v).toFixed());
@@ -289,6 +315,302 @@ export class PricePathService {
   ): Promise<PricePathView | UnchangedPath | null> {
     const [r] = (await this.db.query(ROW_SQL, [id, this.cfg.DATA_SOURCE])) as PathRow[];
     if (!r) return null;
+    return this.build(r, now, unless, have);
+  }
+
+  /** The path rows of these observations (this provider's only), by id. */
+  async rows(ids: readonly string[]): Promise<Map<string, PathRow>> {
+    if (!ids.length) return new Map();
+    const rows = (await this.db.query(ROWS_SQL, [ids, this.cfg.DATA_SOURCE])) as PathRow[];
+    return new Map(rows.map((r) => [r.id, r]));
+  }
+
+  /** The `sig` each observation's path has now (the same value `path()` returns), by id. */
+  async signatures(ids: readonly string[]): Promise<Map<string, string>> {
+    const rows = await this.rows(ids);
+    return new Map([...rows].map(([id, r]) => [id, pathSignature(r)]));
+  }
+
+  /**
+   * Whole paths of several observations (Research API bulk read), each exactly what `path()` returns
+   * for it at the same `now`, in the order given. Stops before the serialized size would pass
+   * `maxBytes` (at least one path is always returned); the rest are `remaining`, in order. Unknown
+   * ids are `missing`.
+   */
+  async paths(
+    ids: readonly string[],
+    now: Date,
+    opts: { maxBytes: number; concurrency: number },
+  ): Promise<{ items: PricePathView[]; bytes: number; missing: string[]; remaining: string[] }> {
+    const rows = await this.rows(ids);
+    const missing = ids.filter((id) => !rows.has(id));
+    const queue = ids.filter((id) => rows.has(id));
+    const items: PricePathView[] = [];
+    let bytes = 0;
+    let next = 0;
+    // Built a few at a time, kept in order; building stops once the size budget is used.
+    while (next < queue.length) {
+      const batch = queue.slice(next, next + Math.max(1, opts.concurrency));
+      const built = await Promise.all(
+        batch.map((id) => this.build(rows.get(id)!, now) as Promise<PricePathView>),
+      );
+      for (const p of built) {
+        const size = Buffer.byteLength(JSON.stringify(p));
+        if (items.length && bytes + size > opts.maxBytes)
+          return { items, bytes, missing, remaining: queue.slice(next) };
+        items.push(p);
+        bytes += size;
+        next++;
+      }
+    }
+    return { items, bytes, missing, remaining: [] };
+  }
+
+  /**
+   * A delta item (docs/adr/0019-research-api-delta.md): the observation's stored values as `path()`
+   * gives them, and each changed series from its first changed point on. `since` per series: the
+   * earliest instant (UTC ms) whose data may differ from what the client holds, -Infinity for all of
+   * it, null when that series did not change. The tail restarts at a point whose value does not
+   * depend on the points before it, so it equals the same points of the whole path; `from` is its
+   * index (minute for the Spot line and the candles, observation for the quotes). A series that has
+   * no path any more is `null` with `from` 0.
+   */
+  async change(
+    r: PathRow,
+    since: { spotMs: number | null; futuresMs: number | null; candlesMs: number | null },
+    now: Date,
+  ): Promise<PathChange> {
+    const nowMs = now.getTime();
+    const w: PathWindow | null =
+      r.observation_start && r.observation_end
+        ? { startMs: r.observation_start.getTime(), endMs: r.observation_end.getTime() }
+        : null;
+    const windowOpen = !!w && nowMs < w.endMs;
+    const { view: sv, ref: sref } = this.spotView(r, w);
+    const fv = this.futuresView(r, w);
+    const futuresPath = !futuresNoPath(r, w, fv.quote) && w && r.f_contract ? w : null;
+
+    const spot = await this.spotTail(r, w, sref, since.spotMs);
+    const quotes =
+      since.futuresMs === null
+        ? null
+        : futuresPath
+          ? await this.quoteTail(r.f_contract!, futuresPath, fv.ref, fv.through, since.futuresMs)
+          : { from: 0, points: null };
+    const candles =
+      since.candlesMs === null
+        ? null
+        : futuresPath
+          ? await this.candleTail(r.f_contract!, futuresPath, r, since.candlesMs)
+          : { from: 0, candles: null };
+
+    let available: PricePathView['available'] = null;
+    if (w) {
+      const through = Math.max(
+        w.startMs,
+        r.data_through?.getTime() ?? w.startMs,
+        fv.through ? fv.through.getTime() : w.startMs,
+      );
+      const to = windowOpen ? Math.min(w.endMs, through) : w.endMs;
+      available = { from: new Date(w.startMs).toISOString(), to: new Date(to).toISOString() };
+    }
+    const {
+      available: _sa,
+      reason: _sr,
+      drawFrom: _df,
+      drawBasis: _db,
+      gaps: _sg,
+      milestones: _sm,
+      line: _sl,
+      ...spotValues
+    } = sv;
+    const {
+      available: _fa,
+      reason: _fr,
+      gaps: _fg,
+      minuteRange: _mr,
+      milestones: _fm,
+      points: _fp,
+      candles: _fc,
+      candleReason: _cr,
+      ...futuresValues
+    } = fv.view;
+    const candleThrough = candleReadThrough(
+      r.c_through && r.c_from
+        ? { fromMs: r.c_from.getTime(), untilMs: r.c_through.getTime() }
+        : null,
+      w?.startMs ?? 0,
+    );
+    return {
+      observationId: r.id,
+      sig: pathSignature(r),
+      now: now.toISOString(),
+      window: w
+        ? { start: new Date(w.startMs).toISOString(), end: new Date(w.endMs).toISOString() }
+        : null,
+      windowOpen,
+      available,
+      from: {
+        spot: spot?.from ?? null,
+        futures: quotes?.from ?? null,
+        candles: candles?.from ?? null,
+      },
+      spot: { ...spotValues, line: spot?.line ?? null },
+      futures: {
+        ...futuresValues,
+        points: quotes?.points ?? null,
+        candles: candles?.candles ?? null,
+        candleReason: !futuresPath
+          ? null
+          : r.c_error === 'UNSUPPORTED'
+            ? 'UNSUPPORTED'
+            : candleThrough === null
+              ? 'NOT_READ_YET'
+              : null,
+      },
+    };
+  }
+
+  /** The Spot line from its first changed minute, restarted where no earlier minute matters. */
+  private async spotTail(
+    r: PathRow,
+    w: PathWindow | null,
+    ref: Marker | null,
+    sinceMs: number | null,
+  ): Promise<{ from: number; line: SpotLine | null } | null> {
+    if (sinceMs === null) return null;
+    if (!w || r.pair_id === null) return { from: 0, line: null };
+    const throughMs = r.data_through?.getTime() ?? null;
+    const m0 = floorMin(w.startMs);
+    const length = spotLineLength(w, throughMs);
+    const f = Number.isFinite(sinceMs) ? Math.max(m0, floorMin(sinceMs)) : m0;
+    if ((f - m0) / MINUTE_MS >= length)
+      return {
+        from: length,
+        line: { m0, kinds: '', prices: [], tradeTimes: [], highs: [], lows: [] },
+      };
+    const loadTo = throughMs === null ? m0 : Math.min(throughMs, ceilMin(w.endMs));
+    // Without a reference the anchor is the first traded minute: read the line whole.
+    let anchor: LineAnchor | null = ref
+      ? { fromMinuteMs: floorMin(Date.parse(ref.at)), basis: 'REFERENCE_MINUTE' }
+      : null;
+    const seed = !anchor
+      ? m0
+      : f > anchor.fromMinuteMs
+        ? await this.tailSeed(r.pair_id, anchor.fromMinuteMs, f)
+        : f;
+    const bars = loadTo > seed ? await this.candles.loadBars(r.pair_id, seed, loadTo) : [];
+    if (!ref) anchor = lineAnchor(w, null, bars);
+    const lastVerified =
+      anchor && throughMs !== null
+        ? await this.lastVerified(
+            r.pair_id,
+            Math.max(anchor.fromMinuteMs, seed),
+            Math.min(throughMs, floorMin(w.endMs)),
+          )
+        : new Map<number, { timeMs: number; price: string }>();
+    const line = spotLine(
+      { window: w, dataThroughMs: throughMs, anchor, bars, lastVerified },
+      seed,
+    );
+    return { from: (seed - m0) / MINUTE_MS, line };
+  }
+
+  /**
+   * Where a Spot tail that must cover minute `f` (after the anchor) can start: the last traded minute
+   * before it (its price is its own: a verified trade or the candle close, never the minute before),
+   * else the anchor minute. Only a quiet minute repeats the price before it.
+   */
+  private async tailSeed(pairId: number, anchorMs: number, f: number): Promise<number> {
+    const [x] = (await this.db.query(
+      `SELECT (extract(epoch FROM max(open_time)) * 1000)::bigint::text AS ms
+         FROM lbank_spot_candle
+        WHERE pair_id = $1 AND open_time >= $2 AND open_time < $3 AND volume > 0`,
+      [pairId, new Date(anchorMs), new Date(f)],
+    )) as Array<{ ms: string | null }>;
+    return x?.ms ? Number(x.ms) : anchorMs;
+  }
+
+  /** The observed quotes received at or after `sinceMs`, and how many come before them. */
+  private async quoteTail(
+    contract: string,
+    w: PathWindow,
+    ref: { at: string; sentAt: string; price: string; source: string; pollId: string } | null,
+    through: Date | null,
+    sinceMs: number,
+  ): Promise<{ from: number; points: NonNullable<FuturesPathView['points']> }> {
+    if (through === null) return { from: 0, points: quoteColumns([], w.startMs) };
+    const from = Number.isFinite(sinceMs) ? Math.max(w.startMs, sinceMs) : w.startMs;
+    const tail = await this.quoteSamples(contract, w, through, from);
+    const [before] = (await this.db.query(
+      `SELECT count(*)::int AS n, coalesce(bool_or(q.id::text = $6), false) AS has_ref
+         FROM lbank_futures_poll q
+         JOIN lbank_futures_sample s ON s.poll_id = q.id AND s.contract = $1
+        WHERE q.ok AND q.request_started_at >= $2 AND q.fetched_at < $3 AND s.last_price > 0
+          AND q.fetched_at <= $4 AND q.fetched_at < $5`,
+      [
+        contract,
+        new Date(w.startMs),
+        new Date(w.endMs),
+        through,
+        new Date(from),
+        ref?.pollId ?? '',
+      ],
+    )) as Array<{ n: number; has_ref: boolean }>;
+    // The ENTRY reference is a point of its own unless its request is among the samples (mergeQuotes).
+    const apart = !!ref && !before!.has_ref && !tail.some((x) => x.poll === ref.pollId);
+    const refT = ref ? Date.parse(ref.at) : 0;
+    const points = mergeQuotes(
+      tail,
+      apart && refT >= from
+        ? {
+            t: refT,
+            s: Date.parse(ref!.sentAt),
+            p: ref!.price,
+            src: ref!.source as QuoteSource,
+            poll: ref!.pollId,
+          }
+        : null,
+    );
+    return {
+      from: before!.n + (apart && refT < from ? 1 : 0),
+      points: quoteColumns(points, w.startMs),
+    };
+  }
+
+  /** The Futures 1-minute candle columns from their first changed minute on. */
+  private async candleTail(
+    contract: string,
+    w: PathWindow,
+    r: PathRow,
+    sinceMs: number,
+  ): Promise<{ from: number; candles: CandleColumns | null }> {
+    const through = candleReadThrough(
+      r.c_through && r.c_from
+        ? { fromMs: r.c_from.getTime(), untilMs: r.c_through.getTime() }
+        : null,
+      w.startMs,
+    );
+    if (through === null) return { from: 0, candles: null };
+    const first = ceilMin(w.startMs);
+    const until = Math.max(first, Math.min(floorMin(w.endMs), floorMin(through)));
+    const length = (until - first) / MINUTE_MS;
+    const f = Number.isFinite(sinceMs) ? Math.max(first, floorMin(sinceMs)) : first;
+    if (f >= until)
+      return { from: length, candles: { m0: first, kinds: '', highs: [], lows: [], closes: [] } };
+    const bars = await this.futuresCandles.load(contract, f, until);
+    return {
+      from: (f - first) / MINUTE_MS,
+      candles: { ...candleColumns(bars, f, until), m0: first },
+    };
+  }
+
+  private async build(
+    r: PathRow,
+    now: Date,
+    unless?: string,
+    have?: string,
+  ): Promise<PricePathView | UnchangedPath> {
     const sig = pathSignature(r);
     if (unless && unless === sig) return { observationId: r.id, sig, unchanged: true };
     const nowMs = now.getTime();
@@ -352,7 +674,8 @@ export class PricePathService {
     };
   }
 
-  private async spot(r: PathRow, w: PathWindow | null, nowMs: number): Promise<SpotPathView> {
+  /** The Spot view's stored values (one row, no series read): markers, status, coverage. */
+  private spotView(r: PathRow, w: PathWindow | null): { view: SpotPathView; ref: Marker | null } {
     const startMs = w?.startMs ?? null;
     const marker = (price: string | null, at: Date | null) =>
       price !== null && at && startMs !== null
@@ -408,6 +731,11 @@ export class PricePathService {
       },
       milestones: unavailable('SPOT_VERIFIED_TRADES', `REFERENCE_${r.reference_status}`),
     };
+    return { view, ref };
+  }
+
+  private async spot(r: PathRow, w: PathWindow | null, nowMs: number): Promise<SpotPathView> {
+    const { view, ref } = this.spotView(r, w);
     const noSpot = (reason: string) => ({
       ...view,
       reason,
@@ -565,7 +893,8 @@ export class PricePathService {
     return out;
   }
 
-  private async futures(r: PathRow, w: PathWindow | null, nowMs: number): Promise<FuturesPathView> {
+  /** The Futures view's stored values (one row, no series read): markers, status, data-through. */
+  private futuresView(r: PathRow, w: PathWindow | null) {
     const quote = r.f_rules_version === FUTURES_QUOTE_RULES_VERSION;
     const startMs = w?.startMs ?? null;
     const marker = (price: string | null, at: Date | null) =>
@@ -618,48 +947,58 @@ export class PricePathService {
       candleReason: null,
       milestones: unavailable('FUTURES_OBSERVED_QUOTES', 'NO_REFERENCE'),
     };
+    return { view, ref, quote, through, closed };
+  }
+
+  /**
+   * The rule's own eligible observed quotes (FuturesQuoteService.windowValuesSql) of the window up to
+   * the stored data-through, so the series and the stored values rest on the same observations; with
+   * `fromMs`, only those received at or after it.
+   */
+  private async quoteSamples(
+    contract: string,
+    w: PathWindow,
+    through: Date,
+    fromMs?: number,
+  ): Promise<QuotePoint[]> {
+    const rows = (await this.db.query(
+      `SELECT q.id::text AS poll, q.trigger, q.request_started_at AS sent, q.fetched_at AS received,
+              s.last_price::text AS price
+         FROM lbank_futures_poll q
+         JOIN lbank_futures_sample s ON s.poll_id = q.id AND s.contract = $1
+        WHERE q.ok AND q.request_started_at >= $2 AND q.fetched_at < $3 AND s.last_price > 0
+          AND q.fetched_at <= $4 AND ($5::timestamptz IS NULL OR q.fetched_at >= $5)
+        ORDER BY q.fetched_at, q.request_started_at, q.id`,
+      [
+        contract,
+        new Date(w.startMs),
+        new Date(w.endMs),
+        through,
+        fromMs === undefined ? null : new Date(fromMs),
+      ],
+    )) as Array<{ poll: string; trigger: QuoteSource; sent: Date; received: Date; price: string }>;
+    return rows.map((x) => ({
+      t: x.received.getTime(),
+      s: x.sent.getTime(),
+      p: new D(x.price).toFixed(),
+      src: x.trigger,
+      poll: x.poll,
+    }));
+  }
+
+  private async futures(r: PathRow, w: PathWindow | null, nowMs: number): Promise<FuturesPathView> {
+    const { view, ref, quote, through, closed } = this.futuresView(r, w);
     const R = FUTURES_PATH_REASON;
     const no = (reason: string) => ({
       ...view,
       reason,
       milestones: unavailable('FUTURES_OBSERVED_QUOTES', reason),
     });
-    if (!r.f_status) return no(R.noRow);
-    if (!w) return no(R.startPending);
-    if (!quote) return no(R.oldMethod);
-    if (r.f_status === 'NO_CONTRACT' || r.f_mapping_status === 'NONE') return no(R.noContract);
-    if (r.f_status === 'MAPPING_AMBIGUOUS') return no(R.mappingAmbiguous);
-    if (r.f_status === 'MAPPING_UNKNOWN') return no(R.mappingUnknown);
-    if (r.f_mapping_status !== 'OK' || !r.f_contract) return no(R.mappingPending);
-    const samples =
-      through === null
-        ? []
-        : ((await this.db.query(
-            // The rule's own eligibility (FuturesQuoteService.windowValuesSql), up to the stored
-            // data-through so the series and the stored values rest on the same observations.
-            `SELECT q.id::text AS poll, q.trigger, q.request_started_at AS sent, q.fetched_at AS received,
-                    s.last_price::text AS price
-               FROM lbank_futures_poll q
-               JOIN lbank_futures_sample s ON s.poll_id = q.id AND s.contract = $1
-              WHERE q.ok AND q.request_started_at >= $2 AND q.fetched_at < $3 AND s.last_price > 0
-                AND q.fetched_at <= $4
-              ORDER BY q.fetched_at, q.request_started_at, q.id`,
-            [r.f_contract, new Date(w.startMs), new Date(w.endMs), through],
-          )) as Array<{
-            poll: string;
-            trigger: QuoteSource;
-            sent: Date;
-            received: Date;
-            price: string;
-          }>);
+    const reason = futuresNoPath(r, w, quote);
+    if (reason || !w || !r.f_contract) return no(reason ?? R.mappingPending);
+    const samples = through === null ? [] : await this.quoteSamples(r.f_contract, w, through);
     const points = mergeQuotes(
-      samples.map((x) => ({
-        t: x.received.getTime(),
-        s: x.sent.getTime(),
-        p: new D(x.price).toFixed(),
-        src: x.trigger,
-        poll: x.poll,
-      })),
+      samples,
       ref
         ? {
             t: Date.parse(ref.at),
@@ -723,6 +1062,19 @@ export class PricePathService {
       candleReason: r.c_error === 'UNSUPPORTED' ? 'UNSUPPORTED' : null,
     };
   }
+}
+
+/** Why a Futures row has no observed-quote path (docs § 8a), or null when it has one. */
+function futuresNoPath(r: PathRow, w: PathWindow | null, quote: boolean): string | null {
+  const R = FUTURES_PATH_REASON;
+  if (!r.f_status) return R.noRow;
+  if (!w) return R.startPending;
+  if (!quote) return R.oldMethod;
+  if (r.f_status === 'NO_CONTRACT' || r.f_mapping_status === 'NONE') return R.noContract;
+  if (r.f_status === 'MAPPING_AMBIGUOUS') return R.mappingAmbiguous;
+  if (r.f_status === 'MAPPING_UNKNOWN') return R.mappingUnknown;
+  if (r.f_mapping_status !== 'OK' || !r.f_contract) return R.mappingPending;
+  return null;
 }
 
 /** Every eligible Futures observation of a view as points (absolute receipt and send times). */

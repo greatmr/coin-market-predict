@@ -12,18 +12,36 @@ export class FixedWindowLimiter {
     private readonly windowMs = 60_000,
   ) {}
 
-  /** Count a hit. Refused hits are not counted (a blocked client cannot extend its own wait). */
+  /**
+   * Count a hit. Refused hits are not counted (a blocked client cannot extend its own wait). An
+   * allowed hit also says how many are left in this window and in how many seconds it ends.
+   */
   hit(
     key: string,
     now = Date.now(),
-  ): { allowed: true } | { allowed: false; retryAfterSec: number } {
+  ):
+    | { allowed: true; limit: number; remaining: number; resetSec: number }
+    | { allowed: false; retryAfterSec: number } {
     const res = this.peek(key, now);
     if (!res.allowed) return res;
-    const w = this.windows.get(key);
+    let w = this.windows.get(key);
     if (w && now - w.start < this.windowMs) w.count++;
-    else this.windows.set(key, { start: now, count: 1 });
+    else {
+      w = { start: now, count: 1 };
+      this.windows.set(key, w);
+    }
     this.sweep(now);
-    return { allowed: true };
+    return {
+      allowed: true,
+      limit: this.limit,
+      remaining: Math.max(0, this.limit - w.count),
+      resetSec: Math.max(1, Math.ceil((w.start + this.windowMs - now) / 1000)),
+    };
+  }
+
+  /** The most hits a key may make in one window. */
+  get max(): number {
+    return this.limit;
   }
 
   /** Whether a hit would be allowed now, without counting it. */

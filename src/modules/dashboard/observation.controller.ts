@@ -4,7 +4,7 @@ import type { Response } from 'express';
 import { ErrorCodes } from '../../common/dto/error-codes.js';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 
-import { AllowBearer, RequirePermission } from '../auth/auth.guard.js';
+import { AllowBearer, BearerBulk, RequirePermission } from '../auth/auth.guard.js';
 import {
   exportFilterText,
   observationWorkbook,
@@ -13,9 +13,12 @@ import {
 import { ObservationReadService } from '../lbank-observation/observation-read.service.js';
 import { ObservationService } from '../lbank-observation/observation.service.js';
 import { PricePathService } from '../lbank-observation/price-path.service.js';
+import { ResearchService } from '../lbank-observation/research.service.js';
 
 import { UuidSchema } from './dto/common.dto.js';
 import {
+  type ObservationChangesQueryDto,
+  ObservationChangesQuerySchema,
   type ObservationExportCoinsQueryDto,
   ObservationExportCoinsQuerySchema,
   type ObservationExportQueryDto,
@@ -48,12 +51,32 @@ export class ObservationController {
     private readonly read: ObservationReadService,
     private readonly job: ObservationService,
     private readonly paths: PricePathService,
+    private readonly research: ResearchService,
   ) {}
 
+  /**
+   * Each row also carries `pathSig`: the `sig` its `/path` has now, so a client can skip the paths
+   * it already holds (docs/adr/0019-research-api-delta.md).
+   */
   @AllowBearer()
   @Get()
-  list(@Query(new ZodValidationPipe(ObservationListQuerySchema)) q: ObservationListQueryDto) {
-    return this.read.list({ ...q, search: q.search || undefined });
+  async list(@Query(new ZodValidationPipe(ObservationListQuerySchema)) q: ObservationListQueryDto) {
+    const res = await this.read.list({ ...q, search: q.search || undefined });
+    const sigs = await this.paths.signatures(res.rows.map((r) => r.id));
+    return { ...res, rows: res.rows.map((r) => ({ ...r, pathSig: sigs.get(r.id) ?? null })) };
+  }
+
+  /**
+   * Research API delta (docs/adr/0019-research-api-delta.md): the observations whose stored Spot or
+   * Futures data changed after the cursor, each with its changed series from the first changed point
+   * on. Without `since`: `full: true` and the cursor to start from after loading everything.
+   */
+  @BearerBulk()
+  @Get('changes')
+  changes(
+    @Query(new ZodValidationPipe(ObservationChangesQuerySchema)) q: ObservationChangesQueryDto,
+  ) {
+    return this.research.changes(q.since, q.limit);
   }
 
   /** Final-only statistics (with denominators) for the same filters, the cutover and the last run. */

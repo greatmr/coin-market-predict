@@ -22,6 +22,7 @@ import { ForwardController } from './forward.controller.js';
 import { LbankController } from './lbank.controller.js';
 import { ObservationController } from './observation.controller.js';
 import { PipelineController } from './pipeline.controller.js';
+import { ResearchController } from './research.controller.js';
 import { ReviewsController } from './reviews.controller.js';
 import { ScanController } from './scan.controller.js';
 import { TelegramAccessController } from './telegram-access.controller.js';
@@ -61,6 +62,7 @@ import { UsersController } from './users.controller.js';
     TelegramAccessController,
     ForwardController,
     ObservationController,
+    ResearchController,
     AgentController,
     ChatController,
   ],

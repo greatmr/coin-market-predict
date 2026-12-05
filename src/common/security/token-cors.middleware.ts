@@ -3,7 +3,8 @@ import type { NextFunction, Request, Response } from 'express';
 export const TOKEN_CORS = {
   methods: 'GET, HEAD, OPTIONS',
   allowHeaders: 'Authorization, Content-Type, If-None-Match',
-  exposeHeaders: 'ETag, X-Next-Cursor, Retry-After, X-Request-Id',
+  exposeHeaders:
+    'ETag, X-Next-Cursor, Retry-After, X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset',
   maxAgeSec: 600,
 } as const;
 

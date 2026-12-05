@@ -242,12 +242,29 @@ const schema = z
       ),
     /** Longest lifetime a new token may ask for, in days (the default is 30, or this when shorter). */
     API_TOKEN_MAX_DAYS: z.coerce.number().int().min(1).max(365).default(90),
-    /** Requests per token per minute; beyond it 429 with Retry-After. */
-    API_TOKEN_RATE_LIMIT_PER_MIN: z.coerce.number().int().min(1).max(10_000).default(120),
+    /**
+     * Requests per token per minute; beyond it 429 with Retry-After (ADR-0019: 600, was 120). A
+     * bulk read counts once; its cost is bounded by API_TOKEN_MAX_BULK and RESEARCH_MAX_RESPONSE_BYTES.
+     */
+    API_TOKEN_RATE_LIMIT_PER_MIN: z.coerce.number().int().min(1).max(10_000).default(600),
     /** Failed Bearer authentications per client IP per minute; beyond it 429 with Retry-After. */
     API_TOKEN_FAILED_AUTH_PER_MIN: z.coerce.number().int().min(1).max(1_000).default(20),
     /** Streaming (bulk) responses one token may have open at once. */
     API_TOKEN_MAX_STREAMS: z.coerce.number().int().min(1).max(64).default(4),
+    /** Bulk reads (research paths, observation changes) one token may have in progress at once. */
+    API_TOKEN_MAX_BULK: z.coerce.number().int().min(1).max(16).default(2),
+    /** Serialized size above which a bulk read stops and answers with the rest to fetch next. */
+    RESEARCH_MAX_RESPONSE_BYTES: z.coerce
+      .number()
+      .int()
+      .min(65_536)
+      .max(64 * 1024 * 1024)
+      .default(10 * 1024 * 1024),
+    /**
+     * Hours the research change log keeps its rows (ADR-0019). A changes cursor older than that is
+     * answered with a reset (CURSOR_EXPIRED: load everything again).
+     */
+    RESEARCH_CHANGES_RETENTION_HOURS: z.coerce.number().int().min(1).max(168).default(6),
     /** Refuse Bearer tokens on plain HTTP (behind the proxy: X-Forwarded-Proto, with TRUST_PROXY). */
     API_TOKEN_REQUIRE_HTTPS: bool.default(true),
     /** Password for the bootstrap owner created on an empty database (default "owner", must be changed at first sign-in). */

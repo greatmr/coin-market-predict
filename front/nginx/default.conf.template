@@ -57,6 +57,10 @@ server {
         gzip on;
         gzip_proxied any;
         gzip_types application/json application/x-ndjson;
+        # ADR-0019: a full 168 h price path is ~685 KB of JSON; level 5 sends ~116 KB (level 1: ~144 KB).
+        gzip_comp_level 5;
+        gzip_min_length 1024;
+        gzip_vary on;
         proxy_read_timeout 300s;
         send_timeout 300s;
     }
@@ -76,6 +80,10 @@ server {
         gzip on;
         gzip_proxied any;
         gzip_types application/json application/x-ndjson;
+        # ADR-0019: a full 168 h price path is ~685 KB of JSON; level 5 sends ~116 KB (level 1: ~144 KB).
+        gzip_comp_level 5;
+        gzip_min_length 1024;
+        gzip_vary on;
         proxy_read_timeout 300s;
         send_timeout 300s;
     }

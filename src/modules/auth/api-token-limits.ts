@@ -13,16 +13,22 @@ export class ApiTokenLimits {
   readonly failedAuth: FixedWindowLimiter;
   /** Open streaming responses per token. */
   readonly streams: ConcurrencyLimiter;
+  /** Bulk reads in progress per token. */
+  readonly bulk: ConcurrencyLimiter;
 
   constructor(
     @Inject(APP_CONFIG)
     cfg: Pick<
       AppConfig,
-      'API_TOKEN_RATE_LIMIT_PER_MIN' | 'API_TOKEN_FAILED_AUTH_PER_MIN' | 'API_TOKEN_MAX_STREAMS'
+      | 'API_TOKEN_RATE_LIMIT_PER_MIN'
+      | 'API_TOKEN_FAILED_AUTH_PER_MIN'
+      | 'API_TOKEN_MAX_STREAMS'
+      | 'API_TOKEN_MAX_BULK'
     >,
   ) {
     this.perToken = new FixedWindowLimiter(cfg.API_TOKEN_RATE_LIMIT_PER_MIN);
     this.failedAuth = new FixedWindowLimiter(cfg.API_TOKEN_FAILED_AUTH_PER_MIN);
     this.streams = new ConcurrencyLimiter(cfg.API_TOKEN_MAX_STREAMS);
+    this.bulk = new ConcurrencyLimiter(cfg.API_TOKEN_MAX_BULK);
   }
 }

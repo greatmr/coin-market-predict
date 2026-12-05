@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { type DataSource, In, IsNull } from 'typeorm';
 
@@ -58,6 +58,7 @@ import {
   type ReferenceStatus,
   SPOT_LOOKBACK_MS,
 } from './observation.constants.js';
+import { ResearchService } from './research.service.js';
 import {
   type Allowance,
   SPOT_CYCLE_MAX_MS,
@@ -191,6 +192,7 @@ export class ObservationUpdateService {
     private readonly evidence: ListingEvidenceService,
     private readonly providers: ProviderService,
     private readonly health: SourceHealthService,
+    @Optional() private readonly research?: ResearchService,
   ) {}
 
   /**
@@ -396,6 +398,10 @@ export class ObservationUpdateService {
           });
         report.pruned = pruned.deleted;
         report.archivedDays = pruned.archivedDays;
+        // The Research API's change log keeps only its retention window (ADR-0019).
+        await this.research?.prune().catch((err: unknown) => {
+          report.notes.push(`research change log retention failed: ${redact(err).slice(0, 200)}`);
+        });
       }
       await this.cadenceAfter(providerId, report, startedMs);
       report.fetchedNewData = report.pairs.stored > 0 || report.trades.minutesChecked > 0;

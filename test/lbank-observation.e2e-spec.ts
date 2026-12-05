@@ -65,10 +65,12 @@ import { ObservationService } from '../src/modules/lbank-observation/observation
 import { pricePathAudit } from '../src/modules/lbank-observation/price-path-audit.js';
 import { prefixHash } from '../src/modules/lbank-observation/price-path.js';
 import {
+  type PathChange,
   PricePathService,
   type PricePathView,
   futuresPointsOf,
 } from '../src/modules/lbank-observation/price-path.service.js';
+import { ResearchService } from '../src/modules/lbank-observation/research.service.js';
 import {
   BUDGET_RESERVE_PER_MINUTE,
   cycleAllowance,
@@ -4591,6 +4593,315 @@ describe('price path for the Chart view (docs § 8a)', () => {
     expect(bad.problems.map((x) => x.problems.join(' '))).toContainEqual(
       expect.stringMatching(/outside their LBank minute's traded-price candle/),
     );
+  });
+
+  // ── Research API (docs/adr/0019-research-api-delta.md) ──────────────────────────────────────
+  const research = () => app.get(ResearchService);
+  const countIn = (s: string, chars: string) => [...s].filter((c) => chars.includes(c)).length;
+  /** A client's copy with one delta item applied: each changed series replaced from `from` on. */
+  function applyChange(held: PricePathView, c: PathChange): PricePathView {
+    const splice = <T>(a: readonly T[], keep: number, b: readonly T[]) => [
+      ...a.slice(0, keep),
+      ...b,
+    ];
+    let line = held.spot.line;
+    if (c.from.spot !== null) {
+      const b = c.spot.line;
+      if (!b) line = null;
+      else {
+        const a = line ?? { m0: b.m0, kinds: '', prices: [], tradeTimes: [], highs: [], lows: [] };
+        // The client must hold every minute before the restart point.
+        expect(a.kinds.length).toBeGreaterThanOrEqual(c.from.spot);
+        const head = a.kinds.slice(0, c.from.spot);
+        const n = countIn(head, 'VCQ');
+        line = {
+          m0: b.m0,
+          kinds: head + b.kinds,
+          prices: splice(a.prices, n, b.prices),
+          tradeTimes: splice(a.tradeTimes, countIn(head, 'V'), b.tradeTimes),
+          highs: splice(a.highs, n, b.highs),
+          lows: splice(a.lows, n, b.lows),
+        };
+      }
+    }
+    let points = held.futures.points;
+    if (c.from.futures !== null) {
+      const b = c.futures.points;
+      if (!b) points = null;
+      else {
+        const a = points ?? { t: [], lag: [], p: [], src: '' };
+        const k = c.from.futures;
+        expect(a.t.length).toBeGreaterThanOrEqual(k);
+        points = {
+          t: splice(a.t, k, b.t),
+          lag: splice(a.lag, k, b.lag),
+          p: splice(a.p, k, b.p),
+          src: a.src.slice(0, k) + b.src,
+        };
+      }
+    }
+    let candles = held.futures.candles;
+    if (c.from.candles !== null) {
+      const b = c.futures.candles;
+      if (!b) candles = null;
+      else {
+        const a = candles ?? { m0: b.m0, kinds: '', highs: [], lows: [], closes: [] };
+        expect(a.kinds.length).toBeGreaterThanOrEqual(c.from.candles);
+        const head = a.kinds.slice(0, c.from.candles);
+        const n = countIn(head, 'TZ');
+        candles = {
+          m0: b.m0,
+          kinds: head + b.kinds,
+          highs: splice(a.highs, n, b.highs),
+          lows: splice(a.lows, n, b.lows),
+          closes: splice(a.closes, n, b.closes),
+        };
+      }
+    }
+    return {
+      ...held,
+      sig: c.sig,
+      window: c.window,
+      windowOpen: c.windowOpen,
+      available: c.available,
+      spot: { ...held.spot, ...c.spot, line },
+      futures: { ...held.futures, ...c.futures, points, candles },
+    };
+  }
+  /** The whole path with the parts a delta does not carry (reasons, gaps, milestones) taken from it. */
+  const asHeld = (held: PricePathView, fresh: PricePathView): PricePathView => ({
+    ...held,
+    now: fresh.now,
+    delta: fresh.delta,
+    spot: {
+      ...held.spot,
+      available: fresh.spot.available,
+      reason: fresh.spot.reason,
+      drawFrom: fresh.spot.drawFrom,
+      drawBasis: fresh.spot.drawBasis,
+      gaps: fresh.spot.gaps,
+      milestones: fresh.spot.milestones,
+    },
+    futures: {
+      ...held.futures,
+      available: fresh.futures.available,
+      reason: fresh.futures.reason,
+      gaps: fresh.futures.gaps,
+      minuteRange: fresh.futures.minuteRange,
+      milestones: fresh.futures.milestones,
+    },
+  });
+
+  it('Research delta: a client that applies every changes page holds exactly the whole paths, through new minutes, quotes, candles, a filled gap and late trade checks; paged, idempotent, never ahead of a cursor', async () => {
+    const collector = () => app.get(FuturesCandleService);
+    const runCandles = async (msAt: number) => {
+      at(msAt);
+      collector().clock = { now: () => new Date(lbank.nowMs) };
+      return collector().tick();
+    };
+    await setCutover();
+    await futuresList('2030-01-01T20:00:00Z');
+    const S = t('2030-01-02T00:15:32.457Z').getTime();
+    const sm = floorMin(S);
+    minute('abc_usdt', sm, [
+      [10_000, '7'],
+      [40_123, '1.01', '3'],
+      [50_000, '1.02'],
+    ]);
+    minute('abc_usdt', sm + MIN, [
+      [5_000, '1.05'],
+      [50_000, '0.98'],
+    ]);
+    minute('abc_usdt', sm + 2 * MIN, [[20_000, '1.08']]);
+    lbank.quiet.set('abc_usdt', [[sm + 3 * MIN, sm + 4 * MIN]]);
+    // 00:20 is not served at first (a Spot gap), filled later by the sweep's gap retry.
+    lbank.gaps.set('abc_usdt', [[sm + 5 * MIN, sm + 6 * MIN]]);
+    minute('abc_usdt', sm + 6 * MIN, [[30_000, '1.2']]);
+    lbank.futuresPath.set('ABCUSDT', [
+      { atMs: S - 30_000, price: '1.020', turnover: '100' },
+      { atMs: S + 90_000, price: '1.03', turnover: '101' },
+      { atMs: S + 150_000, price: '0.995', turnover: '102' },
+      { atMs: S + 330_000, price: '1.04', turnover: '103' },
+    ]);
+    lbank.futuresLatencyMs = 400;
+    lbank.candleBars.set(
+      'ABCUSDT',
+      new Map<number, [string, string, string, string, string]>([
+        [sm + MIN, ['1.02', '1.08', '1.01', '1.03', '5']],
+        [sm + 2 * MIN, ['1.03', '1.03', '0.97', '0.99', '4']],
+        [sm + 4 * MIN, ['0.99', '1.1', '0.99', '1.0', '3']],
+      ]),
+    );
+
+    // The client starts: no cursor → load everything, then use this cursor.
+    const start = await research().changes(undefined, 500, new Date(S));
+    expect(start).toMatchObject({ full: true, reset: 'NO_CURSOR', items: [], hasMore: false });
+    let cursor = start.nextCursor;
+
+    // Two events of one coin (2 and 3 stars): the same pair and contract, each its own path.
+    await intake(row(1, 'abc', 2, '2030-01-02T00:07:00.078Z', { price: new D('1.003') }), {
+      scanCommitAt: '2030-01-02T00:15:32.457Z',
+    });
+    await intake(row(1, 'abc', 3, '2030-01-02T00:07:00.078Z', { price: new D('1.003') }), {
+      scanCommitAt: '2030-01-02T00:15:32.457Z',
+    });
+    const ids = [(await obsOf(1, 2)).id, (await obsOf(1, 3)).id].sort();
+    const held = new Map<string, PricePathView>();
+    const loaded = await research().bulk({ ids, limit: 50 }, new Date(S + 200));
+    for (const p of loaded.items) held.set(p.observationId, p);
+    expect([...held.keys()].sort()).toEqual(ids);
+
+    /** One refresh: every page (one item per page), applied; then each copy equals its whole path. */
+    const rewrites: Array<{ id: string; series: string; from: number; held: number }> = [];
+    async function refresh(nowMs: number) {
+      let pages = 0;
+      for (let more = true; more; pages++) {
+        const p = await research().changes(cursor, 1, new Date(nowMs));
+        expect(p.full).toBe(false);
+        expect(p.removed).toEqual([]);
+        expect(p.items.length).toBeLessThanOrEqual(1);
+        for (const c of p.items) {
+          const h = held.get(c.observationId)!;
+          const lens = {
+            spot: h.spot.line?.kinds.length ?? 0,
+            futures: h.futures.points?.t.length ?? 0,
+            candles: h.futures.candles?.kinds.length ?? 0,
+          };
+          for (const k of ['spot', 'futures', 'candles'] as const)
+            if (c.from[k] !== null && c.from[k]! < lens[k])
+              rewrites.push({ id: c.observationId, series: k, from: c.from[k]!, held: lens[k] });
+          const next = applyChange(h, c);
+          // Idempotent: the same item applied twice changes nothing more (a replacement, not an append).
+          expect(applyChange(next, c)).toEqual(next);
+          held.set(c.observationId, next);
+        }
+        cursor = p.nextCursor;
+        more = p.hasMore;
+      }
+      for (const id of ids) {
+        const fresh = await pathOf(id, nowMs);
+        expect(asHeld(held.get(id)!, fresh)).toEqual(fresh);
+      }
+      return pages;
+    }
+
+    await publish(S + 10, 1, 2);
+    await publish(S + 10, 1, 3);
+    await refresh(S + 1_000);
+    await tick(sm + MIN + 300);
+    await minuteCycle('2030-01-02T00:16:07Z');
+    // Both events changed: two pages of one item each, then the last (empty) page.
+    expect(await refresh(t('2030-01-02T00:16:10Z').getTime())).toBeGreaterThanOrEqual(2);
+    await tick(sm + 2 * MIN + 5_000);
+    await minuteCycle('2030-01-02T00:17:07Z');
+    await refresh(t('2030-01-02T00:17:10Z').getTime());
+    await tick(sm + 3 * MIN + 5_000);
+    await minuteCycle('2030-01-02T00:18:07Z');
+    await refresh(t('2030-01-02T00:18:10Z').getTime());
+    // 00:18 is quiet: its point repeats 00:17's verified 1.08, not its candle's 1. A tail starting
+    // there would be wrong; it restarts at the last traded minute instead.
+    await minuteCycle('2030-01-02T00:19:07Z');
+    await refresh(t('2030-01-02T00:19:10Z').getTime());
+    expect(held.get(ids[0]!)!.spot.line!.kinds.slice(2, 4)).toBe('VQ');
+    expect(held.get(ids[0]!)!.spot.line!.prices.slice(2, 4)).toEqual(['1.08', '1.08']);
+    await runCandles(sm + 5 * MIN + 40_000);
+    await refresh(t('2030-01-02T00:20:50Z').getTime());
+    // 00:21's trades cannot be read: a candle close (C) for now, below the data-through later.
+    lbank.tradesDown.add('abc_usdt');
+    await tick(sm + 5 * MIN + 30_000);
+    await minuteCycle('2030-01-02T00:21:07Z');
+    await minuteCycle('2030-01-02T00:22:07Z');
+    const before = held.get(ids[0]!)!;
+    await refresh(t('2030-01-02T00:22:10Z').getTime());
+    const mid = held.get(ids[0]!)!;
+    expect(mid.spot.line!.kinds[5]).toBe('M'); // 00:20 not served yet
+    expect(mid.spot.line!.kinds.length).toBeGreaterThan(before.spot.line!.kinds.length);
+
+    // The sweep: the gap is filled and the unread trades are read, both below the data-through.
+    lbank.gaps.delete('abc_usdt');
+    lbank.tradesDown.clear();
+    rewrites.length = 0;
+    await runJob('2030-01-02T00:40:07Z');
+    await runCandles(t('2030-01-02T00:40:40Z').getTime());
+    await tick(t('2030-01-02T00:40:45Z').getTime());
+    await refresh(t('2030-01-02T00:40:50Z').getTime());
+    const after = held.get(ids[0]!)!;
+    expect(after.spot.line!.kinds[5]).not.toBe('M');
+    // The filled minute came as a tail that restarts inside what the client held: a rewrite, not an append.
+    expect(rewrites.some((r) => r.series === 'spot' && r.from <= 5)).toBe(true);
+
+    // Nothing changed since: no item, the cursor stays usable.
+    const quiet = await research().changes(
+      cursor,
+      500,
+      new Date(t('2030-01-02T00:40:55Z').getTime()),
+    );
+    expect(quiet).toMatchObject({ full: false, items: [], hasMore: false });
+
+    // A malformed cursor is refused; one older than the retention horizon asks for a full load.
+    await expect(research().changes('bm90LWEtY3Vyc29y', 10)).rejects.toMatchObject({ status: 400 });
+    await db.query(`UPDATE research_change SET logged_at = now() - interval '7 days'`);
+    expect(await research().prune()).toBeGreaterThan(0);
+    // The first cursor predates pruned rows: it could miss changes, so it is answered with a reset.
+    expect(await research().changes(start.nextCursor, 10)).toMatchObject({
+      full: true,
+      reset: 'CURSOR_EXPIRED',
+      items: [],
+    });
+    // The current cursor is newer than every pruned row: it loses nothing and stays valid.
+    expect(await research().changes(cursor, 10)).toMatchObject({ full: false, items: [] });
+  });
+
+  it('Research bulk: each item is exactly the single /path at the same instant; pages by crawl time cover every event once; the size cap leaves the rest to fetch', async () => {
+    const { id, now } = await recordScenario();
+    await intake(row(2, 'def', 2, '2030-01-02T01:07:00.078Z'), {
+      scanCommitAt: '2030-01-02T01:15:00.000Z',
+    });
+    const id2 = (await obsOf(2)).id;
+    const at0 = new Date(now);
+    const b = await research().bulk(
+      { ids: [id2, id, '00000000-0000-4000-8000-000000000000'], limit: 50 },
+      at0,
+    );
+    expect(b.items.map((x) => x.observationId)).toEqual([id2, id]);
+    expect(b.missing).toEqual(['00000000-0000-4000-8000-000000000000']);
+    expect(b).toMatchObject({ remaining: [], hasMore: false, nextCursor: null });
+    for (const item of b.items) expect(item).toEqual(await paths().path(item.observationId, at0));
+    // The list's pathSig is the path's sig.
+    const sigs = await paths().signatures([id, id2]);
+    expect(sigs.get(id)).toBe(b.items[1]!.sig);
+    expect(sigs.get(id2)).toBe(b.items[0]!.sig);
+
+    // Pages of one: every event once, in crawl-time order, then no cursor.
+    const seen: string[] = [];
+    let after: string | undefined;
+    for (let i = 0; i < 5; i++) {
+      const p = await research().bulk({ after, limit: 1 }, at0);
+      seen.push(...p.items.map((x) => x.observationId));
+      if (!p.nextCursor) break;
+      after = p.nextCursor;
+    }
+    expect(seen).toEqual([id, id2]);
+    await expect(research().bulk({ after: 'bm9wZQ', limit: 1 })).rejects.toMatchObject({
+      status: 400,
+    });
+
+    // A cap smaller than one path: one path per response, the rest named in order.
+    const c = cfg();
+    const max = c.RESEARCH_MAX_RESPONSE_BYTES;
+    c.RESEARCH_MAX_RESPONSE_BYTES = 1;
+    try {
+      const capped = await research().bulk({ ids: [id, id2], limit: 50 }, at0);
+      expect(capped.items.map((x) => x.observationId)).toEqual([id]);
+      expect(capped).toMatchObject({ remaining: [id2], hasMore: true });
+      const paged = await research().bulk({ limit: 50 }, at0);
+      expect(paged.items).toHaveLength(1);
+      expect(paged.nextCursor).not.toBeNull();
+      const rest = await research().bulk({ after: paged.nextCursor!, limit: 50 }, at0);
+      expect(rest.items.map((x) => x.observationId)).toEqual([id2]);
+    } finally {
+      c.RESEARCH_MAX_RESPONSE_BYTES = max;
+    }
   });
 });
 

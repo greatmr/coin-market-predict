@@ -105,7 +105,13 @@ export interface SpotLineInput {
   lastVerified: ReadonlyMap<number, { timeMs: number; price: string }>;
 }
 
-export function spotLine(i: SpotLineInput): SpotLine {
+/**
+ * The line, or with `fromMs` only its minutes from that one on (`m0` stays the window's first
+ * minute). A tail equals the same minutes of the whole line when `fromMs` is a minute whose price
+ * does not depend on the one before it: not after the anchor, a traded minute, or a missing one
+ * (see `tailSeed` in price-path.service.ts).
+ */
+export function spotLine(i: SpotLineInput, fromMs?: number): SpotLine {
   const { window: w } = i;
   const m0 = floorMin(w.startMs);
   const until = Math.min(floorMin(w.endMs), i.dataThroughMs ?? m0);
@@ -116,7 +122,8 @@ export function spotLine(i: SpotLineInput): SpotLine {
   const highs: string[] = [];
   const lows: string[] = [];
   let prev: string | null = null;
-  for (let m = m0; m + MINUTE_MS <= until; m += MINUTE_MS) {
+  const first = fromMs === undefined ? m0 : Math.max(m0, floorMin(fromMs));
+  for (let m = first; m + MINUTE_MS <= until; m += MINUTE_MS) {
     const b = barAt.get(m);
     if (!b) {
       kinds += MINUTE_KIND.missing;
@@ -264,6 +271,13 @@ export function candleColumns(
     out.closes.push(b.close.toFixed());
   }
   return out;
+}
+
+/** Minutes in a Spot line of this window up to this data-through (the length of `kinds`). */
+export function spotLineLength(w: PathWindow, dataThroughMs: number | null): number {
+  const m0 = floorMin(w.startMs);
+  const until = Math.min(floorMin(w.endMs), dataThroughMs ?? m0);
+  return until > m0 ? Math.floor((until - m0) / MINUTE_MS) : 0;
 }
 
 /** The candle columns after the first `minutes` minutes (what an open chart appends). */

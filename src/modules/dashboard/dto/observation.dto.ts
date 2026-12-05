@@ -137,3 +137,31 @@ export const TopRiseHistoryQuerySchema = z.object({
   asOf: z.coerce.date().optional(),
 });
 export type TopRiseHistoryQueryDto = z.infer<typeof TopRiseHistoryQuerySchema>;
+
+/** An opaque Research API cursor (base64url; its content is checked by the service). */
+const ResearchCursorSchema = z.string().regex(/^[A-Za-z0-9_-]{1,512}$/, 'not a cursor');
+
+/**
+ * `GET /api/observations/changes` (docs/adr/0019-research-api-delta.md): without `since`, the
+ * answer says to load everything and gives the cursor to start from.
+ */
+export const ObservationChangesQuerySchema = z.object({
+  since: ResearchCursorSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(2000).default(500),
+});
+export type ObservationChangesQueryDto = z.infer<typeof ObservationChangesQuerySchema>;
+
+/** `GET /api/research/paths`: `ids` (comma list, at most 50) or pages by (crawl time, id). */
+export const ResearchPathsQuerySchema = z
+  .object({
+    ids: z
+      .string()
+      .max(50 * 37)
+      .transform((v) => [...new Set(v.split(',').map((x) => x.trim().toLowerCase()))])
+      .pipe(z.array(z.string().uuid()).min(1).max(50))
+      .optional(),
+    after: ResearchCursorSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(50).default(50),
+  })
+  .refine((q) => !(q.ids && q.after), { message: 'use ids or after, not both' });
+export type ResearchPathsQueryDto = z.infer<typeof ResearchPathsQuerySchema>;

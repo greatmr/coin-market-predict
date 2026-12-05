@@ -45,6 +45,10 @@ import { ObsIntakeRun } from '../modules/lbank-observation/entities/obs-intake-r
 import { ObsRun } from '../modules/lbank-observation/entities/obs-run.entity.js';
 import { ObservationResult } from '../modules/lbank-observation/entities/observation-result.entity.js';
 import { Observation } from '../modules/lbank-observation/entities/observation.entity.js';
+import {
+  ResearchChange,
+  ResearchChangeHorizon,
+} from '../modules/lbank-observation/entities/research-change.entity.js';
 import { ObsRulesChange } from '../modules/lbank-observation/entities/rules-change.entity.js';
 import { SpotCandle } from '../modules/lbank-observation/entities/spot-candle.entity.js';
 import { SpotIndicativeQuote } from '../modules/lbank-observation/entities/spot-indicative-quote.entity.js';
@@ -127,6 +131,8 @@ export const ENTITIES = [
   FuturesSample,
   FuturesCandle,
   FuturesCandleSync,
+  ResearchChange,
+  ResearchChangeHorizon,
   FuturesReference,
   FuturesBook,
   SpotPriceRequest,

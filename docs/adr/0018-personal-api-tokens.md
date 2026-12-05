@@ -112,3 +112,9 @@ an outside client) was already rejected.
 - The route exists in production only after this change is deployed; an older server answers the
   client with 403 `BEARER_NOT_ALLOWED` (or 404).
 
+## Addendum (2026-12-05): delta, bulk and a 600 / min budget
+
+The 120 requests per token per minute made a full load of about 1,500 paths take about 36 min.
+[ADR-0019](0019-research-api-delta.md) adds a delta route and a bulk route, gzip for the JSON, and
+`X-RateLimit-*` headers. It raises the default to 600 / min and caps bulk / delta concurrency at 2
+per token. The failed-auth throttle, the single 401 and the GET-only allowlist are unchanged.

@@ -4,7 +4,13 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ApiTokenLimits } from './api-token-limits.js';
 import type { ApiTokenService, TokenAuthResult } from './api-token.service.js';
-import { AllowBearer, AuthGuard, BearerStream, RequirePermission } from './auth.guard.js';
+import {
+  AllowBearer,
+  AuthGuard,
+  BearerBulk,
+  BearerStream,
+  RequirePermission,
+} from './auth.guard.js';
 import type { AuthService } from './auth.service.js';
 import type { AppUser } from './entities/app-user.entity.js';
 
@@ -12,6 +18,7 @@ class Routes {
   @AllowBearer() list() {}
   @AllowBearer() @RequirePermission('exports:read') exportish() {}
   @BearerStream() stream() {}
+  @BearerBulk() bulk() {}
   plain() {}
 }
 
@@ -19,7 +26,13 @@ const owner = { id: 'u1', role: 'owner', isActive: true, mustChangePassword: fal
 const GOOD = 'good-token';
 
 function setup(
-  cfg: { requireHttps?: boolean; perMin?: number; failedPerMin?: number; streams?: number } = {},
+  cfg: {
+    requireHttps?: boolean;
+    perMin?: number;
+    failedPerMin?: number;
+    streams?: number;
+    bulk?: number;
+  } = {},
 ) {
   const recorded: Array<[string, Record<string, unknown>]> = [];
   const authenticate = vi.fn(async (raw: string): Promise<TokenAuthResult> =>
@@ -35,6 +48,7 @@ function setup(
     API_TOKEN_RATE_LIMIT_PER_MIN: cfg.perMin ?? 120,
     API_TOKEN_FAILED_AUTH_PER_MIN: cfg.failedPerMin ?? 20,
     API_TOKEN_MAX_STREAMS: cfg.streams ?? 4,
+    API_TOKEN_MAX_BULK: cfg.bulk ?? 2,
   });
   const userForToken = vi.fn(async () => ({ user: owner, sessionId: 's1' }));
   const guard = new AuthGuard(
@@ -165,6 +179,49 @@ describe('auth guard: personal API tokens (Bearer)', () => {
       'rate_limited',
       expect.objectContaining({ reason: 'per_token' }),
     ]);
+  });
+
+  it('states the per-token budget on every Bearer response: limit, remaining, reset (also on 429)', async () => {
+    const s = setup({ perMin: 3 });
+    const a = s.run('list');
+    await a.result;
+    expect(a.headers).toMatchObject({
+      'X-RateLimit-Limit': '3',
+      'X-RateLimit-Remaining': '2',
+      'X-RateLimit-Reset': '60',
+    });
+    await s.run('list').result;
+    const c = s.run('list');
+    await c.result;
+    expect(c.headers['X-RateLimit-Remaining']).toBe('0');
+    const d = s.run('list');
+    await expect(d.result).rejects.toMatchObject({ status: 429 });
+    expect(d.headers).toMatchObject({ 'X-RateLimit-Limit': '3', 'X-RateLimit-Remaining': '0' });
+    expect(Number(d.headers['X-RateLimit-Reset'])).toBe(Number(d.headers['Retry-After']));
+    // A refused token gets no budget headers (no hint about a token it cannot use).
+    const bad = s.run('list', { auth: 'Bearer nope', ip: '198.51.100.7' });
+    await expect(bad.result).rejects.toMatchObject({ status: 401 });
+    expect(bad.headers['X-RateLimit-Limit']).toBeUndefined();
+  });
+
+  it('caps bulk reads in progress per token, frees a slot on close, and counts each once', async () => {
+    const s = setup({ bulk: 1, perMin: 10 });
+    const a = s.run('bulk');
+    await a.result;
+    const b = s.run('bulk');
+    await expect(b.result).rejects.toMatchObject({ status: 429 });
+    expect(b.headers['Retry-After']).toBe('2');
+    expect(s.recorded.at(-1)).toEqual([
+      'rate_limited',
+      expect.objectContaining({ reason: 'bulk' }),
+    ]);
+    // Plain Bearer routes are not bulk reads.
+    await expect(s.run('list').result).resolves.toBe(true);
+    a.close();
+    const c = s.run('bulk');
+    await expect(c.result).resolves.toBe(true);
+    // a, b (refused after counting), list, c: four requests counted, one each.
+    expect(c.headers['X-RateLimit-Remaining']).toBe('6');
   });
 
   it('caps open streaming responses per token and frees a slot when one closes', async () => {

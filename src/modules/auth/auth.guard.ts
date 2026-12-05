@@ -33,6 +33,7 @@ const PERMISSION_KEY = 'auth:permission';
 const PASSWORD_CHANGE_KEY = 'auth:allow-password-change';
 const BEARER_KEY = 'auth:allow-bearer';
 const BEARER_STREAM_KEY = 'auth:bearer-stream';
+const BEARER_BULK_KEY = 'auth:bearer-bulk';
 
 /** Reachable without signing in (sign-in and sign-out only). */
 export const Public = () => SetMetadata(PUBLIC_KEY, true);
@@ -48,6 +49,14 @@ export const AllowBearer = () => SetMetadata(BEARER_KEY, true);
 /** A Bearer route whose response streams (bulk data): limited to API_TOKEN_MAX_STREAMS open per token. */
 export const BearerStream = () =>
   applyDecorators(SetMetadata(BEARER_KEY, true), SetMetadata(BEARER_STREAM_KEY, true));
+
+/**
+ * A Bearer route that reads many observations in one request (docs/adr/0019-research-api-delta.md):
+ * at most API_TOKEN_MAX_BULK in progress per token, so one request counting once against the rate
+ * limit cannot multiply the server's work.
+ */
+export const BearerBulk = () =>
+  applyDecorators(SetMetadata(BEARER_KEY, true), SetMetadata(BEARER_BULK_KEY, true));
 
 export interface AuthContext {
   user: AppUser;
@@ -195,7 +204,25 @@ export class AuthGuard implements CanActivate {
         { tokenId: result.tokenId, userId: result.user.id, reason: 'per_token' },
         meta,
       );
+      res.setHeader('X-RateLimit-Limit', String(this.limits.perToken.max));
+      res.setHeader('X-RateLimit-Remaining', '0');
+      res.setHeader('X-RateLimit-Reset', String(rate.retryAfterSec));
       throw rateLimited(res, rate.retryAfterSec);
+    }
+    res.setHeader('X-RateLimit-Limit', String(rate.limit));
+    res.setHeader('X-RateLimit-Remaining', String(rate.remaining));
+    res.setHeader('X-RateLimit-Reset', String(rate.resetSec));
+    if (this.reflector.getAllAndOverride<boolean>(BEARER_BULK_KEY, targets)) {
+      const release = this.limits.bulk.acquire(result.tokenId);
+      if (!release) {
+        this.tokens.record(
+          'rate_limited',
+          { tokenId: result.tokenId, userId: result.user.id, reason: 'bulk' },
+          meta,
+        );
+        throw rateLimited(res, 2, 'Too many bulk reads in progress for this token.');
+      }
+      res.once('close', release);
     }
     if (this.reflector.getAllAndOverride<boolean>(BEARER_STREAM_KEY, targets)) {
       const release = this.limits.streams.acquire(result.tokenId);

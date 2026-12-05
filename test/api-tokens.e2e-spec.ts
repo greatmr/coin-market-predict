@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { AppModule } from '../src/app.module.js';
 import { RedactingLogger } from '../src/common/logging/redacting.logger.js';
 import { M024ApiTokens1793923200024 } from '../src/database/migrations/1793923200024-M024ApiTokens.js';
+import { M025ResearchChangeLog1793923200025 } from '../src/database/migrations/1793923200025-M025ResearchChangeLog.js';
 import { configureHttpApp } from '../src/http-app.js';
 import { hashToken } from '../src/modules/auth/api-token.js';
 import { ApiTokenService } from '../src/modules/auth/api-token.service.js';
@@ -221,6 +222,35 @@ describe('API token store', () => {
       await m.up(qr);
       expect(await qr.hasTable('api_token')).toBe(true);
       expect(await qr.hasTable('api_token_event')).toBe(true);
+    } finally {
+      await qr.rollbackTransaction();
+      await qr.release();
+    }
+  });
+
+  it('migrates M025 down and up again (inside a rolled-back transaction)', async () => {
+    const qr = ctx.db.createQueryRunner();
+    await qr.connect();
+    await qr.startTransaction();
+    const triggers = async () =>
+      Number(
+        (
+          (await qr.query(
+            `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE 'research_change%' AND NOT tgisinternal`,
+          )) as { n: number }[]
+        )[0]?.n,
+      );
+    try {
+      const m = new M025ResearchChangeLog1793923200025();
+      expect(await triggers()).toBeGreaterThan(0);
+      await m.down(qr);
+      expect(await qr.hasTable('research_change')).toBe(false);
+      expect(await qr.hasTable('research_change_horizon')).toBe(false);
+      expect(await triggers()).toBe(0);
+      await m.up(qr);
+      expect(await qr.hasTable('research_change')).toBe(true);
+      expect(await qr.hasTable('research_change_horizon')).toBe(true);
+      expect(await triggers()).toBeGreaterThan(0);
     } finally {
       await qr.rollbackTransaction();
       await qr.release();
@@ -512,6 +542,68 @@ describe('API tokens over HTTP', () => {
     const r = await call('GET', '/api/observations/version', { authorization: `Bearer ${token}` });
     expect(r.status).toBe(403);
     expect(r.json!.errors[0].code).toBe('BEARER_NOT_ALLOWED');
+  });
+
+  it('Research API over HTTP: changes and bulk paths with Bearer, budget headers, list ETag / 304; read-only', async () => {
+    const a = await newToken('research-a');
+    const auth = viaProxy('203.0.113.70', { authorization: `Bearer ${a.token}`, origin: LAB });
+    const start = await call('GET', '/api/observations/changes', auth);
+    expect(start.status).toBe(200);
+    expect(start.json!.data).toMatchObject({
+      full: true,
+      reset: 'NO_CURSOR',
+      items: [],
+      hasMore: false,
+    });
+    // The budget is stated on every Bearer response and readable cross-origin.
+    expect(start.headers.get('x-ratelimit-limit')).toBe('6');
+    expect(start.headers.get('x-ratelimit-remaining')).toBe('5');
+    expect(Number(start.headers.get('x-ratelimit-reset'))).toBeGreaterThan(0);
+    expect(start.headers.get('access-control-expose-headers')).toMatch(
+      /X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset/,
+    );
+    const next = await call(
+      'GET',
+      `/api/observations/changes?since=${start.json!.data.nextCursor}&limit=100`,
+      auth,
+    );
+    expect(next.status).toBe(200);
+    expect(next.json!.data).toMatchObject({ full: false, reset: null, items: [] });
+    expect(next.headers.get('x-ratelimit-remaining')).toBe('4');
+    const junk = await call('GET', '/api/observations/changes?since=bm90LWEtY3Vyc29y', auth);
+    expect(junk.status).toBe(400);
+    expect(junk.json!.errors[0].code).toBe('RESEARCH_CURSOR_INVALID');
+    const bulk = await call('GET', '/api/research/paths?limit=5', auth);
+    expect(bulk.status).toBe(200);
+    expect(bulk.json!.data).toMatchObject({ items: [], hasMore: false, nextCursor: null });
+    expect(typeof bulk.json!.data.changesCursor).toBe('string');
+    const both = await call(
+      'GET',
+      `/api/research/paths?ids=${'0'.repeat(8)}-0000-4000-8000-000000000000&after=abc`,
+      auth,
+    );
+    expect(both.status).toBe(400);
+    // The sixth request this minute is the last one allowed.
+    expect(both.headers.get('x-ratelimit-remaining')).toBe('1');
+
+    const b = await newToken('research-b');
+    const authB = viaProxy('203.0.113.71', { authorization: `Bearer ${b.token}` });
+    // Read-only: there is no write route under /api/research at all.
+    const write = await call('POST', '/api/research/paths', authB, {});
+    expect(write.status).toBe(404);
+    // The list answers with an ETag; the same list again with If-None-Match is 304, no body.
+    const l1 = await call('GET', '/api/observations?limit=5', authB);
+    expect(l1.status).toBe(200);
+    const etag = l1.headers.get('etag');
+    expect(etag).toMatch(/^W\/"/);
+    const l2 = await call('GET', '/api/observations?limit=5', {
+      ...authB,
+      'if-none-match': etag!,
+    });
+    expect(l2.status).toBe(304);
+    expect(l2.json).toBeNull();
+    // The dashboard's cookie reaches the same routes (data:read).
+    expect((await call('GET', '/api/research/paths?limit=1', { cookie })).status).toBe(200);
   });
 
   it('never wrote a token to the logs or the audit table', async () => {
