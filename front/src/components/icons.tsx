@@ -40,6 +40,15 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M15 6h5v5" />
     </>
   ),
+  // BTC / ETH context: a coin with a volume pulse line through it.
+  context: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M9.5 7.5v9" />
+      <path d="M9.5 8.5h3.2a1.9 1.9 0 0 1 0 3.8H9.5h3.7a1.9 1.9 0 0 1 0 3.8H9.5" />
+      <path d="M11.5 5.5v2M14 5.5v2M11.5 16.5v2M14 16.5v2" />
+    </>
+  ),
   data: (
     <>
       <ellipse cx="12" cy="6" rx="7" ry="3" />
