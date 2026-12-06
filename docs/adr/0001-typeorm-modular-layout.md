@@ -4,6 +4,7 @@
 structure of the Agentic-Fellowa back-end; existing data need not be preserved).
 
 ## Context
+
 The application used Prisma 7 with quoted CamelCase tables and camelCase columns, free-text status
 columns, and a flat `src/<area>/` layout in which strategy rules, I/O services and HTTP code sat
 side by side. The operator's standard backend (NestJS + TypeORM) organizes code as
@@ -13,6 +14,7 @@ snake_case tables, PostgreSQL enums, named constraints, declared foreign keys, r
 and a `{ data, errors }` response envelope.
 
 ## Decision
+
 1. **ORM**: TypeORM 0.3.31 with `@nestjs/typeorm` 12.0.2 (TypeORM 1.x requires Node ≥ 22.13; the
    project supports ≥ 22.12). One options builder, `database/typeorm-options.ts`, serves the
    application and the TypeORM CLI. `synchronize`, `migrationsRun` and `installExtensions` are
@@ -49,18 +51,20 @@ and a `{ data, errors }` response envelope.
    Unit specs live next to the code (`src/**/*.spec.ts`); database tests are `test/**/*.e2e-spec.ts`.
 
 ## Consequences
+
 - \+ The layout and database conventions match the operator's other backend; the database itself
   now enforces status values and references that the code previously enforced alone.
 - \+ Drift between entities and migrations is caught by a test instead of in production.
 - − Existing databases need a one-time cut-over: migrate, carry over provider / source health /
-  Telegram state, drop the Prisma tables (`scripts/db/2026-11-06-*.sql`, procedure in
-  [operator-guide § 9](../operator-guide.md#9-backup-restore-and-migrations)). Market data, scans
+  Telegram state, drop the Prisma tables (one-time `scripts/db/2026-11-06-*.sql`, done 2026-11-06 and removed
+  on 2026-12-06; see git history). Market data, scans
   and reviews are not migrated; the pipeline refills market data.
 - − API clients must read `body.data` (the dashboard does); MCP tools are unchanged.
 - − Adding an entity or migration means registering it in its list; migration commands compile
   first (about 2 s) so they never run a stale build.
 
 ## Alternatives rejected
+
 - **Keep Prisma**: does not match the standard layout or its migration and naming conventions.
 - **TypeORM 1.x**: requires Node ≥ 22.13.
 - **`synchronize` in development**: lets the schema drift from the reviewed migrations.

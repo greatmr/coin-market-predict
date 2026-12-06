@@ -33,7 +33,6 @@ Hourly cryptocurrency **screening for human review**, implementing the Two-Tier 
 - Architecture: [docs/architecture.md](docs/architecture.md); decisions: [TypeORM and the module layout](docs/adr/0001-typeorm-modular-layout.md), [the strategy module](docs/adr/0002-strategy-module-boundary.md), [dashboard users](docs/adr/0003-dashboard-users.md), [the forward-test module](docs/adr/0004-forward-test-module.md), [the coin agent and live chart](docs/adr/0005-coin-agent.md), [exchange listings and the coin's Average Return](docs/adr/0007-exchange-listings.md)
 - Data sources and the website collector: [docs/source-feasibility.md](docs/source-feasibility.md)
 - Field mapping and data gaps: [docs/tier1-input-mapping.md](docs/tier1-input-mapping.md)
-- Implementation plan, database preparation and recovery: [docs/implementation-plan.md](docs/implementation-plan.md)
 - Purpose, requirements, open decisions: [intend.md](intend.md)
 
 ## What is live vs synthetic
@@ -72,10 +71,6 @@ npm run cli -- config:check       # validates config; secrets shown as <set>/<no
 npm run front:install             # dashboard dependencies (front/)
 npm run front:typecheck           # strict TypeScript check of the dashboard
 ```
-
-A database created before 2026-11-06 still has the old Prisma tables: follow the one-time
-cut-over in [operator-guide § 9](docs/operator-guide.md#9-backup-restore-and-migrations) instead
-of only running `db:migrate`.
 
 ## Run
 

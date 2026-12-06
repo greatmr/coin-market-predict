@@ -12,11 +12,9 @@ designed edge cases hold), ranked with the weighted star ranking `weighted_star_
 | File                               | Content                                                                                                                                                                                                                                                                                                  |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tier1-review_queue.synthetic.csv` | Header + the first 3 queue rows (3★, 100 points) and every 2★ and 1★ row, in queue order: 85 → 85 lower bound (BADD, `YES/YES/N/A`) → 75 → 40 → 40 lower bound (ZBAS, `N/A/YES/YES`) → 60 → 60 lower bound (GAPD) → 25. Every 2-star row, the 40-point ones included, precedes every 1-star 60-point row |
-| `tier1-needs_review.synthetic.csv` | Header + 5 rows: ambiguous LBank tickers (AMB, both TWIN), an ambiguous (wrapped) class, a missing rank                                                                                                                                                                                                  |
-| `tier1-excluded.synthetic.csv`     | Header + 6 rows: rank 100 and 1201, 59-day listing age, no LBank pair, stablecoin, tokenized stock                                                                                                                                                                                                       |
 | `tier1-run_metadata.synthetic.csv` | The complete Run_Metadata sheet (batch status, field counts, counts, N/A reasons, LBank crawl, ranking version and queue-order rule, warnings)                                                                                                                                                           |
 
-A real export directory also contains `all_eligible.csv` and
+A real export directory also contains
 `manifest.json` (SHA-256 per file); see [the operator guide](../operator-guide.md#5-exports).
 Column order: the PDF's 28 mandatory columns first (p.17), then reasons, LBank details,
 `queue_order` with the ranking columns (`weighted_pass_points`, `score_complete`,

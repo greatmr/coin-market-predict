@@ -3,8 +3,7 @@
 Source: **"Two-Tier VMC Strategy — CoinMarketCap screening → TradingView technical review"**
 (LBank Spot developer handoff, 05 Nov 2026, 28 pages; `CMC_Volume_MarketCap_Data_Flow_EN_New.pdf`).
 Page references are written `(p.N)`. This document is the project's strategy specification; the
-input mapping is in [tier1-input-mapping.md](tier1-input-mapping.md) and the implementation plan
-in [implementation-plan.md](implementation-plan.md).
+input mapping is in [tier1-input-mapping.md](tier1-input-mapping.md).
 
 > Research and review tooling only. Nothing here places orders, sizes positions, predicts
 > prices or claims accuracy. A VMC result never forces an entry (p.27).

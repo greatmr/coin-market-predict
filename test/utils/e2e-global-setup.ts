@@ -8,8 +8,7 @@ import { testDbUrl } from './test-database.js';
 
 /**
  * Vitest globalSetup for the e2e project: create the dedicated test database if needed and apply
- * the committed migrations (never `synchronize`). A test database still holding the retired Prisma
- * schema is emptied first — only ever the test database (see `testDbUrl`).
+ * the committed migrations (never `synchronize`). Only ever the test database (see `testDbUrl`).
  */
 export default async function setup() {
   const url = testDbUrl();
@@ -29,14 +28,6 @@ export default async function setup() {
   const exists = await server.query('SELECT 1 FROM pg_database WHERE datname = $1', [name]);
   if (exists.rowCount === 0) await server.query(`CREATE DATABASE "${name.replace(/"/g, '')}"`);
   await server.end();
-
-  const db = new pg.Client({ connectionString: url });
-  await db.connect();
-  const legacy = await db.query(
-    "SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = '_prisma_migrations'",
-  );
-  if (legacy.rowCount) await db.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public');
-  await db.end();
 
   const dataSource = new DataSource({
     type: 'postgres',
