@@ -403,6 +403,22 @@ evidence around the signal. Rules, evidence and statuses: [lbank-spot-observatio
   Futures quotes. `observation:path-check` also reports whether every stored observed quote lies
   inside its minute's candle (the price-type guard).
 
+## 5c. BTC / ETH context
+
+CMC's hourly and daily BTC / ETH rows and the context events found on them
+([market-context.md](market-context.md), ADR-0020). Display and research only.
+
+- **BTC / ETH context** page (group Data): status line per series (last success, last error, rows
+  added in 24 h, STALE, gaps, backfill running), price / ratio chart, the hourly table with medians and
+  multiples for editable windows and levels, events, episodes, a per-day count and the daily table.
+- **Job**: `MARKET_CONTEXT_CRON` (`15 2,32 * * * *` UTC; hh:02 reads the closed hour, hh:32 retries),
+  `MARKET_CONTEXT_BACKFILL_PER_TICK` (20 history requests per run until full depth, ≈ 640 once),
+  `MARKET_CONTEXT_ENABLED` (pause). ≈ 1,500 CMC website requests a month after the backfill.
+- **Checks**: `context:status` (coverage, staleness, gaps, events, linked signals), `context:quality
+[--sample N]` (the data-quality report), `context:run [--backfill N] [--revisions]` (one run now).
+  STALE means the newest stored hour ended more than 2 h ago: look at `lastError` and the CMC
+  website client's circuit on _Runs & health_.
+
 ## 6. Command reference
 
 | Command                                          | Purpose                                                                                |
@@ -424,6 +440,9 @@ evidence around the signal. Rules, evidence and statuses: [lbank-spot-observatio
 | `forward:update`                                 | Run the daily High update now (normally automatic), then write its export              |
 | `forward:export`                                 | Write the forward-test CSVs and manifest                                               |
 | `storage:prune [--apply] [--vacuum]`             | One-time removal of earlier-policy rows (§ 9a); a dry run without `--apply`            |
+| `context:run [--backfill N] [--revisions]`       | BTC / ETH context: one run now (latest rows, backfill, events, signal links) (§ 5c)    |
+| `context:status`                                 | BTC / ETH context coverage, staleness, gaps, events and linked signals                 |
+| `context:quality [--sample N]`                   | BTC / ETH context data-quality report                                                  |
 
 ## 7. Troubleshooting
 

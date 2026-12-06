@@ -15,6 +15,7 @@ const Forward = lazy(() => import('./features/forward/Forward'));
 const Observation = lazy(() => import('./features/observation/Observation'));
 const Chat = lazy(() => import('./features/chat/Chat'));
 const Data = lazy(() => import('./features/data/Data'));
+const MarketContext = lazy(() => import('./features/context/MarketContext'));
 const Batches = lazy(() => import('./features/health/Batches'));
 const Access = lazy(() => import('./features/telegram/Access'));
 const Users = lazy(() => import('./features/users/Users'));
@@ -54,6 +55,7 @@ const ELEMENTS: Record<SectionKey, ReactNode> = {
   observation: <Observation />,
   forward: <Forward />,
   data: <Data />,
+  context: <MarketContext />,
   batches: <Batches />,
   access: <Access />,
   users: <Users />,

@@ -127,7 +127,8 @@ export class RetentionService {
       const [, deleted] = (await this.db.query(
         `DELETE FROM market_snapshot s WHERE s.provider_id = $1 AND s.slot_time < $2
            AND NOT EXISTS (SELECT 1 FROM forward_event e WHERE e.snapshot_id = s.id)
-           AND NOT EXISTS (SELECT 1 FROM lbank_obs_event o WHERE o.snapshot_id = s.id)`,
+           AND NOT EXISTS (SELECT 1 FROM lbank_obs_event o WHERE o.snapshot_id = s.id)
+           AND NOT EXISTS (SELECT 1 FROM asset a WHERE a.id = s.asset_id AND a.is_benchmark)`,
         [providerId, cutoff],
       )) as [unknown, number];
       report.deletedSnapshots = deleted;

@@ -18,6 +18,11 @@ import {
   TOP_RISE_STATUS_FILTERS,
   TOP_RISE_VENUES,
 } from '../../lbank-observation/top-rises.js';
+import {
+  CONTEXT_IDS,
+  CONTEXT_INTERVALS,
+  CONTEXT_KIND,
+} from '../../market-context/market-context.constants.js';
 
 const isoDateTime = z
   .string()
@@ -42,6 +47,11 @@ export type ObservationFilterDto = z.infer<typeof ObservationFilterSchema>;
 
 /** `GET /api/observations`. */
 export const ObservationListQuerySchema = ObservationFilterSchema.extend({
+  /**
+   * `market_context`: only the BTC / ETH context series (`ctx-btc`, `ctx-eth`) instead of the
+   * observations (docs/market-context.md § 6). Without it the list is the observations as before.
+   */
+  kind: z.enum([CONTEXT_KIND]).optional(),
   sort: z.enum(OBS_SORT_KEYS).default('detected'),
   dir: z.enum(['asc', 'desc']).default('desc'),
   limit: z.coerce.number().int().min(1).max(500).default(100),
@@ -110,6 +120,57 @@ export const ObservationPathQuerySchema = z.object({
 });
 export type ObservationPathQueryDto = z.infer<typeof ObservationPathQuerySchema>;
 
+/**
+ * `GET /api/observations/ctx-btc/path` (and ctx-eth; docs/market-context.md § 6): `unless` as above,
+ * plus the context's own parameters. An observation id is parsed with ObservationPathQuerySchema.
+ */
+export const ContextPathQuerySchema = z.object({
+  unless: z
+    .string()
+    .regex(/^[0-9a-f]{1,64}$/)
+    .optional(),
+  /** `1h` (default) or `1d` rows. */
+  interval: z.enum(CONTEXT_INTERVALS).default('1h'),
+  /** Only rows (and events) with `t` at or after this instant (ISO time or epoch ms). */
+  since: z
+    .union([
+      z
+        .string()
+        .regex(/^\d{10,14}$/)
+        .transform(Number),
+      z.string().datetime({ offset: true }),
+    ])
+    .transform((v) => new Date(v))
+    .refine((d) => Number.isFinite(d.getTime()), 'invalid time')
+    .optional(),
+  /**
+   * `table`: the dashboard tab's newest-first rows with the baselines of `windows` / `levels`;
+   * `events`: coverage, events and episodes only (no series).
+   */
+  view: z.enum(['table', 'events']).optional(),
+  windows: z
+    .string()
+    .regex(/^\d{1,3}(,\d{1,3}){0,7}$/)
+    .transform((v) => [...new Set(v.split(',').map(Number))].filter((n) => n >= 1 && n <= 365))
+    .pipe(z.array(z.number()).min(1))
+    .optional(),
+  levels: z
+    .string()
+    .regex(/^\d{1,3}(\.\d{1,4})?(,\d{1,3}(\.\d{1,4})?){0,5}$/)
+    .transform((v) => v.split(','))
+    .optional(),
+  limit: z.coerce.number().int().min(1).max(2000).default(200),
+  before: z
+    .string()
+    .datetime({ offset: true })
+    .transform((v) => new Date(v))
+    .optional(),
+});
+export type ContextPathQueryDto = z.infer<typeof ContextPathQuerySchema>;
+
+/** `:id` of `/api/observations/:id/path`: an observation id, or a context series id. */
+export const ObservationPathIdSchema = z.union([z.string().uuid(), z.enum(CONTEXT_IDS)]);
+
 /** `GET /api/observations/top-rises`: one venue's ranking for the Overview (docs § 8d). */
 export const TopRisesQuerySchema = z.object({
   venue: z.enum(TOP_RISE_VENUES).default('spot'),
@@ -147,6 +208,8 @@ const ResearchCursorSchema = z.string().regex(/^[A-Za-z0-9_-]{1,512}$/, 'not a c
  */
 export const ObservationChangesQuerySchema = z.object({
   since: ResearchCursorSchema.optional(),
+  /** `market_context`: also the BTC / ETH context rows and events written since the cursor. */
+  kinds: z.enum([CONTEXT_KIND]).optional(),
   limit: z.coerce.number().int().min(1).max(2000).default(500),
 });
 export type ObservationChangesQueryDto = z.infer<typeof ObservationChangesQuerySchema>;

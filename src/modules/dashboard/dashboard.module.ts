@@ -6,6 +6,7 @@ import { AuthGuard } from '../auth/auth.guard.js';
 import { AuthModule, OwnerBootstrap } from '../auth/auth.module.js';
 import { ForwardTestModule } from '../forward-test/forward-test.module.js';
 import { LbankObservationModule } from '../lbank-observation/lbank-observation.module.js';
+import { MarketContextModule } from '../market-context/market-context.module.js';
 import { PipelineModule } from '../pipeline/pipeline.module.js';
 import { ReadModelModule } from '../read-model/read-model.module.js';
 import { ReviewsModule } from '../reviews/reviews.module.js';
@@ -46,6 +47,7 @@ import { UsersController } from './users.controller.js';
     AuthModule,
     ForwardTestModule,
     LbankObservationModule,
+    MarketContextModule,
     AgentModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: AuthGuard }, OwnerBootstrap],

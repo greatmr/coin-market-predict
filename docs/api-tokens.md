@@ -25,6 +25,15 @@ envelope; an error carries a stable `code`.
 
 Every other route answers a Bearer request with 403 `BEARER_NOT_ALLOWED`.
 
+BTC / ETH market context ([market-context.md § 6](market-context.md#6-api-existing-routes-only),
+ADR-0020) rides on the same routes, with no new route:
+
+- `?kind=market_context` on the list;
+- `ctx-btc` / `ctx-eth` as the `:id` of `/path`;
+- a `context` block in `/version`;
+- `?kinds=market_context` on `/changes`;
+- `btcAtSignal`, `ethAtSignal` and `contextAtSignal` on every list row.
+
 ### Token endpoints (cookie session only, owner: `tokens:manage`)
 
 All three answer `Cache-Control: no-store`.

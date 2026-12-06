@@ -56,6 +56,7 @@ import { SpotPair } from '../modules/lbank-observation/entities/spot-pair.entity
 import { SpotPriceRequest } from '../modules/lbank-observation/entities/spot-price-request.entity.js';
 import { SpotTrade } from '../modules/lbank-observation/entities/spot-trade.entity.js';
 import { TradeMinute } from '../modules/lbank-observation/entities/trade-minute.entity.js';
+import { MARKET_CONTEXT_ENTITIES } from '../modules/market-context/entities/market-context.entity.js';
 import { JobLease } from '../modules/pipeline/entities/job-lease.entity.js';
 import { PipelineRun } from '../modules/pipeline/entities/pipeline-run.entity.js';
 import { PipelineStage } from '../modules/pipeline/entities/pipeline-stage.entity.js';
@@ -154,4 +155,6 @@ export const ENTITIES = [
   // Claude chat (docs/adr/0012-owner-chat.md)
   ChatConversation,
   ChatMessage,
+  // BTC / ETH market context (docs/adr/0020-market-context.md)
+  ...MARKET_CONTEXT_ENTITIES,
 ];

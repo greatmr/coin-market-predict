@@ -47,6 +47,10 @@ import {
   renderTimeToHighAudit,
   timeToHighAudit,
 } from './modules/lbank-observation/time-to-high-audit.js';
+import { contextQuality } from './modules/market-context/context-quality.js';
+import { ContextReadService } from './modules/market-context/context-read.service.js';
+import { CONTEXT_SYMBOLS } from './modules/market-context/market-context.constants.js';
+import { MarketContextService } from './modules/market-context/market-context.service.js';
 import { PipelineService } from './modules/pipeline/pipeline.service.js';
 import { ReadModelService } from './modules/read-model/read-model.service.js';
 import { isCmcIdProvider } from './modules/sources/cmc-id-providers.js';
@@ -104,6 +108,12 @@ const HELP = `Coins Predicts CLI — Two-Tier VMC strategy (docs/strategy-two-ti
                                every stored batch. From then on new star events go to the LBank
                                observation only; the legacy forward test takes none
   observation:status [--json]  Cutover, last run, final-only statistics, routing check
+  context:run [--backfill N] [--revisions]
+                               BTC / ETH market context: one run (newest CMC hour / day, N backfill
+                               requests, events, signal links) under its lease
+  context:status               BTC / ETH context coverage per series, last fetches, events per type
+  context:quality [--sample N] Data-quality report (gaps, nulls, revisions, listing vs hourly rows,
+                               daily reference check, table sizes, requests used)
   observation:update           Run the observation job now (evidence, LBank candles, results)
   observation:cadence [--from ISO] [--to ISO] [--at ISO] [--json]
                                Read-only: Spot runs (minute cycles, sweeps) and Futures polls in a
@@ -512,6 +522,49 @@ async function main() {
             process.exitCode = 1;
           } else throw err;
         }
+        break;
+      }
+      case 'context:run': {
+        const n = arg('--backfill');
+        const r = await ctx.get(MarketContextService).tick({
+          backfill: n === undefined ? undefined : Number(n),
+          revisions: process.argv.includes('--revisions') ? true : undefined,
+        });
+        out(r);
+        if ('skipped' in r || r.errors.length) process.exitCode = 1;
+        break;
+      }
+      case 'context:status': {
+        const read = ctx.get(ContextReadService);
+        const now = new Date();
+        const series: Record<string, unknown> = {};
+        for (const s of CONTEXT_SYMBOLS)
+          for (const i of ['1h', '1d'] as const) {
+            const c = await read.coverage(s, i, now);
+            series[`${s} ${i}`] = { ...c, gaps: c.gaps.length, lastGaps: c.gaps.slice(-5) };
+          }
+        out({
+          series,
+          events: await ctx.get(DataSource).query(
+            `SELECT symbol, type, source, count(*)::int AS n, max(period_start) AS latest
+               FROM market_context_event WHERE provider_id = $1 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`,
+            [cfg.DATA_SOURCE],
+          ),
+          signalsLinked: (
+            (await ctx
+              .get(DataSource)
+              .query(
+                `SELECT count(*)::int AS n FROM market_context_signal WHERE provider_id = $1`,
+                [cfg.DATA_SOURCE],
+              )) as Array<{ n: number }>
+          )[0]?.n,
+        });
+        break;
+      }
+      case 'context:quality': {
+        out(
+          await contextQuality(ctx.get(DataSource), cfg.DATA_SOURCE, Number(arg('--sample') ?? 20)),
+        );
         break;
       }
       case 'observation:status': {

@@ -103,6 +103,17 @@ Until it has run, hourly retention deletes no snapshot (`legacyPending` in the r
 metrics). `RETENTION_DETAIL_DAYS` (default 7) is the hourly window kept afterwards; check whether
 `.env.prod` sets it (by name only): an explicit 30 keeps about four times the snapshots.
 
+**BTC / ETH market context** (2026-12-06, [market-context.md](market-context.md),
+[ADR-0020](adr/0020-market-context.md)): migration **M026** adds six `market_context_*` tables and a
+trigger that refuses deleting BTC / ETH `market_snapshot` rows. It is applied at start by
+`RUN_MIGRATIONS=true`; take the backup first (`coins-pre-m026-$T.dump`).
+
+- **Job.** It starts by itself (`MARKET_CONTEXT_CRON`, hh:02 and hh:32 UTC).
+- **Backfill.** The full-depth backfill takes about 33 runs of 20 requests (≈ 17 h, ≈ 660 requests) on the shared CMC
+  website budget.
+- **Check.** `dc exec api node dist/cli.js context:status`.
+- **Pause.** `MARKET_CONTEXT_ENABLED=false` in `.env.prod`, then `dc up -d`.
+
 ## API on its own subdomain (optional)
 By default the dashboard and the API share `https://predict.jahantalab.com` (`web` proxies `/api`).
 To serve the API at `https://api-predict.jahantalab.com` instead (same site, so the session cookie

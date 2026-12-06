@@ -179,6 +179,16 @@ const schema = z
     LBANK_V3_REQUESTS_PER_MINUTE: z.coerce.number().int().min(1).max(600).default(120),
     LBANK_V3_MONTHLY_REQUEST_BUDGET: z.coerce.number().int().min(100).default(400_000),
     /**
+     * BTC / ETH market context (docs/market-context.md, ADR-0020): at hh:02 the newest closed CMC
+     * hour (and, after midnight, day) of both benchmarks from the website history route (50 requests
+     * a day with the 00:02 revision check, ≈ 1 500 a month on the shared CMC budget), plus up to
+     * MARKET_CONTEXT_BACKFILL_PER_TICK requests walking the history back until its start (≈ 640
+     * once). The hh:32 run only retries what hh:02 missed. Empty cron disables it.
+     */
+    MARKET_CONTEXT_ENABLED: bool.default(true),
+    MARKET_CONTEXT_CRON: z.string().default('15 2,32 * * * *'),
+    MARKET_CONTEXT_BACKFILL_PER_TICK: z.coerce.number().int().min(0).max(200).default(20),
+    /**
      * Shared raw 1-minute candles older than this many days, once no unfinished observation of their
      * pair needs them, are archived per pair and UTC day (gzip CSV + SHA-256, kept) and then deleted.
      * 0 keeps every raw candle (no archive needed).

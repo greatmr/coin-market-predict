@@ -13,10 +13,18 @@ import {
 import { ObservationReadService } from '../lbank-observation/observation-read.service.js';
 import { ObservationService } from '../lbank-observation/observation.service.js';
 import { PricePathService } from '../lbank-observation/price-path.service.js';
+import { decodeChangesCursor } from '../lbank-observation/research-cursor.js';
 import { ResearchService } from '../lbank-observation/research.service.js';
+import { ContextReadService } from '../market-context/context-read.service.js';
+import {
+  CONTEXT_PARAMS,
+  isContextId,
+  symbolOfContextId,
+} from '../market-context/market-context.constants.js';
 
 import { UuidSchema } from './dto/common.dto.js';
 import {
+  ContextPathQuerySchema,
   type ObservationChangesQueryDto,
   ObservationChangesQuerySchema,
   type ObservationExportCoinsQueryDto,
@@ -27,6 +35,7 @@ import {
   ObservationFilterSchema,
   type ObservationListQueryDto,
   ObservationListQuerySchema,
+  ObservationPathIdSchema,
   type ObservationPathQueryDto,
   ObservationPathQuerySchema,
   type ObservationXlsxQueryDto,
@@ -52,18 +61,35 @@ export class ObservationController {
     private readonly job: ObservationService,
     private readonly paths: PricePathService,
     private readonly research: ResearchService,
+    private readonly context: ContextReadService,
   ) {}
 
   /**
    * Each row also carries `pathSig`: the `sig` its `/path` has now, so a client can skip the paths
    * it already holds (docs/adr/0019-research-api-delta.md).
+   *
+   * Each row also carries `btcAtSignal`, `ethAtSignal` (the BTC / ETH listing snapshots stored at or
+   * before its signal time) and `contextAtSignal` (the context episodes active then), additive
+   * (docs/market-context.md § 6). `?kind=market_context` lists the two context series instead.
    */
   @AllowBearer()
   @Get()
   async list(@Query(new ZodValidationPipe(ObservationListQuerySchema)) q: ObservationListQueryDto) {
-    const res = await this.read.list({ ...q, search: q.search || undefined });
+    const { kind, ...filters } = q;
+    if (kind) return this.context.listRows(new Date());
+    const res = await this.read.list({ ...filters, search: filters.search || undefined });
     const sigs = await this.paths.signatures(res.rows.map((r) => r.id));
-    return { ...res, rows: res.rows.map((r) => ({ ...r, pathSig: sigs.get(r.id) ?? null })) };
+    const at = await this.context.atSignals(
+      res.rows.map((r) => ({ id: r.id, signalAt: r.window?.start ?? null })),
+    );
+    return {
+      ...res,
+      rows: res.rows.map((r) => ({
+        ...r,
+        pathSig: sigs.get(r.id) ?? null,
+        ...(at.get(r.id) ?? { btcAtSignal: null, ethAtSignal: null, contextAtSignal: null }),
+      })),
+    };
   }
 
   /**
@@ -73,10 +99,16 @@ export class ObservationController {
    */
   @BearerBulk()
   @Get('changes')
-  changes(
+  async changes(
     @Query(new ZodValidationPipe(ObservationChangesQuerySchema)) q: ObservationChangesQueryDto,
   ) {
-    return this.research.changes(q.since, q.limit);
+    const page = await this.research.changes(q.since, q.limit);
+    if (!q.kinds) return page;
+    // Context rows and events from the cursor's transaction on, once per cursor sequence (its first
+    // page); `full` answers load everything through the paths instead.
+    const c = q.since ? decodeChangesCursor(q.since) : null;
+    const context = page.full || !c || c.a ? [] : await this.context.changes(c.s);
+    return { ...page, context };
   }
 
   /** Final-only statistics (with denominators) for the same filters, the cutover and the last run. */
@@ -88,8 +120,8 @@ export class ObservationController {
   /** Change token: the page reloads when the latest run or stored change differs. */
   @AllowBearer()
   @Get('version')
-  version() {
-    return this.read.version();
+  async version() {
+    return { ...(await this.read.version()), context: await this.context.version(new Date()) };
   }
 
   /**
@@ -232,9 +264,41 @@ export class ObservationController {
   @AllowBearer()
   @Get(':id/path')
   async path(
-    @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
-    @Query(new ZodValidationPipe(ObservationPathQuerySchema)) q: ObservationPathQueryDto,
+    @Param('id', new ZodValidationPipe(ObservationPathIdSchema)) id: string,
+    @Query() raw: unknown,
   ) {
+    const meta = { type: 'query' } as const;
+    if (isContextId(id)) {
+      const q = new ZodValidationPipe(ContextPathQuerySchema).transform(raw, meta);
+      const symbol = symbolOfContextId(id);
+      if (q.view === 'table')
+        return {
+          id,
+          symbol,
+          interval: q.interval,
+          view: 'table',
+          windows: q.windows ?? CONTEXT_PARAMS.windowsDays,
+          levels: q.levels ?? CONTEXT_PARAMS.volumeLevels,
+          ...(await this.context.table(symbol, {
+            interval: q.interval,
+            windows: q.windows ?? CONTEXT_PARAMS.windowsDays,
+            levels: q.levels ?? CONTEXT_PARAMS.volumeLevels,
+            limit: q.limit,
+            before: q.before,
+          })),
+        };
+      if (q.view === 'events') return this.context.eventsView(id, symbol, q.since, new Date());
+      return this.context.path(
+        id,
+        symbol,
+        { interval: q.interval, since: q.since, unless: q.unless },
+        new Date(),
+      );
+    }
+    const q: ObservationPathQueryDto = new ZodValidationPipe(ObservationPathQuerySchema).transform(
+      raw,
+      meta,
+    );
     const p = await this.paths.path(id, new Date(), q.unless, q.have);
     if (!p)
       throw new NotFoundException({

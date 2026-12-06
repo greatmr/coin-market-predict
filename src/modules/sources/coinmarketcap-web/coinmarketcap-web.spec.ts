@@ -25,6 +25,7 @@ import {
 import { stopsCrawl } from './errors.js';
 import {
   parseVenuePairs,
+  parseWebContext,
   parseWebDaily,
   parseWebHourly,
   parseWebListing,
@@ -562,5 +563,62 @@ describe('CMC website hourly history (forward-test signal day, gap U1)', () => {
       timeEnd: String(Date.parse('2026-11-11T00:00:00Z') / 1000 - 1),
     });
     expect([r.candles.length, r.source]).toEqual([24, `cmc_web:${WEB_HISTORY}?interval=1h`]);
+  });
+});
+
+describe('parseWebContext (BTC / ETH market context)', () => {
+  const now = new Date('2026-12-06T15:00:00.000Z');
+  const page = (quotes: unknown[], id: unknown = 1) => ({
+    data: { id, quotes },
+    status: { error_code: '0', error_message: 'SUCCESS' },
+  });
+  const hour = (open: string, close: string) => ({
+    timeOpen: open,
+    timeClose: close,
+    quote: {
+      name: '2781',
+      open: '1',
+      high: '2',
+      low: '0.5',
+      close: '1.5',
+      volume: '1000.12',
+      marketCap: '99999.99',
+      circulatingSupply: '21',
+      timestamp: close,
+    },
+  });
+
+  it('reads an empty page without an id (a hole in CMC history) as no rows, not an error', () => {
+    const body = { data: { quotes: [] }, status: { error_code: '0', error_message: 'SUCCESS' } };
+    expect(parseWebContext(body, 1, '1h', now)).toEqual({ rows: [], skipped: 0 });
+  });
+
+  it('still refuses another coin, or a page without quotes', () => {
+    expect(() =>
+      parseWebContext(
+        page([hour('2020-01-01T00:00:00.000Z', '2020-01-01T00:59:59.999Z')], 1027),
+        1,
+        '1h',
+        now,
+      ),
+    ).toThrow();
+    expect(() =>
+      parseWebContext({ data: { id: 1 }, status: { error_code: '0' } }, 1, '1h', now),
+    ).toThrow();
+  });
+
+  it('keeps closed whole hours with exact digits and skips the open one', () => {
+    const r = parseWebContext(
+      page([
+        hour('2026-12-06T13:00:00.000Z', '2026-12-06T13:59:59.999Z'),
+        hour('2026-12-06T15:00:00.000Z', '2026-12-06T15:59:59.999Z'),
+      ]),
+      1,
+      '1h',
+      now,
+    );
+    expect(r.rows.map((x) => x.periodStart.toISOString())).toEqual(['2026-12-06T13:00:00.000Z']);
+    expect(r.rows[0]!.volume).toBe('1000.12');
+    expect(r.skipped).toBe(1);
   });
 });

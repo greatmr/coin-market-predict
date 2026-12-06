@@ -38,6 +38,24 @@ affected coin and signal date (the first update after deployment: about 290 for 
 within the shared rate limit, budget reserve and circuit breaker. Same access posture as the daily
 route (operator-selected website collector, no supported API contract; Requirement 1).
 
+**BTC / ETH market context (assessed 2026-12-06, [market-context.md § 2](market-context.md), ADR-0020).**
+The same history route for CMC ids 1 and 1027 (`convertId=2781`):
+
+- **Shape.** 400 periods ending at `timeEnd` per request; `timeStart` is ignored.
+- **Depth.**
+  - Hourly back to at least 2012-12, the deepest probe. Hourly volume is present in 2012, 0 in the
+    2014 and 2018–mid-2020 samples, and present again by 2021-12.
+  - Daily BTC from 2010-07-13 (the first request there returned 172 rows), ETH from 2015-08-07.
+  - **Holes.** The hourly series has holes, for example 2020-02-10 → 02-18 for both coins. A page
+    ending inside a hole answers `{ quotes: [] }` with no id, even when older hours in that window
+    exist. The backfill steps over a hole and bisects back to its edge.
+- **Values.** `volume` is the rolling 24 h at the period close, and a daily row equals that day's
+  23:00 hourly row. Market cap is circulating, not exactly close × supply (±0.3 %); supply is updated
+  only rarely.
+- **Reference check.** The operator's public reference values for BTC on 2026-12-02 and -03 matched
+  to the unit.
+- **Cost.** Full depth ≈ 640 requests once, then 50 a day.
+
 **LBank Spot 1-minute candles (assessed 2026-11-24 for the
 [LBank Spot Price Observation](lbank-spot-observation.md)).** Not a CMC route: LBank's official
 public REST API, `GET https://api.lbkex.com/v2/kline.do?symbol=<pair>&size<=2000&type=minute1&time=<unix s>`
@@ -139,6 +157,7 @@ agreement details, Binance main terms, CoinCap free tier.
 | Signal-day hourly Highs (forward test) | ~1 per coin and signal date whose daily High came before detection and was not reached later (a share of each day's new events), retried within `MISSING_DATA_RETRY_DAYS` only while no capture matches |
 | Venue rows | ≤ `TIER1_VENUE_MAX_ASSETS_PER_RUN` per run, each candidate at most every `TIER1_VENUE_REFRESH_HOURS` |
 | LBank Spot candles (not CMC: LBank's own API, its own budget) | up to 1 per active pair per minute (minute cycle since 2026-12-01; before: ~1 per pair per hour, ≈ 225 / h), bounded by the cycle allowance (rate share and the monthly budget spread per minute), ≤ 6 for a new window, plus 2–3 list requests per run with new events |
+| BTC / ETH market context (history route, ids 1 / 1027) | 2 per hour (the closed hour of each) + 2 dailies and a 4-series revision re-read at 00:02 = 50 a day (≈ 1,500 / month); a full-depth backfill of ≈ 640 once, `MARKET_CONTEXT_BACKFILL_PER_TICK` (20) per run |
 | LBank Futures + Bithumb lists | ~4 per refresh (perpetual: 2 pages, futures: 1, Bithumb: 1), every `EXCHANGE_LISTS_REFRESH_HOURS` (24) plus `exchange-lists:refresh`; a failed attempt is retried after at most 6 h; skipped when the request reserve is reached |
 
 At 30 requests/minute, 1,000 daily-history requests take about 33 minutes, so the first run

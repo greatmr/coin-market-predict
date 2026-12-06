@@ -24,6 +24,7 @@ export type GuideKey =
   | 'forward'
   | 'forwardResults'
   | 'data'
+  | 'context'
   | 'dataQuality'
   | 'exclusions'
   | 'storage'
@@ -316,6 +317,38 @@ export const GUIDES: Record<GuideKey, Guide> = {
       },
     ],
     doc: 'docs/operator-guide.md § 2, docs/adr/0008-storage-scope.md',
+  },
+  context: {
+    title: 'What the BTC / ETH context page shows',
+    intro:
+      'CoinMarketCap’s hourly and daily rows of BTC and ETH as stored here, and the context events found on them, so you can check them by eye. Display only: no signal, star, score or rule reads this page.',
+    sections: [
+      {
+        h: 'Rows',
+        items: [
+          'Each row is one closed UTC hour (or day). Volume is CMC’s rolling 24 h volume at the period’s end; market cap is circulating. Ratio = volume ÷ market cap of the same row.',
+          'Live = stored within one interval of the period’s close by the hourly job; backfill = read later from CMC’s history. A changed value is kept as a new revision, never overwritten.',
+          'The status line says when the last request succeeded, the last error, rows added in 24 h, STALE when the newest row is more than two intervals old, and the gaps.',
+        ],
+      },
+      {
+        h: 'Baselines',
+        items: [
+          'For each window (default 3, 7, 14 and 30 days): the median ratio of the rows in those days before the row, never the row itself, and the multiple = ratio ÷ that median. A window with a missing row is N/A.',
+          'Windows, levels and the highlight level are fields above the tables; changing them changes only this display.',
+        ],
+      },
+      {
+        h: 'Events',
+        items: [
+          'VOLUME_HIGH: any window’s multiple at or above the lowest level (1.2); the levels reached per window are recorded. PRICE_DROP / PRICE_PUMP: a 1 h, 6 h or 24 h change at or beyond −2 / −3 / −5 % or +2 / +3 / +5 %.',
+          'Each hour is evaluated once, with the rows stored before it, and never recomputed; a parameter change is a new version. Consecutive hours of one type form an episode.',
+          'Per day: how many events fired each UTC day, to see whether a level fires all the time.',
+        ],
+      },
+      { h: 'Not advice', items: [NOT_ADVICE] },
+    ],
+    doc: 'docs/market-context.md',
   },
   dataQuality: {
     title: 'Reading data quality',

@@ -7,6 +7,7 @@ import type { VenuePair } from '../../strategy/index.js';
 import type {
   CollectOptions,
   CollectResult,
+  ContextFetch,
   DailyFetch,
   DiscoveryResult,
   ExchangeMarketsSpec,
@@ -25,7 +26,13 @@ import {
   WEB_LISTING,
 } from './client.js';
 import { CmcApiError } from './errors.js';
-import { parseVenuePairs, parseWebDaily, parseWebHourly, parseWebListing } from './parse.js';
+import {
+  parseVenuePairs,
+  parseWebContext,
+  parseWebDaily,
+  parseWebHourly,
+  parseWebListing,
+} from './parse.js';
 
 /**
  * Default page size. Verified 2026-11-03: limit=10000 returned all 8,041 listed coins in one
@@ -284,6 +291,38 @@ export class CmcWebTier1Source implements Tier1Source {
       incompleteSkipped: parsed.incompleteSkipped,
       outOfRange: parsed.rows.length - rows.length,
       source: `cmc_web:${WEB_HISTORY}`,
+      params: r.params,
+      responseSha256: r.sha256,
+      retrievedAt: r.retrievedAt,
+    };
+  }
+
+  /**
+   * The market context's BTC / ETH history (docs/market-context.md): the route answers up to 400
+   * periods ending at `timeEnd` (assessed 2026-12-06: hourly back to 2012, daily to 2010-07-13 for
+   * BTC); only closed, whole USD periods are kept.
+   */
+  async contextHistory(
+    cmcId: number,
+    interval: '1h' | '1d',
+    timeEnd: Date,
+    now: Date,
+  ): Promise<ContextFetch> {
+    const step = interval === '1h' ? HOUR_MS : DAY_MS;
+    const end = seconds(timeEnd);
+    const params = {
+      id: cmcId,
+      convertId: 2781,
+      timeStart: end - (400 * step) / 1000 + 1,
+      timeEnd: end,
+      interval,
+    };
+    const r = await this.client.get(WEB_HISTORY, params, { fresh: true });
+    const parsed = parseWebContext(r.body, cmcId, interval, now);
+    return {
+      rows: parsed.rows,
+      skipped: parsed.skipped,
+      endpoint: `cmc_web:${WEB_HISTORY}`,
       params: r.params,
       responseSha256: r.sha256,
       retrievedAt: r.retrievedAt,

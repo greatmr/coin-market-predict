@@ -3,6 +3,8 @@ import { sha256 } from '../../../common/utils/decimal.js';
 import type {
   CollectOptions,
   CollectResult,
+  ContextFetch,
+  ContextSourceRow,
   DailyFetch,
   DiscoveryResult,
   ExchangeMarketsSpec,
@@ -25,6 +27,36 @@ export const FIXTURE_PROVIDER: ProviderInfo = {
 };
 
 type MarketFactory = () => Promise<FixtureCmcMarket>;
+
+/** First period of the SYNTHETIC BTC / ETH context series (ids 990101 / 990102). */
+export const FIXTURE_CONTEXT_START = Date.parse('2026-06-01T00:00:00.000Z');
+
+/**
+ * One SYNTHETIC context period: deterministic integers (never market data), a volume spike every
+ * 97th hour and a price step every 131st, so events occur in fixture runs.
+ */
+export function fixtureContextRow(cmcId: number, t: number, step: number): ContextSourceRow {
+  const i = Math.floor((t - FIXTURE_CONTEXT_START) / 3_600_000);
+  const scale = cmcId === 990101 ? 1 : 0.05;
+  const price = Math.round((50_000 + ((i * 7919) % 1500) - (i % 131 === 0 ? 2500 : 0)) * scale);
+  const volume = Math.round(
+    (20_000_000_000 + ((i * 104_729) % 3_000_000_000)) * (i % 97 === 0 ? 2 : 1) * scale,
+  );
+  const supply = cmcId === 990101 ? 20_000_000 : 120_000_000;
+  const cap = price * supply;
+  return {
+    periodStart: new Date(t),
+    periodEnd: new Date(t + step),
+    open: String(price),
+    high: String(price),
+    low: String(price),
+    close: String(price),
+    volume: String(volume),
+    marketCap: String(cap),
+    circulatingSupply: String(supply),
+    sourceTimestamp: new Date(t + step - 1),
+  };
+}
 
 export class FixtureSource implements MarketDataSource {
   readonly info = FIXTURE_PROVIDER;
@@ -87,6 +119,30 @@ export class FixtureTier1Source implements Tier1Source {
       outOfRange: 0,
       source: 'fixture:daily',
       params: { cmcId: String(asset.cmcId), from, to },
+      responseSha256: sha256(JSON.stringify(rows)),
+      retrievedAt: now,
+    };
+  }
+
+  async contextHistory(
+    cmcId: number,
+    interval: '1h' | '1d',
+    timeEnd: Date,
+    now: Date,
+  ): Promise<ContextFetch> {
+    const step = interval === '1h' ? 3_600_000 : 86_400_000;
+    const rows: ContextSourceRow[] = [];
+    if (cmcId === 990101 || cmcId === 990102) {
+      const last =
+        Math.floor((Math.min(timeEnd.getTime() + 1, now.getTime()) - step) / step) * step;
+      for (let t = last; t > last - 400 * step && t >= FIXTURE_CONTEXT_START; t -= step)
+        rows.unshift(fixtureContextRow(cmcId, t, step));
+    }
+    return {
+      rows,
+      skipped: 0,
+      endpoint: 'fixture:context',
+      params: { cmcId: String(cmcId), interval, timeEnd: timeEnd.toISOString() },
       responseSha256: sha256(JSON.stringify(rows)),
       retrievedAt: now,
     };

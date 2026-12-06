@@ -13,6 +13,7 @@ export type SectionKey =
   | 'observation'
   | 'forward'
   | 'data'
+  | 'context'
   | 'batches'
   | 'access'
   | 'users'
@@ -98,6 +99,14 @@ export const SECTIONS: readonly Section[] = [
     label: 'Data',
     title: 'Data',
     sub: 'Batch quality, why coins are left out, tracker summaries and database storage.',
+  },
+  {
+    key: 'context',
+    group: 'data',
+    path: '/btc-eth-context',
+    label: 'BTC / ETH context',
+    title: 'BTC / ETH context',
+    sub: 'Stored CMC hourly and daily rows of BTC and ETH, their volume ÷ market cap against the median of earlier rows, and the context events. Display only: no signal, star, score or rule reads it.',
   },
   {
     key: 'batches',

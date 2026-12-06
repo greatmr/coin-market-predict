@@ -176,6 +176,32 @@ export interface HourlySourceCandle {
   invalidReasons: string[];
 }
 
+/** One closed period of the market context (exact source digits; null = not sent). */
+export interface ContextSourceRow {
+  periodStart: Date;
+  periodEnd: Date;
+  open: string | null;
+  high: string | null;
+  low: string | null;
+  close: string | null;
+  /** Rolling 24 h volume at the period's end. */
+  volume: string | null;
+  marketCap: string | null;
+  circulatingSupply: string | null;
+  sourceTimestamp: Date | null;
+}
+
+export interface ContextFetch {
+  /** Closed periods, oldest first, one per period start. */
+  rows: ContextSourceRow[];
+  /** Periods dropped: not USD, not one whole period, or not closed yet. */
+  skipped: number;
+  endpoint: string;
+  params: Record<string, string>;
+  responseSha256: string | null;
+  retrievedAt: Date;
+}
+
 export interface HourlyFetch {
   /** The closed hours of the requested UTC date, in order (at most 24). */
   candles: HourlySourceCandle[];
@@ -219,6 +245,17 @@ export interface Tier1Source {
    * Optional: without it a signal-day High that came before detection stays a bound.
    */
   hourlyHistory?(asset: { cmcId: number }, dateUtc: string, now: Date): Promise<HourlyFetch>;
+  /**
+   * BTC / ETH market context (docs/market-context.md): the closed `1h` or `1d` periods ending at or
+   * before `timeEnd` (the route answers up to 400), with close, rolling-24h volume, market cap and
+   * supply. Optional: without it the context stays empty.
+   */
+  contextHistory?(
+    cmcId: number,
+    interval: '1h' | '1d',
+    timeEnd: Date,
+    now: Date,
+  ): Promise<ContextFetch>;
   /** Every LBank Spot pair the feed publishes, with the CMC id of each base asset. */
   lbankSpotPairs(at: Date): Promise<VenueFetch>;
   /**

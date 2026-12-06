@@ -7,6 +7,7 @@ import { DatabaseModule } from './database/database.module.js';
 
 import { AuthModule } from './modules/auth/auth.module.js';
 import { DashboardModule } from './modules/dashboard/dashboard.module.js';
+import { MarketContextModule } from './modules/market-context/market-context.module.js';
 import { McpModule } from './modules/mcp/mcp.module.js';
 import { PipelineModule } from './modules/pipeline/pipeline.module.js';
 import { ReadModelModule } from './modules/read-model/read-model.module.js';
@@ -35,6 +36,7 @@ export class AppModule {
         PipelineModule,
         ReviewsModule,
         ReadModelModule,
+        MarketContextModule,
         McpModule,
         AuthModule,
         ...(opts.http ? [HealthModule, DashboardModule, TelegramBotModule] : []),

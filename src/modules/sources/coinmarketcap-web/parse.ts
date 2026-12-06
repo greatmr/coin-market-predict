@@ -3,6 +3,7 @@ import { isoDate } from '../../../common/utils/dates.js';
 import type { VenuePair } from '../../strategy/index.js';
 import { cmcCategories } from '../coinmarketcap/coinmarketcap.adapter.js';
 import type {
+  ContextSourceRow,
   DailySourceRow,
   HourlySourceCandle,
   RawObservation,
@@ -267,6 +268,63 @@ export function parseWebHourly(
   return {
     candles: [...hours.values()].sort((a, b) => a.periodStart.getTime() - b.periodStart.getTime()),
     duplicates,
+  };
+}
+
+/**
+ * Website history (`interval=1h` or `1d`) for the BTC / ETH market context: closed periods only,
+ * USD quote only, one whole period each, exact source digits. `volume` is CMC's rolling 24 h volume
+ * at the period's end (a daily row equals the 23:00 hourly row: the UTC day's volume).
+ */
+export function parseWebContext(
+  body: unknown,
+  expectedId: number,
+  interval: '1h' | '1d',
+  now: Date,
+): { rows: ContextSourceRow[]; skipped: number } {
+  const d = websiteData(body);
+  // The route answers `{ quotes: [] }` without an id when the period at `timeEnd` is missing (a
+  // hole in CMC's series, or before its start): a valid empty page, not an error.
+  if (Array.isArray(d.quotes) && d.quotes.length === 0 && d.id === undefined)
+    return { rows: [], skipped: 0 };
+  if (posInt(d.id) !== expectedId || !Array.isArray(d.quotes))
+    return invalid('historical response id or quotes missing');
+  const step = interval === '1h' ? HOUR_MS : 86_400_000;
+  const rows = new Map<number, ContextSourceRow>();
+  let skipped = 0;
+  for (const q of d.quotes) {
+    if (!object(q)) continue;
+    const open = date(q.timeOpen);
+    const close = date(q.timeClose);
+    const usd = object(q.quote) && ['2781', 'USD'].includes(String(q.quote.name)) ? q.quote : null;
+    if (
+      !open ||
+      !close ||
+      !usd ||
+      close >= now ||
+      open.getTime() % step !== 0 ||
+      close.getTime() !== open.getTime() + step - 1 ||
+      rows.has(open.getTime())
+    ) {
+      skipped++;
+      continue;
+    }
+    rows.set(open.getTime(), {
+      periodStart: open,
+      periodEnd: new Date(open.getTime() + step),
+      open: exact(usd.open),
+      high: exact(usd.high),
+      low: exact(usd.low),
+      close: exact(usd.close),
+      volume: exact(usd.volume),
+      marketCap: exact(usd.marketCap),
+      circulatingSupply: exact(usd.circulatingSupply),
+      sourceTimestamp: date(usd.timestamp),
+    });
+  }
+  return {
+    rows: [...rows.values()].sort((a, b) => a.periodStart.getTime() - b.periodStart.getTime()),
+    skipped,
   };
 }
 

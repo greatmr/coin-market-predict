@@ -71,6 +71,13 @@ observation data with `Authorization: Bearer` instead of the session cookie. Cre
 revoked in the panel; GET only on an explicit route allowlist; rate-limited and audited. No write,
 export, admin or MCP access, and no change to any rule or stored result.
 
+Added 2026-12-06 (`docs/market-context.md`, `docs/adr/0020-market-context.md`): **BTC / ETH market
+context** for research. CMC's hourly and daily BTC / ETH rows (full history, kept forever, revisions
+as new rows, live and backfill labelled) and stored point-in-time context events (volume against the
+3 / 7 / 14 / 30-day median of earlier rows, 1 / 6 / 24 h price moves), served on the existing
+observation routes, with each signal's BTC / ETH values as stored at its signal time and a display-only
+dashboard tab. No new API, and no change to any signal, star, score or rule.
+
 Changed 2026-11-24 (`docs/adr/0008-storage-scope.md`, D4): the Eligible, Needs review and Excluded
 pages and exports are gone. Every coin is still screened each hour and kept in the coin registry,
 but only what the strategy found (the Review Queue) is stored per coin; everything else is counted

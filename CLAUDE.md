@@ -100,6 +100,15 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   every earlier price since the venue's reference, same-type runs compressed; Spot from verified
   trades only (INCOMPLETE at a minute that could hold a record unverified), Futures "observed
   sampled" from the eligible quotes. Never stored, never a candle price, never a rule input.
+- **BTC / ETH market context** (`src/modules/market-context/`, `docs/market-context.md`, ADR-0020,
+  M026, params `market-context-1`): CMC hourly / daily rows of BTC (1) and ETH (1027) from the
+  website history route (own job `MARKET_CONTEXT_CRON`, hh:02 closed hour + full-depth backfill),
+  insert-only (revisions are new rows; `live` / `backfill` decided at insert). Context events
+  (VOLUME_HIGH / PRICE_DROP / PRICE_PUMP) are evaluated once per hour and parameter version with
+  rows strictly before the hour (pure `context-rules.ts`); a parameter change is a new
+  `CONTEXT_PARAMS_VERSION`, never a recompute. Served only on the existing observation routes
+  (`?kind=market_context`, `ctx-btc` / `ctx-eth` paths, `/version` block, `?kinds=` on `/changes`,
+  additive `btcAtSignal` / `ethAtSignal` / `contextAtSignal`). Never a rule, star, score or signal input.
 - **Storage scope** (`docs/adr/0008-storage-scope.md`, D4): every coin is screened hourly and kept
   in the registry, but only ranks 1–1200 are stored as snapshots and only Review Queue rows as
   `scan_result`; other coins are counted on `scan_run.counts` and traced on request
@@ -167,6 +176,7 @@ npm run cli -- tier1:trace --id 990001  # calculation trace for one coin
 npm run cli -- forward:status           # forward test: star groups, coverage, warnings
 npm run cli -- observation:status       # LBank Spot observation: cutover, final-only stats, routing check
 npm run cli -- observation:cutover      # show (or --at <future UTC midnight> set) the cutover
+npm run cli -- context:status          # BTC / ETH context: coverage, staleness, events (context:run, context:quality)
 npm run cli -- storage:prune            # dry run of the one-time D4 cleanup (--apply [--vacuum] after a backup)
 npm start                               # API http://127.0.0.1:3000 + scheduler (no pages)
 npm run front:install && npm run front:dev  # dashboard http://127.0.0.1:5173, proxies /api to :3000 (sign in: owner / owner first)
