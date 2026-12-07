@@ -158,7 +158,7 @@ early-December fall and rebound), every hour of 12-05 fired VOLUME_HIGH and PRIC
 both symbols. A falling market cap with rising 24-hour volume keeps the 30-day multiple above 2 for
 days. These events mark context; they are not rare by design.
 
-## 5. Dashboard: "BTC / ETH context" (`/btc-eth-context`, group Data)
+## 5. Dashboard: "BTC / ETH context" (`/btc-eth-context`, group Screen, after LBank)
 
 Display only. It reads only the routes in § 6.
 
