@@ -162,17 +162,22 @@ days. These events mark context; they are not rare by design.
 
 Display only. It reads only the routes in § 6.
 
+A **BTC / ETH tab** (`?sym=`, default BTC) shows one benchmark at a time. A benchmark is loaded when
+its tab is first opened and then kept; its daily table is loaded when scrolled near. Each table has a
+fixed height and loads more as its end is reached.
+
 - **Status line**, per series: last success, last error (shown for 24 h), rows added in the last 24 h, STALE, gaps,
   backfill depth.
-- **Chart**: price and ratio over the shown rows (hand-drawn SVG).
+- **Chart**: price and ratio over the first loaded rows (hand-drawn SVG).
 - **Hourly table**, newest first: timestamp UTC | price | volume_24h | market_cap | ratio | change
   1h / 6h / 24h | median and multiple per window | same hour 7 days earlier (ratio and multiple) |
-  source | observedAt. Paging with _Older rows_.
+  source | observedAt. Older rows load on scroll (_Rows per load_, default 100; or _Older rows_).
 - **Editable**: the windows (default 3, 7, 14, 30), the levels (1.2, 1.5, 2) and the highlight
   level (default 1.5). These are computed on read by the same pure rules (`view=table`) and are never
   stored. Changing them never changes a stored event.
-- **Events**: list, episodes and a per-day count over a chosen period, filtered by symbol, type
-  and level reached. Each event shows its source (live / backfill).
+- **Events**: list, episodes and a per-day count over a chosen period, filtered by type and level
+  reached. Each event shows its source (live / backfill). A period longer than one answer (§ 6) is
+  read page by page.
 - **Daily table** (the `1d` rows).
 
 ## 6. API (existing routes only)

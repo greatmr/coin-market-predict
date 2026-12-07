@@ -408,7 +408,7 @@ evidence around the signal. Rules, evidence and statuses: [lbank-spot-observatio
 CMC's hourly and daily BTC / ETH rows and the context events found on them
 ([market-context.md](market-context.md), ADR-0020). Display and research only.
 
-- **BTC / ETH context** page (group Data): status line per series (last success, last error shown for 24 h, rows
+- **BTC / ETH context** page (group Data): a tab per benchmark (tables load more rows on scroll), status line per series (last success, last error shown for 24 h, rows
   added in 24 h, STALE, gaps, backfill running), price / ratio chart, the hourly table with medians and
   multiples for editable windows and levels, events, episodes, a per-day count and the daily table.
 - **Job**: `MARKET_CONTEXT_CRON` (`15 2,32 * * * *` UTC; hh:02 reads the closed hour, hh:32 retries),
