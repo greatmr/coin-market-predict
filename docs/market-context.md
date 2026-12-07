@@ -162,7 +162,7 @@ days. These events mark context; they are not rare by design.
 
 Display only. It reads only the routes in § 6.
 
-- **Status line**, per series: last success, last error, rows added in the last 24 h, STALE, gaps,
+- **Status line**, per series: last success, last error (shown for 24 h), rows added in the last 24 h, STALE, gaps,
   backfill depth.
 - **Chart**: price and ratio over the shown rows (hand-drawn SVG).
 - **Hourly table**, newest first: timestamp UTC | price | volume_24h | market_cap | ratio | change

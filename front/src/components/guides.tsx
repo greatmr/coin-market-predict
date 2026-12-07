@@ -328,7 +328,7 @@ export const GUIDES: Record<GuideKey, Guide> = {
         items: [
           'Each row is one closed UTC hour (or day). Volume is CMC’s rolling 24 h volume at the period’s end; market cap is circulating. Ratio = volume ÷ market cap of the same row.',
           'Live = stored within one interval of the period’s close by the hourly job; backfill = read later from CMC’s history. A changed value is kept as a new revision, never overwritten.',
-          'The status line says when the last request succeeded, the last error, rows added in 24 h, STALE when the newest row is more than two intervals old, and the gaps.',
+          'The status line says when the last request succeeded, the last error (for 24 h after it happened), rows added in 24 h, STALE when the newest row is more than two intervals old, and the gaps.',
         ],
       },
       {

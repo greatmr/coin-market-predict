@@ -11,6 +11,9 @@ import { fmtAgo, fmtInt, fmtMult, fmtPct, fmtPrice, fmtUsd, fmtVmc, utc } from '
 import { useQueryState } from '../../lib/routes';
 
 type Sym = 'BTC' | 'ETH';
+/** The page note and a failed request are shown for a limited time only. */
+const NOTE_SHOWN_MS = 15_000;
+const ERROR_SHOWN_MS = 24 * 3_600_000;
 const SYMS: readonly Sym[] = ['BTC', 'ETH'];
 const idOf = (s: Sym) => (s === 'BTC' ? 'ctx-btc' : 'ctx-eth');
 
@@ -136,7 +139,7 @@ function StatusLine({ sym, c }: { sym: Sym; c: Coverage | null }) {
         {fmtInt(c.rows)} rows since <span className="mono">{utc(c.firstTs)}</span>
         {c.backfill.depthReachedAt ? '' : ' (backfill running)'}
       </span>
-      {c.lastError ? (
+      {c.lastError && Date.now() - Date.parse(c.lastError.at) < ERROR_SHOWN_MS ? (
         <span className="ctx-error">
           last error {utc(c.lastError.at)}: {c.lastError.message}
         </span>
@@ -360,6 +363,11 @@ const levelOf = (e: ContextEvent, level: string) =>
   Object.values(e.hits).some((l) => l.includes(level));
 
 export default function MarketContext() {
+  const [note, setNote] = useState(true);
+  useEffect(() => {
+    const t = setTimeout(() => setNote(false), NOTE_SHOWN_MS);
+    return () => clearTimeout(t);
+  }, []);
   const [qs, setQs] = useQueryState(DEFAULTS);
   const [form, setForm] = useState({ windows: qs.windows, levels: qs.levels, hl: qs.hl });
   const [ev, setEv] = useState<Record<Sym, EventsView | null>>({ BTC: null, ETH: null });
@@ -372,6 +380,7 @@ export default function MarketContext() {
 
   useEffect(() => {
     let live = true;
+    setError(null);
     const since = new Date(Date.now() - Number(qs.period) * 86_400_000).toISOString();
     Promise.all(
       SYMS.map((s) =>
@@ -502,11 +511,13 @@ export default function MarketContext() {
 
   return (
     <>
-      <div className="banner inline">
-        Display only: these rows and events never change a signal, star, score or rule. Medians use
-        only rows before each row. Source <b>live</b> = stored within one interval of the period's
-        close; <b>backfill</b> = read later.
-      </div>
+      {note ? (
+        <p className="muted small">
+          Display only: these rows and events never change a signal, star, score or rule. Medians
+          use only rows before each row. Source <b>live</b> = stored within one interval of the
+          period&apos;s close; <b>backfill</b> = read later.
+        </p>
+      ) : null}
       <form className="toolbar ctx-params" onSubmit={apply}>
         <label>
           Windows (days){' '}
