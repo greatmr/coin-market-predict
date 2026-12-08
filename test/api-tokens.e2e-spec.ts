@@ -660,6 +660,17 @@ describe('API tokens over HTTP', () => {
     ).toBe(401);
   });
 
+  it('refuses an owner every Claude chat route while the chat is switched off', async () => {
+    const me = await call('GET', '/api/auth/me', { cookie });
+    expect(me.json!.data.user.permissions).toContain('agent:use');
+    expect(me.json!.data.user.permissions).not.toContain('chat:use');
+    expect((await call('GET', '/api/chat/status', { cookie })).status).toBe(403);
+    expect((await call('GET', '/api/chat/conversations', { cookie })).status).toBe(403);
+    expect((await call('POST', '/api/chat/messages', { cookie }, { message: 'hi' })).status).toBe(
+      403,
+    );
+  });
+
   it('never wrote a token to the logs or the audit table', async () => {
     const tokens = (await db.query(`SELECT token_prefix FROM api_token`)) as Array<{
       token_prefix: string;

@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
-import { PERMISSIONS, ROLE_PERMISSIONS, USER_ROLES, can } from './permissions.js';
+import {
+  CLAUDE_CHAT_ENABLED,
+  PERMISSIONS,
+  ROLE_PERMISSIONS,
+  USER_ROLES,
+  can,
+} from './permissions.js';
 
 describe('dashboard roles', () => {
-  it('gives the owner every permission', () => {
-    expect([...ROLE_PERMISSIONS.owner].sort()).toEqual([...PERMISSIONS].sort());
+  it('gives the owner every permission, except the Claude chat while it is switched off', () => {
+    const expected = PERMISSIONS.filter((p) => CLAUDE_CHAT_ENABLED || p !== 'chat:use');
+    expect([...ROLE_PERMISSIONS.owner].sort()).toEqual([...expected].sort());
   });
 
   it('lets the analyzer read everything and operate the screen, but record no human decisions', () => {
@@ -42,8 +49,9 @@ describe('dashboard roles', () => {
     for (const role of USER_ROLES) expect(can(role, 'agent:use')).toBe(role === 'owner');
   });
 
-  it('keeps the Claude chat owner-only', () => {
-    for (const role of USER_ROLES) expect(can(role, 'chat:use')).toBe(role === 'owner');
+  it('keeps the Claude chat owner-only, and gives it to nobody while it is switched off', () => {
+    for (const role of USER_ROLES)
+      expect(can(role, 'chat:use')).toBe(CLAUDE_CHAT_ENABLED && role === 'owner');
   });
 
   it('keeps personal API tokens owner-only', () => {

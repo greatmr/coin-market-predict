@@ -161,7 +161,8 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   rolling `AGENT_WINDOW_HOURS` (12), with read-only tools bound to that coin, and stores its view
   in `agent_analysis` (immutable once finished). It never feeds the pipeline, Tier 1 results,
   exports, Telegram or MCP. Auth is the subscription OAuth token only, via `buildAgentEnv()`.
-- **Claude chat** (`src/modules/agent/chat/`, `docs/adr/0012-owner-chat.md`): an owner-only,
+- **Claude chat** (`src/modules/agent/chat/`, `docs/adr/0012-owner-chat.md`; **switched off since
+  2026-12-08**, `CLAUDE_CHAT_ENABLED` in `modules/auth/permissions.ts`): an owner-only,
   read-only conversation with the analyst desk (risk manager, pro trader, market data analyst). Its
   prompt is rebuilt from the strategy constants on every message, so it follows strategy updates;
   `CHAT_MAX_MESSAGES` (10) owner messages per conversation; model and effort chosen per message.

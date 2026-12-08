@@ -1,6 +1,8 @@
 # ADR-0012: Owner chat with the analyst desk
 
-Status: accepted (2026-11-27)
+Status: accepted (2026-11-27). **Switched off 2026-12-08** (operator request) until the operator's
+report is ready: `CLAUDE_CHAT_ENABLED` in `modules/auth/permissions.ts` removes `chat:use` from every
+role, so the page is gone and `/api/chat/*` answers 403. Conversations are kept.
 
 ## Context
 The owner wanted to talk to Claude about the panel: the review queue, a coin, the market, the risk

@@ -39,8 +39,15 @@ export const PERMISSIONS = [
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
+/**
+ * The Claude chat is switched off (2026-12-08, operator request) until the operator's report is ready.
+ * Off, no role holds `chat:use`: every `/api/chat` route answers 403 and the dashboard has no chat page.
+ * Stored conversations are kept. Set to `true` and deploy to turn it back on.
+ */
+export const CLAUDE_CHAT_ENABLED: boolean = false;
+
 export const ROLE_PERMISSIONS: Readonly<Record<UserRole, readonly Permission[]>> = {
-  owner: PERMISSIONS,
+  owner: PERMISSIONS.filter((p) => CLAUDE_CHAT_ENABLED || p !== 'chat:use'),
   analyzer: ['data:read', 'health:read', 'exports:read', 'scan:operate'],
   reviewer: ['data:read', 'review:write'],
 };
