@@ -752,8 +752,10 @@ describe('market context on the existing observation routes', () => {
   it('adds a context block to /version, keeping every existing field', async () => {
     const r = await call('/api/observations/version', bearer());
     const plain = JSON.parse(JSON.stringify(await app.get(ObservationReadService).version()));
-    const { context, ...rest } = r.json!.data;
+    const { context, signals, ...rest } = r.json!.data;
     expect(Object.keys(rest).sort()).toEqual(Object.keys(plain).sort());
+    // the open-signal token (ADR-0021) is the other addition
+    expect(signals).toHaveProperty('token');
     expect(context['ctx-btc']).toMatchObject({ lastTs: '2030-01-03T09:00:00.000Z' });
   });
 
