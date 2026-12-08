@@ -37,8 +37,10 @@ without waiting). Builds on [ADR-0018](0018-personal-api-tokens.md) and
 
 ## Consequences
 
-- trade-bot hears of a publication within about a second, and of the Spot decision within about 3 s,
-  then reads the list (one request). Older trade-bot versions keep polling; nothing changes for them.
+- trade-bot hears of a publication within about a second, and of the Spot decision within about 3 s.
+  It then reads only the newest events (one page of 100, a few seconds). The whole ACTIVE list
+  (about 1,500 events on 2026-12-08: 16 pages, about a minute and 17 MB) it reads only at startup,
+  on request and every 30 minutes. Older trade-bot versions keep polling; nothing changes for them.
 - The token reads only the ACTIVE rows (index `ix_lbank_observation_status`). That is one cheap
   query every 3 s while a stream is open, and one per `/version` call.
 - Read-only. It adds no rule, status or stored value, and never changes what is published.
