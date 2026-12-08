@@ -78,6 +78,11 @@ as new rows, live and backfill labelled) and stored point-in-time context events
 observation routes, with each signal's BTC / ETH values as stored at its signal time and a display-only
 dashboard tab. No new API, and no change to any signal, star, score or rule.
 
+Added 2026-12-08 (`docs/adr/0021-signal-stream.md`): a **signal push stream** for the execution
+client (trade-bot): one read-only Server-Sent Events route that tells it the moment star events are
+published or their Spot listing, reference or status changes, so it does not wait for a poll. It adds
+no rule, status or stored value.
+
 Changed 2026-11-24 (`docs/adr/0008-storage-scope.md`, D4): the Eligible, Needs review and Excluded
 pages and exports are gone. Every coin is still screened each hour and kept in the coin registry,
 but only what the strategy found (the Review Queue) is stored per coin; everything else is counted

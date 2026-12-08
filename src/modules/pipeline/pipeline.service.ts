@@ -25,6 +25,7 @@ import { type CoverageReport, IngestionService } from '../ingestion/ingestion.se
 import { FuturesQuoteService } from '../lbank-observation/futures-quote.service.js';
 import { ObservationIntakeService } from '../lbank-observation/observation-intake.service.js';
 import { ObservationService } from '../lbank-observation/observation.service.js';
+import { SignalFeedService } from '../lbank-observation/signal-feed.service.js';
 import { type ScanOutcome, ScanService } from '../scan/scan.service.js';
 import { SourceUnavailableError } from '../sources/http/polite-client.js';
 import { SourceHealthService } from '../sources/source-health.service.js';
@@ -121,6 +122,7 @@ export class PipelineService {
     private readonly observationIntake: ObservationIntakeService,
     private readonly observations: ObservationService,
     private readonly futuresQuotes: FuturesQuoteService,
+    private readonly signalFeed: SignalFeedService,
   ) {}
 
   get providerId() {
@@ -760,6 +762,9 @@ export class PipelineService {
                 ignored: observe.ignored.length,
                 rejected: observe.rejected.length,
               };
+      // Open signal streams (ADR-0021) hear of the new events now, not at their next check.
+      if (observe && !('skipped' in observe) && observe.created.length)
+        this.signalFeed.notePublished(observe.created.map((c) => c.eventId));
       // Their Futures rows: mapped and given the first observed quote as soon as one is stored.
       if (observe && !('skipped' in observe) && observe.created.length)
         this.futuresQuotes.afterIntake(batchId!);

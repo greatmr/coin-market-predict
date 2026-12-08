@@ -153,6 +153,13 @@ the host nginx (`curl -sI -H 'Accept-Encoding: gzip' -H "Authorization: Bearer $
 'https://predict.jahantalab.com/api/observations?limit=50'` shows `content-encoding: gzip`;
 bodies under 1 KB, such as a 401, are never compressed).
 
+**Signal push stream** (2026-12-08, [ADR-0021](adr/0021-signal-stream.md)): no migration and no Nginx
+change. The route is under `/api/research/`, which both Nginx layers already pass unbuffered with a
+300 s timeout; its comment every 20 s stays below Cloudflare's 100 s idle limit. After the update,
+`curl -s -o /dev/null -w '%{http_code}\n' https://predict.jahantalab.com/api/research/signals/stream`
+answers 401 without a token (404 means the old code still runs). Each open stream counts against
+`API_TOKEN_MAX_STREAMS`.
+
 **Nginx** (applied 2026-12-04; that backup of the previous live vhost is in `/root/`; new ones go to
 `/root/jahan/backups`, see [Backups](#backups)). The host vhost
 (`deploy/nginx/predict.jahantalab.com.conf`) now has `location /api/` and

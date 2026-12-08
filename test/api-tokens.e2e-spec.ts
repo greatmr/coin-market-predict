@@ -15,6 +15,7 @@ import { ApiTokenEvent } from '../src/modules/auth/entities/api-token-event.enti
 import { ApiToken } from '../src/modules/auth/entities/api-token.entity.js';
 import { AppUser } from '../src/modules/auth/entities/app-user.entity.js';
 import { UsersService } from '../src/modules/auth/users.service.js';
+import { SignalFeedService } from '../src/modules/lbank-observation/signal-feed.service.js';
 
 import { makeApp, resetDb, testConfig } from './utils/helpers.js';
 
@@ -604,6 +605,59 @@ describe('API tokens over HTTP', () => {
     expect(l2.json).toBeNull();
     // The dashboard's cookie reaches the same routes (data:read).
     expect((await call('GET', '/api/research/paths?limit=1', { cookie })).status).toBe(200);
+  });
+
+  it('signal push stream (ADR-0021): SSE with Bearer, hello then published, slot freed on close; read-only', async () => {
+    const { token } = await newToken('trade-bot');
+    const auth = viaProxy('203.0.113.7', { authorization: `Bearer ${token}` });
+    const version = await call('GET', '/api/observations/version', auth);
+    expect(version.status).toBe(200);
+    expect(version.json!.data.signals).toMatchObject({ open: 0, lastPublishedAt: null });
+    expect(version.json!.data.signals.token).toMatch(/^[0-9a-f]{32}$/);
+
+    const open = async () => {
+      const ac = new AbortController();
+      const res = await fetch(`${base}/api/research/signals/stream`, {
+        headers: auth,
+        signal: ac.signal,
+      });
+      let buf = '';
+      const reader = res.body!.getReader();
+      const dec = new TextDecoder();
+      const until = async (re: RegExp) => {
+        while (!re.test(buf)) {
+          const { value, done } = await reader.read();
+          if (done) throw new Error(`stream ended before ${re}: ${buf}`);
+          buf += dec.decode(value, { stream: true });
+        }
+        return buf;
+      };
+      return { res, until, close: () => ac.abort() };
+    };
+    const s = await open();
+    expect(s.res.status).toBe(200);
+    expect(s.res.headers.get('content-type')).toBe('text/event-stream; charset=utf-8');
+    expect(s.res.headers.get('cache-control')).toBe('no-cache, no-transform');
+    await s.until(/event: hello\ndata: \{[^\n]*"token":"[0-9a-f]{32}"[^\n]*\}\n\n/);
+    const feed = app.get(SignalFeedService);
+    expect(feed.subscribers).toBe(1);
+    feed.notePublished(['00000000-0000-4000-8000-000000000001']);
+    const got = await s.until(/event: signals\ndata: [^\n]*\n\n/);
+    expect(got).toMatch(/"reason":"published"/);
+    expect(got).toMatch(/"eventIds":\["00000000-0000-4000-8000-000000000001"\]/);
+    s.close();
+    await expect.poll(() => feed.subscribers).toBe(0);
+
+    // The stream slot was given back: another stream opens at once.
+    const again = await open();
+    expect(again.res.status).toBe(200);
+    await again.until(/event: hello\n/);
+    again.close();
+    // Read-only (there is no write route at this path), and never without a token.
+    expect((await call('POST', '/api/research/signals/stream', auth)).status).toBe(404);
+    expect(
+      (await call('GET', '/api/research/signals/stream', viaProxy('203.0.113.7'))).status,
+    ).toBe(401);
   });
 
   it('never wrote a token to the logs or the audit table', async () => {

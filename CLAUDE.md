@@ -109,6 +109,11 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   `CONTEXT_PARAMS_VERSION`, never a recompute. Served only on the existing observation routes
   (`?kind=market_context`, `ctx-btc` / `ctx-eth` paths, `/version` block, `?kinds=` on `/changes`,
   additive `btcAtSignal` / `ethAtSignal` / `contextAtSignal`). Never a rule, star, score or signal input.
+- **Signal push stream** (`SignalFeedService`, `signal-feed.ts`, `docs/adr/0021-signal-stream.md`):
+  `GET /api/research/signals/stream` (SSE, `@BearerStream`) tells an execution client (trade-bot)
+  the moment the open-signal token moves (new events via `notePublished` after the intake commit,
+  Spot listing / reference decided, observation closed); `signals` in `/version` is the same token.
+  No rows in the push; read-only; never a rule input.
 - **Storage scope** (`docs/adr/0008-storage-scope.md`, D4): every coin is screened hourly and kept
   in the registry, but only ranks 1–1200 are stored as snapshots and only Review Queue rows as
   `scan_result`; other coins are counted on `scan_run.counts` and traced on request

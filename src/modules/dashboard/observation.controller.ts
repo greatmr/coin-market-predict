@@ -15,6 +15,7 @@ import { ObservationService } from '../lbank-observation/observation.service.js'
 import { PricePathService } from '../lbank-observation/price-path.service.js';
 import { decodeChangesCursor } from '../lbank-observation/research-cursor.js';
 import { ResearchService } from '../lbank-observation/research.service.js';
+import { SignalFeedService } from '../lbank-observation/signal-feed.service.js';
 import { ContextReadService } from '../market-context/context-read.service.js';
 import {
   CONTEXT_PARAMS,
@@ -62,6 +63,7 @@ export class ObservationController {
     private readonly paths: PricePathService,
     private readonly research: ResearchService,
     private readonly context: ContextReadService,
+    private readonly signalFeed: SignalFeedService,
   ) {}
 
   /**
@@ -117,11 +119,18 @@ export class ObservationController {
     return this.read.summary({ ...q, search: q.search || undefined });
   }
 
-  /** Change token: the page reloads when the latest run or stored change differs. */
+  /**
+   * Change token: the page reloads when the latest run or stored change differs. `signals` is the
+   * open-signal token of the push stream (docs/adr/0021-signal-stream.md), for clients that poll.
+   */
   @AllowBearer()
   @Get('version')
   async version() {
-    return { ...(await this.read.version()), context: await this.context.version(new Date()) };
+    return {
+      ...(await this.read.version()),
+      context: await this.context.version(new Date()),
+      signals: await this.signalFeed.state(),
+    };
   }
 
   /**

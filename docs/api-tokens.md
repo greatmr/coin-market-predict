@@ -17,11 +17,12 @@ envelope; an error carries a stable `code`.
 | Route | Notes |
 | --- | --- |
 | `GET /api/observations` | the LBank observation list (same query as the dashboard); each row has `pathSig` (the `sig` its `/path` has now); weak `ETag`, so `If-None-Match` gives 304 |
-| `GET /api/observations/version` | change token, for cheap polling |
+| `GET /api/observations/version` | change token, for cheap polling; its `signals` block is the open-signal token of the push stream ([below](#signal-push-stream-adr-0021)) |
 | `GET /api/observations/:id/path` | one event's stored Spot / Futures price path |
 | `GET /api/reviews/latest?since=&limit=` | the current revision of each Tier 2 review per (coin, batch), oldest first by `reviewedAt` (`since` inclusive ISO time, `limit` 1–500, default 200); each row carries the plan as decimal strings and the Tier 1 record it was made from. Returns `{ rows, serverTime }`. [ADR-0018 addendum](adr/0018-personal-api-tokens.md#addendum-2026-12-04-current-reviews-for-an-execution-client) |
 | `GET /api/observations/changes?since=&limit=` | only what changed since a cursor ([below](#delta-and-bulk-adr-0019)) |
 | `GET /api/research/paths?ids=` or `?after=&limit=` | up to 50 whole paths per request ([below](#delta-and-bulk-adr-0019)) |
+| `GET /api/research/signals/stream` | Server-Sent Events: told at once when star events are published or the open-signal token moves ([below](#signal-push-stream-adr-0021)); counts as one streaming response |
 
 Every other route answers a Bearer request with 403 `BEARER_NOT_ALLOWED`.
 
@@ -175,3 +176,25 @@ Applying an item (it replaces, so applying it twice is harmless):
 - Not in an item: `reason`, `drawFrom`, `drawBasis`, `gaps`, `minuteRange`, `milestones`
   (derived from the whole path). For one event's full detail, read
   `/api/observations/:id/path?unless=<sig>`.
+
+## Signal push stream (ADR-0021)
+
+`GET /api/research/signals/stream` keeps one response open and tells an execution client (trade-bot)
+the moment the set of open star signals changes, so it does not wait for its next poll. It carries
+no rows: on a message, read them from `GET /api/observations` as before.
+
+- Answers `text/event-stream` (not the `{ data, errors }` envelope). `retry: 3000` first, then:
+  - `event: hello`: `{ token, open, lastPublishedAt, checkedAt, maxStreamMs }`;
+  - `event: signals`: the same fields plus `reason` and `eventIds`. `published` comes when the
+    pipeline has just opened events from a published Review Queue (their `lbank_obs_event` ids).
+    `changed` comes when the token moved;
+  - `event: bye`: the server ends the stream after 5 minutes (`maxStreamMs`). Reconnect at once:
+    the token is checked only when a stream opens;
+  - `: keep-alive` comment lines every 20 s.
+- The token is an MD5 over every ACTIVE observation's id, status, Spot listing, pair mapping,
+  reference status and start. A new event, a decided Spot listing or reference, and a closed
+  observation move it. New minutes and prices do not. The same value is `signals.token` in
+  `/version`, so a client that only polls can compare it too.
+- One stream counts against `API_TOKEN_MAX_STREAMS` (4 per token) while it is open, and as one
+  request when it opens.
+

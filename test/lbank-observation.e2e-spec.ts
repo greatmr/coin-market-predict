@@ -71,6 +71,7 @@ import {
   futuresPointsOf,
 } from '../src/modules/lbank-observation/price-path.service.js';
 import { ResearchService } from '../src/modules/lbank-observation/research.service.js';
+import { SignalFeedService } from '../src/modules/lbank-observation/signal-feed.service.js';
 import {
   BUDGET_RESERVE_PER_MINUTE,
   cycleAllowance,
@@ -2949,6 +2950,47 @@ describe('reference latency (follow-up runs, timeline, change token)', () => {
     await runJob('2030-01-02T00:30:00Z');
     const v2 = await read.version();
     expect(v2.lastRunId).not.toBe(v1.lastRunId);
+  });
+});
+
+describe('signal push token (docs/adr/0021-signal-stream.md)', () => {
+  it('moves when an event opens, when its reference and Spot listing are decided and when it closes; not on new minutes', async () => {
+    await setCutover();
+    const feed = app.get(SignalFeedService);
+    const empty = await feed.state();
+    expect(empty).toMatchObject({ open: 0, lastPublishedAt: null });
+
+    const S = t('2030-01-02T00:15:32.457Z').getTime();
+    const sm = Math.floor(S / MIN) * MIN;
+    minute('abc_usdt', sm, [[40_123, '1.01', '3']]);
+    await intake(row(1, 'abc', 3, '2030-01-02T00:07:00.078Z'), {
+      scanCommitAt: '2030-01-02T00:15:32.457Z',
+    });
+    const opened = await feed.state();
+    expect(opened).toMatchObject({ open: 1, lastPublishedAt: '2030-01-02T00:15:32.457Z' });
+    expect(opened.token).not.toBe(empty.token);
+    // Published but not decided yet: a client that needs Spot YES must hear of the next change.
+    let o = await obsOf(1);
+    expect([o.spotStatus, o.referenceStatus]).toEqual(['UNKNOWN', 'PENDING']);
+
+    await runJob('2030-01-02T00:16:06Z');
+    o = await obsOf(1);
+    expect(o.referenceStatus).toBe('VERIFIED');
+    expect(o.spotStatus).not.toBe('UNKNOWN');
+    const decided = await feed.state();
+    expect(decided.token).not.toBe(opened.token);
+    expect(decided.open).toBe(1);
+
+    // New minutes move prices, extremes and data-through, never the token.
+    minute('abc_usdt', sm + 20 * MIN, [[1_000, '1.2', '1']]);
+    await runJob('2030-01-02T00:40:00Z');
+    expect((await obsOf(1)).dataThrough!.getTime()).toBeGreaterThan(sm + 20 * MIN);
+    expect((await feed.state()).token).toBe(decided.token);
+
+    // The window ends: the observation leaves the open set.
+    await runJob(new Date(S + 168 * H + 10 * MIN).toISOString());
+    expect((await obsOf(1)).status).not.toBe('ACTIVE');
+    expect(await feed.state()).toMatchObject({ open: 0, token: empty.token });
   });
 });
 
