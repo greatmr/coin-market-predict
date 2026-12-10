@@ -114,6 +114,18 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   the moment the open-signal token moves (new events via `notePublished` after the intake commit,
   Spot listing / reference decided, observation closed); `signals` in `/version` is the same token.
   No rows in the push; read-only; never a rule input.
+- **Backtest Lab** (`src/modules/backtest-lab/`, `docs/backtest-lab.md`, ADR-0022, M027–M028, `lab:read`):
+  PAPER ONLY, no orders, keys or trade-bot link. The Lab's delivery is vendored and SHA-256 pinned in
+  `vendor/backtest-lab/` (`sim.js` / `opt.js` run as they are via `createRequire`, never re-implemented;
+  rules never changed: a new rule is a new hash and `frozenAt`). `LabForwardService` (own job
+  `LAB_FORWARD_CRON`, lease) builds events from stored data only (Futures ENTRY reference, MARKET
+  1-minute candles of closed minutes through `synced_until`, no Spot, no filled minute), recomputes
+  A / B / C / S / E (E: the Lab's add-on, `rules/strategy_E.json`; its frozen file's hash does not
+  reproduce, so it runs only as delivered and is flagged `hashVerified: false`) from scratch with one
+  continuous 1000 USDT account each and replaces a changed
+  strategy in one transaction (`lab_forward_strategy`, `lab_forward_trade`). `GET /api/lab/forward`
+  (stable field names) and `GET /api/lab/backtest/:file` (the Lab's pinned page, own CSP, sandboxed
+  same-origin iframe). Never a rule, signal or observation input.
 - **Storage scope** (`docs/adr/0008-storage-scope.md`, D4): every coin is screened hourly and kept
   in the registry, but only ranks 1–1200 are stored as snapshots and only Review Queue rows as
   `scan_result`; other coins are counted on `scan_run.counts` and traced on request
@@ -167,8 +179,8 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   prompt is rebuilt from the strategy constants on every message, so it follows strategy updates;
   `CHAT_MAX_MESSAGES` (10) owner messages per conversation; model and effort chosen per message.
 - The live chart in the coin details is TradingView widgets in sandboxed cross-origin iframes
-  (CSP `frame-src https://www.tradingview-widget.com`); never load third-party scripts into the
-  dashboard.
+  (CSP `frame-src https://www.tradingview-widget.com`, plus `'self'` for the Backtest Lab page);
+  never load third-party scripts into the dashboard.
 
 ## Commands
 
@@ -183,6 +195,7 @@ npm run cli -- forward:status           # forward test: star groups, coverage, w
 npm run cli -- observation:status       # LBank Spot observation: cutover, final-only stats, routing check
 npm run cli -- observation:cutover      # show (or --at <future UTC midnight> set) the cutover
 npm run cli -- context:status          # BTC / ETH context: coverage, staleness, events (context:run, context:quality)
+npm run cli -- lab:status              # Backtest Lab paper forward test: engine pins, worker, A/B/C/S/E (lab:run, lab:golden)
 npm run cli -- storage:prune            # dry run of the one-time D4 cleanup (--apply [--vacuum] after a backup)
 npm start                               # API http://127.0.0.1:3000 + scheduler (no pages)
 npm run front:install && npm run front:dev  # dashboard http://127.0.0.1:5173, proxies /api to :3000 (sign in: owner / owner first)

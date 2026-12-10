@@ -17,7 +17,8 @@ export type Permission =
   | 'pipeline:recover'
   | 'agent:use'
   | 'chat:use'
-  | 'tokens:manage';
+  | 'tokens:manage'
+  | 'lab:read';
 
 export interface User {
   id: string;

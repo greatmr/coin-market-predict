@@ -57,4 +57,8 @@ describe('dashboard roles', () => {
   it('keeps personal API tokens owner-only', () => {
     for (const role of USER_ROLES) expect(can(role, 'tokens:manage')).toBe(role === 'owner');
   });
+
+  it('shows the Backtest Lab (paper only) to the owner and the analyzer, not the reviewer', () => {
+    for (const role of USER_ROLES) expect(can(role, 'lab:read')).toBe(role !== 'reviewer');
+  });
 });

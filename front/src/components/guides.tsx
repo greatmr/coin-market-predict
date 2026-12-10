@@ -25,6 +25,7 @@ export type GuideKey =
   | 'forwardResults'
   | 'data'
   | 'context'
+  | 'lab'
   | 'dataQuality'
   | 'exclusions'
   | 'storage'
@@ -350,6 +351,40 @@ export const GUIDES: Record<GuideKey, Guide> = {
       { h: 'Not advice', items: [NOT_ADVICE] },
     ],
     doc: 'docs/market-context.md',
+  },
+  lab: {
+    title: 'How the Backtest Lab works',
+    intro:
+      'The Lab team’s five frozen strategies (A, B, C, S and E), run as PAPER accounts on LBank Futures 1-minute candles: their saved backtests, and the same rules on every signal since 27 Nov 2026. Paper only: no order is placed, nothing is confirmed, nothing here is advice. All five are NOT RELIABLE yet.',
+    sections: [
+      {
+        h: 'Forward test',
+        items: [
+          'One paper account of 1,000 USDT per strategy from the first usable signal (27 Nov 2026), never reset. Margin is locked while a position is open; a signal is skipped when the coin already has an open position, when the strategy’s maximum of open positions is reached, or when free margin is too low.',
+          'Each strategy’s rule is frozen with a hash and a time. Signals that started at or before that time are tagged “backtest”, later ones “forward”. The cards show the whole account and, under it, the forward phase alone (“since freeze”), starting from the account’s realized equity at the freeze.',
+          'The worker runs the Lab’s own engine (unchanged) over every usable signal from scratch and stores the result in one step. A signal is usable when it has LBank Futures 1-minute candles and a Futures reference price (the first valid price requested at or after the observation start). Spot prices are never used.',
+          'Stops, targets and exits are decided only on closed 1-minute candles. When a minute touches both the stop and a target, the stop is counted (worst case, flagged). Entry “1 min after start” is the open of the first candle starting at or after start + 1 min; B enters at the reference price.',
+          'Results update when new candles are stored: about every 5 minutes for the first 6 hours of a signal, every 15 minutes after that. Late data is filled in by the next run, so older results can change slightly.',
+          'Open positions show the last closed candle the engine used, the stop now, which targets filled and the time left to the time exit. The latest Futures price between candles is for viewing only. A trade with more than 30 minutes without candles is marked “data gap”.',
+          'Times are Iran time (UTC+3:30); profit by day groups trades by the Iran date of their entry.',
+        ],
+      },
+      {
+        h: 'Backtest results',
+        items: [
+          'The Lab’s own page with its saved results, exactly as delivered (checked by hash), inside this tab. Its optional Data section can read this server’s research API.',
+        ],
+      },
+      {
+        h: 'Limits',
+        items: [
+          'The strategies were chosen on 14 days (27 Nov to 10 Dec 2026) that contain one big market fall (3–5 Dec).',
+          'Fees, slippage, funding and maintenance margin are the Lab’s assumptions, not exchange data. Futures exists only for part of the signals (a biased subset); overlapping signals of one coin share one price path.',
+          'Judge only after at least 150 closed positions and 21 days of forward signals.',
+        ],
+      },
+    ],
+    doc: 'docs/backtest-lab.md',
   },
   dataQuality: {
     title: 'Reading data quality',

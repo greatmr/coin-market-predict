@@ -4,6 +4,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { AgentModule } from '../agent/agent.module.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { AuthModule, OwnerBootstrap } from '../auth/auth.module.js';
+import { BacktestLabModule } from '../backtest-lab/backtest-lab.module.js';
 import { ForwardTestModule } from '../forward-test/forward-test.module.js';
 import { LbankObservationModule } from '../lbank-observation/lbank-observation.module.js';
 import { MarketContextModule } from '../market-context/market-context.module.js';
@@ -20,6 +21,7 @@ import { AuthController } from './auth.controller.js';
 import { ChatController } from './chat.controller.js';
 import { DashboardController } from './dashboard.controller.js';
 import { ForwardController } from './forward.controller.js';
+import { LabController } from './lab.controller.js';
 import { LbankController } from './lbank.controller.js';
 import { ObservationController } from './observation.controller.js';
 import { PipelineController } from './pipeline.controller.js';
@@ -48,6 +50,7 @@ import { UsersController } from './users.controller.js';
     ForwardTestModule,
     LbankObservationModule,
     MarketContextModule,
+    BacktestLabModule,
     AgentModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: AuthGuard }, OwnerBootstrap],
@@ -67,6 +70,7 @@ import { UsersController } from './users.controller.js';
     ResearchController,
     AgentController,
     ChatController,
+    LabController,
   ],
 })
 export class DashboardModule {}

@@ -1,0 +1,214 @@
+import {
+  Check,
+  Column,
+  Entity,
+  Index,
+  JoinColumn,
+  ManyToOne,
+  PrimaryColumn,
+  type Relation,
+  Unique,
+} from 'typeorm';
+
+import { HasBigintId } from '../../../common/entities/bigint.js';
+
+import { Observation } from '../../lbank-observation/entities/observation.entity.js';
+
+/**
+ * Backtest Lab forward paper test (M027, docs/backtest-lab.md): the stored result of one strategy
+ * version (its key and frozen rule hash), replaced as a whole by the worker in one transaction.
+ * PAPER ONLY. Numbers are the Lab engine's floating-point results (double precision keeps them
+ * exactly); they never feed a rule, star, score, signal or observation.
+ */
+@Entity({ name: 'lab_forward_strategy' })
+@Check('lab_forward_strategy_key', `strategy IN ('A', 'B', 'C', 'S', 'E')`)
+export class LabForwardStrategy {
+  @PrimaryColumn({ type: 'text' })
+  strategy!: string;
+
+  /**
+   * The frozen rule's hash (rules/strategies_4.json, rules/strategy_E.json); a new rule is a new hash
+   * and a new row.
+   */
+  @PrimaryColumn({ name: 'rules_hash', type: 'text' })
+  rulesHash!: string;
+
+  @Column({ type: 'text' })
+  name!: string;
+
+  @Column({ name: 'frozen_at', type: 'timestamptz' })
+  frozenAt!: Date;
+
+  /** How the worker builds events and its view (LAB_FORWARD_VERSION). */
+  @Column({ name: 'forward_version', type: 'text' })
+  forwardVersion!: string;
+
+  /** SHA-256 over the pinned engine and rule files the result was computed with. */
+  @Column({ name: 'engine_sha256', type: 'text' })
+  engineSha256!: string;
+
+  /** Hash of the stored result: a run whose result has this hash writes nothing. */
+  @Column({ name: 'result_sig', type: 'text' })
+  resultSig!: string;
+
+  @Column({ name: 'equity_usdt', type: 'double precision' })
+  equityUsdt!: number;
+
+  @Column({ name: 'net_usdt', type: 'double precision' })
+  netUsdt!: number;
+
+  @Column({ name: 'open_positions', type: 'integer' })
+  openPositions!: number;
+
+  /** Skips by reason: event (not usable), engine, rule filter, account. */
+  @Column({ type: 'jsonb' })
+  skips!: Record<string, unknown>;
+
+  /** The view the endpoint serves for this strategy (metrics, curve, days, open positions). */
+  @Column({ type: 'jsonb' })
+  view!: Record<string, unknown>;
+
+  @Column({ name: 'events_checked', type: 'integer' })
+  eventsChecked!: number;
+
+  @Column({ name: 'events_usable', type: 'integer' })
+  eventsUsable!: number;
+
+  /** End of the newest closed Futures 1-minute candle the run used. */
+  @Column({ name: 'data_through', type: 'timestamptz', nullable: true })
+  dataThrough!: Date | null;
+
+  /** When this result was stored (it changed). */
+  @Column({ name: 'computed_at', type: 'timestamptz' })
+  computedAt!: Date;
+
+  /** The last run that confirmed it (unchanged runs touch only this, at most once a minute). */
+  @Column({ name: 'checked_at', type: 'timestamptz' })
+  checkedAt!: Date;
+}
+
+/**
+ * One trade of a strategy's rule (README § 4.4): an entered trade, taken by the continuous paper
+ * account or skipped by it (MAX_OPEN, SAME_COIN, NO_MARGIN). Replaced with its strategy row.
+ */
+@Entity({ name: 'lab_forward_trade' })
+@Unique('ux_lab_forward_trade_event', ['strategy', 'rulesHash', 'observationId'])
+@Index('ix_lab_forward_trade_observation', ['observationId'])
+@Check('lab_forward_trade_side', `side IN ('long', 'short')`)
+@Check('lab_forward_trade_phase', `phase IN ('backtest', 'forward')`)
+@Check('lab_forward_trade_status', `status IN ('OPEN', 'CLOSED')`)
+@Check(
+  'lab_forward_trade_taken',
+  `(taken AND skip_reason IS NULL AND margin_usdt IS NOT NULL AND result_usdt IS NOT NULL)
+   OR (NOT taken AND skip_reason IN ('MAX_OPEN', 'SAME_COIN', 'NO_MARGIN') AND margin_usdt IS NULL AND result_usdt IS NULL)`,
+)
+@Check(
+  'lab_forward_trade_exit',
+  `(status = 'CLOSED' AND exit_at IS NOT NULL AND exit_price IS NOT NULL AND mark_at IS NULL)
+   OR (status = 'OPEN' AND exit_at IS NULL AND exit_price IS NULL)`,
+)
+export class LabForwardTrade extends HasBigintId {
+  @Column({ type: 'text' })
+  strategy!: string;
+
+  @Column({ name: 'rules_hash', type: 'text' })
+  rulesHash!: string;
+
+  @ManyToOne(() => LabForwardStrategy, { onDelete: 'CASCADE' })
+  @JoinColumn([
+    { name: 'strategy', referencedColumnName: 'strategy' },
+    { name: 'rules_hash', referencedColumnName: 'rulesHash' },
+  ])
+  strategyRow?: Relation<LabForwardStrategy>;
+
+  /** The LBank observation (the Lab's event id). */
+  @Column({ name: 'observation_id', type: 'uuid' })
+  observationId!: string;
+
+  @ManyToOne(() => Observation, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'observation_id' })
+  observation?: Relation<Observation>;
+
+  @Column({ type: 'text' })
+  symbol!: string;
+
+  @Column({ name: 'cmc_id', type: 'integer' })
+  cmcId!: number;
+
+  @Column({ type: 'smallint' })
+  stars!: number;
+
+  @Column({ type: 'text' })
+  side!: 'long' | 'short';
+
+  /** backtest: the event started at or before frozenAt; forward: after (display only). */
+  @Column({ type: 'text' })
+  phase!: 'backtest' | 'forward';
+
+  @Column({ name: 'event_start', type: 'timestamptz' })
+  eventStart!: Date;
+
+  @Column({ name: 'entry_at', type: 'timestamptz' })
+  entryAt!: Date;
+
+  @Column({ name: 'entry_price', type: 'double precision' })
+  entryPrice!: number;
+
+  @Column({ name: 'exit_at', type: 'timestamptz', nullable: true })
+  exitAt!: Date | null;
+
+  /** Fill price of the last exit (before slippage and fees, which are in ret_pct). */
+  @Column({ name: 'exit_price', type: 'double precision', nullable: true })
+  exitPrice!: number | null;
+
+  /** OPEN: the end and close of the last closed candle the engine used (the mark). */
+  @Column({ name: 'mark_at', type: 'timestamptz', nullable: true })
+  markAt!: Date | null;
+
+  @Column({ name: 'mark_price', type: 'double precision', nullable: true })
+  markPrice!: number | null;
+
+  /** The engine's t.reason: TP, SL, TRAIL, BE, TIME, LIQ, WINDOW_END, or OPEN. */
+  @Column({ type: 'text' })
+  reason!: string;
+
+  @Column({ type: 'text' })
+  status!: 'OPEN' | 'CLOSED';
+
+  /** Result on margin after the assumed costs, % (OPEN: at the mark). */
+  @Column({ name: 'ret_pct', type: 'double precision' })
+  retPct!: number;
+
+  @Column({ name: 'worst_case', type: 'boolean' })
+  worstCase!: boolean;
+
+  @Column({ type: 'boolean' })
+  liquidated!: boolean;
+
+  @Column({ type: 'boolean' })
+  taken!: boolean;
+
+  @Column({ name: 'skip_reason', type: 'text', nullable: true })
+  skipReason!: 'MAX_OPEN' | 'SAME_COIN' | 'NO_MARGIN' | null;
+
+  @Column({ name: 'margin_usdt', type: 'double precision', nullable: true })
+  marginUsdt!: number | null;
+
+  /** Taken only: margin × ret_pct (OPEN: unrealized). */
+  @Column({ name: 'result_usdt', type: 'double precision', nullable: true })
+  resultUsdt!: number | null;
+
+  /** Longest run of minutes without a candle while the trade was open (> 30: data gap). */
+  @Column({ name: 'gap_minutes', type: 'integer' })
+  gapMinutes!: number;
+
+  /** Minutes of that span with no stored candle at all (the rest had no trades). */
+  @Column({ name: 'missing_minutes', type: 'integer' })
+  missingMinutes!: number;
+
+  /** Legs, targets, stop now, liquidation price, excursions (display only). */
+  @Column({ type: 'jsonb' })
+  detail!: Record<string, unknown>;
+}
+
+export const LAB_ENTITIES = [LabForwardStrategy, LabForwardTrade];

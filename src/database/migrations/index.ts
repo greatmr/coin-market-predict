@@ -24,6 +24,8 @@ import { M023LbankFuturesCandles1793923200023 } from './1793923200023-M023LbankF
 import { M024ApiTokens1793923200024 } from './1793923200024-M024ApiTokens.js';
 import { M025ResearchChangeLog1793923200025 } from './1793923200025-M025ResearchChangeLog.js';
 import { M026MarketContext1793923200026 } from './1793923200026-M026MarketContext.js';
+import { M027BacktestLab1793923200027 } from './1793923200027-M027BacktestLab.js';
+import { M028BacktestLabStrategyE1793923200028 } from './1793923200028-M028BacktestLabStrategyE.js';
 
 /**
  * Every migration, in order, listed explicitly (no glob, so TypeScript tests and compiled ESM load
@@ -57,4 +59,6 @@ export const MIGRATIONS = [
   M024ApiTokens1793923200024,
   M025ResearchChangeLog1793923200025,
   M026MarketContext1793923200026,
+  M027BacktestLab1793923200027,
+  M028BacktestLabStrategyE1793923200028,
 ];

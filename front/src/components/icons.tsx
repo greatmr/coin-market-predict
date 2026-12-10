@@ -56,6 +56,14 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M5 12c0 1.66 3.13 3 7 3s7-1.34 7-3" />
     </>
   ),
+  // Backtest Lab: a flask (paper experiments, no orders).
+  lab: (
+    <>
+      <path d="M9 3h6" />
+      <path d="M10 3v6.5L4.8 18.2A1.8 1.8 0 0 0 6.3 21h11.4a1.8 1.8 0 0 0 1.5-2.8L14 9.5V3" />
+      <path d="M7.2 15h9.6" />
+    </>
+  ),
   chat: <path d="M4 5h16v11H9l-5 4z" />,
   batches: <path d="M3 12h4l2-6 4 12 2-6h6" />,
   access: <path d="M21 4L3 11l6 2 2 6 3-4 4 3z" />,

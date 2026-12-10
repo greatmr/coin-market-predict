@@ -1,0 +1,63 @@
+{
+  "kind": "frozen-v6b",
+  "frozenAt": "2026-12-08T14:03:51.308Z",
+  "hash": "0b76e18d",
+  "note": "Paper only. Not confirmed. Only signals whose observation starts after frozenAt count as new.",
+  "assumptions": {
+    "mmrPct": 0.5,
+    "feePct": 0.1,
+    "slipPct": 0.05,
+    "fundPct8h": 0,
+    "gapFill": true
+  },
+  "account": {
+    "capital": 1000,
+    "riskPerTradeUsdt": 5,
+    "onePositionPerCoin": true
+  },
+  "strategies": [
+    {
+      "direction": "long",
+      "entry": "first Futures price",
+      "rule": {
+        "entry": 0,
+        "sl": 10,
+        "tpMode": "r",
+        "tps": [
+          {
+            "d": 1,
+            "size": 25
+          },
+          {
+            "d": 2,
+            "size": 25
+          },
+          {
+            "d": 3,
+            "size": 25
+          },
+          {
+            "d": 4,
+            "size": 25
+          }
+        ],
+        "stopMove": "none",
+        "trailPct": 10,
+        "trailAct": 20,
+        "beTrig": 0,
+        "beOff": 0,
+        "holdH": 4,
+        "filter": {
+          "k": "stars",
+          "op": ">=",
+          "v": 3
+        },
+        "side": "long",
+        "lev": 5,
+        "margin": 10
+      },
+      "text": "LONG 5×, margin 10 USDT · only 3★ or more · entry: first Futures price · SL 10% · TP 1R=10% close 25% / 2R=20% close 25% / 3R=30% close 25% / 4R=40% close 25% · stop not moved after targets · trailing 10% after +20% · time exit 4 h",
+      "label": "NOT RELIABLE"
+    }
+  ]
+}

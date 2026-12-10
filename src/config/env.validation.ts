@@ -189,6 +189,15 @@ const schema = z
     MARKET_CONTEXT_CRON: z.string().default('15 2,32 * * * *'),
     MARKET_CONTEXT_BACKFILL_PER_TICK: z.coerce.number().int().min(0).max(200).default(20),
     /**
+     * Backtest Lab forward paper test (docs/backtest-lab.md, ADR-0022): PAPER ONLY, no orders. Every
+     * LAB_FORWARD_CRON the worker reads the observations' Futures inputs (one query) and, when they
+     * changed, recomputes every strategy's account (A, B, C, S, E) from scratch; events whose result
+     * is final are not simulated again. New candles land every 5 minutes for windows younger than
+     * 6 h (15 after), so that is the real update step. Empty cron disables it.
+     */
+    LAB_FORWARD_ENABLED: bool.default(true),
+    LAB_FORWARD_CRON: z.string().default('*/20 * * * * *'),
+    /**
      * Shared raw 1-minute candles older than this many days, once no unfinished observation of their
      * pair needs them, are archived per pair and UTC day (gzip CSV + SHA-256, kept) and then deleted.
      * 0 keeps every raw candle (no archive needed).

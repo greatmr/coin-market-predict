@@ -26,7 +26,7 @@ Agent
 Live chart
 - TradingView widgets only as sandboxed cross-origin iframes (`tvFrame` in
   `front/src/features/coin/panels/ChartPanel.tsx`); no third-party `<script>`, CSP `frame-src`
-  lists only the widget origin.
+  lists only the widget origin and `'self'` (the Backtest Lab's pinned page, ADR-0022).
 - Symbols are proxies (TradingView has no LBank Spot): CMC venue markets for the CMC id first,
   labelled fallbacks after. Never match an asset by ticker alone without saying so.
 

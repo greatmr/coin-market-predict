@@ -1,0 +1,12 @@
+{
+  "snapshot": "2026-12-10T08:34Z",
+  "note": "All signals of the snapshot, rule applied as frozen; account 1000 USDT with margin locking (Opt.account), margin 10, no open limit. Same format as golden_summary.json of the main package.",
+  "strategies": {
+    "E": {
+      "signalsChecked": 1667,
+      "tradesFromRule": 366,
+      "positionsTaken": 340,
+      "netUsdt": 275.39
+    }
+  }
+}

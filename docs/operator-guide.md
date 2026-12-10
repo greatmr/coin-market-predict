@@ -419,6 +419,24 @@ CMC's hourly and daily BTC / ETH rows and the context events found on them
   STALE means the newest stored hour ended more than 2 h ago: look at `lastError` and the CMC
   website client's circuit on _Runs & health_.
 
+## 5d. Backtest Lab (paper)
+
+The Lab team's saved backtests and a live **paper** forward test of their five frozen Futures
+strategies, A, B, C, S and the add-on E ([backtest-lab.md](backtest-lab.md), ADR-0022). Paper only:
+no orders, no exchange keys, no link to trade-bot; all five strategies are NOT RELIABLE. E is marked
+"hash not verified" until the Lab answers (backtest-lab.md § 9).
+
+- **Backtest Lab** page (group Screen, owner and analyzer): _Forward test (paper)_ (cards, comparison,
+  open positions, equity curve with the freeze line, profit by Iran date, trades) and _Backtest
+  results_ (the Lab's own page).
+- **Job**: `LAB_FORWARD_CRON` (`*/20 * * * * *`: one cheap check, a recompute only when candles or
+  references changed), `LAB_FORWARD_ENABLED` (pause). New candles arrive with the Futures candle job:
+  every 5 minutes in a window's first 6 hours, every 15 minutes after.
+- **Checks**: `lab:status`; `lab:golden` on a production copy taken after 2026-12-10 08:40 UTC
+  (`npm run db:pull-prod -- --target-db <name>` keeps your local database; it passed on the copy of
+  2026-12-10 20:40 UTC); send any differing event ids to the Lab team. If the tab says the Lab files
+  changed, the vendored files no longer match their pins: restore them from git.
+
 ## 6. Command reference
 
 | Command                                          | Purpose                                                                                |
@@ -443,6 +461,9 @@ CMC's hourly and daily BTC / ETH rows and the context events found on them
 | `context:run [--backfill N] [--revisions]`       | BTC / ETH context: one run now (latest rows, backfill, events, signal links) (§ 5c)    |
 | `context:status`                                 | BTC / ETH context coverage, staleness, gaps, events and linked signals                 |
 | `context:quality [--sample N]`                   | BTC / ETH context data-quality report                                                  |
+| `lab:status`                                     | Backtest Lab: engine pins, worker, A / B / C / S / E whole and forward numbers (§ 5d)  |
+| `lab:run`                                        | Backtest Lab: one full from-scratch run now (normally automatic, every 20 s)           |
+| `lab:golden [--partial] [--lab-adapter]`         | Backtest Lab: the README § 6.2 golden check; prints the differing event ids            |
 
 ## 7. Troubleshooting
 

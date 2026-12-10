@@ -10,8 +10,10 @@ map $http_x_forwarded_proto $forwarded_proto {
 
 # Self-hosted scripts, styles and fonts only; CMC logos as images; the TradingView chart only as a
 # sandboxed cross-origin iframe. CSP_CONNECT_SRC adds the API origin when it is on another host.
+# frame-src 'self': the Backtest Lab tab frames the Lab's own page, which the API serves under
+# /api/lab/backtest/ with its own CSP (docs/backtest-lab.md).
 map $host $dashboard_csp {
-    default "default-src 'self'; img-src 'self' data: https://s2.coinmarketcap.com; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self' ${CSP_CONNECT_SRC}; frame-src https://www.tradingview-widget.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
+    default "default-src 'self'; img-src 'self' data: https://s2.coinmarketcap.com; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self' ${CSP_CONNECT_SRC}; frame-src 'self' https://www.tradingview-widget.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
 }
 
 server {

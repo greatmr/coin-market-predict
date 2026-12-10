@@ -14,6 +14,7 @@ export type SectionKey =
   | 'forward'
   | 'data'
   | 'context'
+  | 'lab'
   | 'batches'
   | 'access'
   | 'users'
@@ -90,6 +91,15 @@ export const SECTIONS: readonly Section[] = [
     label: 'BTC / ETH context',
     title: 'BTC / ETH context',
     sub: 'Stored CMC hourly and daily rows of BTC and ETH, their volume ÷ market cap against the median of earlier rows, and the context events. Display only: no signal, star, score or rule reads it.',
+  },
+  {
+    key: 'lab',
+    group: 'screen',
+    path: '/backtest-lab',
+    label: 'Backtest Lab',
+    title: 'Backtest Lab',
+    sub: 'The Lab’s saved backtests, and a PAPER forward test of its five frozen strategies on LBank Futures 1-minute candles. Paper only: no order, not confirmed, not advice.',
+    permission: 'lab:read',
   },
   {
     key: 'chat',

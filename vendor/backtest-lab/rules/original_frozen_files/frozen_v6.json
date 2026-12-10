@@ -1,0 +1,101 @@
+{
+  "kind": "frozen-v6",
+  "frozenAt": "2026-12-08T12:58:34.633Z",
+  "hash": "1dc563ed",
+  "note": "Paper only. Not confirmed. Only signals whose observation starts after frozenAt count as new.",
+  "assumptions": {
+    "mmrPct": 0.5,
+    "feePct": 0.1,
+    "slipPct": 0.05,
+    "fundPct8h": 0,
+    "gapFill": true
+  },
+  "account": {
+    "capital": 1000,
+    "riskPerTradeUsdt": 5,
+    "onePositionPerCoin": true
+  },
+  "main": "short",
+  "strategies": [
+    {
+      "direction": "long",
+      "rule": {
+        "entry": 1,
+        "sl": 5,
+        "tpMode": "r",
+        "tps": [
+          {
+            "d": 4,
+            "size": 100
+          }
+        ],
+        "stopMove": "none",
+        "trailPct": 5,
+        "trailAct": 10,
+        "beTrig": 0,
+        "beOff": 0,
+        "holdH": 4,
+        "filter": {
+          "k": "and",
+          "list": [
+            {
+              "k": "stars",
+              "op": ">=",
+              "v": 3
+            },
+            {
+              "k": "move",
+              "op": "<",
+              "v": 0
+            }
+          ]
+        },
+        "side": "long",
+        "lev": 10,
+        "margin": 10
+      },
+      "text": "LONG 10×, margin 10 USDT · only 3★ or more and only if price at entry vs the first Futures quote is below 0% · entry: first candle 1 min after start · SL 5% · TP 4R=20% close 100% · stop not moved after targets · trailing 5% after +10% · time exit 4 h",
+      "label": "NOT RELIABLE"
+    },
+    {
+      "direction": "short",
+      "rule": {
+        "entry": 15,
+        "sl": 5,
+        "tpMode": "r",
+        "tps": [
+          {
+            "d": 5,
+            "size": 100
+          }
+        ],
+        "stopMove": "none",
+        "trailPct": 5,
+        "trailAct": 5,
+        "beTrig": 5,
+        "beOff": 0.3,
+        "holdH": 72,
+        "filter": {
+          "k": "and",
+          "list": [
+            {
+              "k": "stars",
+              "op": ">=",
+              "v": 2
+            },
+            {
+              "k": "move",
+              "op": ">",
+              "v": 0
+            }
+          ]
+        },
+        "side": "short",
+        "lev": 10,
+        "margin": 10
+      },
+      "text": "SHORT 10×, margin 10 USDT · only 2★ or more and only if price at entry vs the first Futures quote is above 0% · entry: first candle 15 min after start · SL 5% · TP 5R=25% close 100% · stop not moved after targets · trailing 5% after +5% · break-even after +5% (stop at 0.3%) · time exit 72 h",
+      "label": "NOT RELIABLE"
+    }
+  ]
+}

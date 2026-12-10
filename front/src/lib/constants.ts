@@ -132,7 +132,7 @@ export const ROLE_TEXT: Record<Role, readonly [string, string]> = {
   owner: ['Owner', 'Everything, including users, the Telegram audience and the Claude agent.'],
   analyzer: [
     'Analyzer',
-    'Every data page, run health and exports; can reprocess a batch and refresh the LBank list.',
+    'Every data page, run health, exports and the Backtest Lab; can reprocess a batch and refresh the LBank list.',
   ],
   reviewer: ['Reviewer', 'Market pages and coin details; records reviews and LBank decisions.'],
 };
@@ -148,4 +148,5 @@ export const PERMISSION_TEXT: Record<Permission, string> = {
   'agent:use': 'Ask the Claude agent for its view on a coin (limited runs)',
   'chat:use': 'Chat with the Claude analyst desk (limited messages per conversation)',
   'tokens:manage': 'Create and revoke read-only API tokens for external research clients',
+  'lab:read': 'See the Backtest Lab: saved backtests and the paper forward test (paper only)',
 };

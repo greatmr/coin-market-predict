@@ -17,6 +17,9 @@ import { buildDataSourceOptions } from './database/typeorm-options.js';
 
 import { USER_ROLES, type UserRole } from './modules/auth/permissions.js';
 import { BOOTSTRAP_OWNER, UserError, UsersService } from './modules/auth/users.service.js';
+import { LabForwardService, goldenText } from './modules/backtest-lab/lab-forward.service.js';
+import { LabViewService } from './modules/backtest-lab/lab-view.service.js';
+import { LAB_GOLDEN_BEFORE, LAB_GOLDEN_STORED_BY } from './modules/backtest-lab/lab.constants.js';
 import { parseCmcHistoryCsv } from './modules/daily-metrics/csv-import.js';
 import { DailyMetricsService } from './modules/daily-metrics/daily-metrics.service.js';
 import { ForwardExportService } from './modules/forward-test/forward-export.service.js';
@@ -114,6 +117,18 @@ const HELP = `Coins Predicts CLI — Two-Tier VMC strategy (docs/strategy-two-ti
   context:status               BTC / ETH context coverage per series, last fetches, events per type
   context:quality [--sample N] Data-quality report (gaps, nulls, revisions, listing vs hourly rows,
                                daily reference check, table sizes, requests used)
+
+  Backtest Lab (docs/backtest-lab.md; PAPER ONLY, no orders; its own job, every LAB_FORWARD_CRON)
+  lab:status                   Engine and rule check, worker settings, each strategy's stored paper
+                               account (whole and since its freeze), last run, data-through
+  lab:run                      One forward run now under its lease, every event simulated again
+                               from scratch (the scheduled runs reuse closed trades' results)
+  lab:golden [--before ISO] [--stored-by ISO] [--ids FILE] [--golden DIR] [--partial] [--lab-adapter] [--json]
+                               README § 6.2: the snapshot's events from the candle minutes before
+                               --before (default 2026-12-10T08:34Z) stored by --stored-by (08:40Z),
+                               every rule at once (A, B, C, S, E), row by row and totals; --partial
+                               on an older copy of the data; --lab-adapter builds events with the
+                               Lab's api.js
   observation:update           Run the observation job now (evidence, LBank candles, results)
   observation:cadence [--from ISO] [--to ISO] [--at ISO] [--json]
                                Read-only: Spot runs (minute cycles, sweeps) and Futures polls in a
@@ -559,6 +574,29 @@ async function main() {
               )) as Array<{ n: number }>
           )[0]?.n,
         });
+        break;
+      }
+      case 'lab:status': {
+        out(await ctx.get(LabViewService).status());
+        break;
+      }
+      case 'lab:run': {
+        const r = await ctx.get(LabForwardService).tick({ full: true });
+        out(r);
+        if ('skipped' in r) process.exitCode = 1;
+        break;
+      }
+      case 'lab:golden': {
+        const r = await ctx.get(LabForwardService).golden({
+          at: new Date(arg('--before') ?? LAB_GOLDEN_BEFORE),
+          storedBy: new Date(arg('--stored-by') ?? LAB_GOLDEN_STORED_BY),
+          idsFile: arg('--ids'),
+          goldenDir: arg('--golden'),
+          partial: process.argv.includes('--partial'),
+          labAdapter: process.argv.includes('--lab-adapter'),
+        });
+        out(process.argv.includes('--json') ? r : goldenText(r));
+        if (!r.passed) process.exitCode = 1;
         break;
       }
       case 'context:quality': {

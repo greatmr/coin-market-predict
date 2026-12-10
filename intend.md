@@ -83,6 +83,17 @@ client (trade-bot): one read-only Server-Sent Events route that tells it the mom
 published or their Spot listing, reference or status changes, so it does not wait for a poll. It adds
 no rule, status or stored value.
 
+Added 2026-12-10 (`docs/backtest-lab.md`, `docs/adr/0022-backtest-lab.md`): a **Backtest Lab** tab
+from the Lab team's handoff: their saved backtests (their own page, as delivered), and a live
+**paper** forward test of their four frozen Futures strategies (A, B, C, S) on the stored LBank Futures
+1-minute candles, one continuous 1000 USDT account per strategy from 27 Nov 2026 with the trades after
+each freeze shown on their own. Their engine runs unchanged and pinned; every number is labelled
+paper, not confirmed, and all four strategies NOT RELIABLE (chosen on 14 days that contain the 3-5 Dec
+fall). No orders, no exchange keys, no link to trade-bot, and no change to any signal, rule or stored
+observation. Later the same day the Lab added a fifth strategy, **E** (long, 2 stars or more, frozen
+10 Dec 2026 15:38 UTC; it failed their hidden-block test and is there only to compare with A on new
+signals). It runs the same way, from 27 Nov, and is also NOT RELIABLE.
+
 Changed 2026-11-24 (`docs/adr/0008-storage-scope.md`, D4): the Eligible, Needs review and Excluded
 pages and exports are gone. Every coin is still screened each hour and kept in the coin registry,
 but only what the strategy found (the Review Queue) is stored per coin; everything else is counted
