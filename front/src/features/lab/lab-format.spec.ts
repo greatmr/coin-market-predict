@@ -54,13 +54,18 @@ describe('Backtest Lab display helpers', () => {
   });
 
   it('finds the Iran day starts (20:30 UTC) inside a span', () => {
-    const days = iranDayStarts(Date.parse('2026-11-27T12:07:00Z'), Date.parse('2026-11-29T20:30:00Z'));
+    const days = iranDayStarts(
+      Date.parse('2026-11-27T12:07:00Z'),
+      Date.parse('2026-11-29T20:30:00Z'),
+    );
     expect(days.map((t) => new Date(t).toISOString())).toEqual([
       '2026-11-27T20:30:00.000Z',
       '2026-11-28T20:30:00.000Z',
       '2026-11-29T20:30:00.000Z',
     ]);
-    expect(iranDayStarts(Date.parse('2026-11-27T20:31:00Z'), Date.parse('2026-11-28T20:29:00Z'))).toEqual([]);
+    expect(
+      iranDayStarts(Date.parse('2026-11-27T20:31:00Z'), Date.parse('2026-11-28T20:29:00Z')),
+    ).toEqual([]);
   });
 
   it('sorts with nulls last in both directions, stable among equals', () => {

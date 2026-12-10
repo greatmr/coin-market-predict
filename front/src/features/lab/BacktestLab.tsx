@@ -2,7 +2,15 @@
 // with its saved backtests, and the stored PAPER forward test of its frozen strategies (A, B, C, S,
 // E). Every number comes from `GET /api/lab/forward` as the worker stored it; this page formats,
 // sorts and pages. Paper only: no order, not confirmed, not advice; every strategy is NOT RELIABLE.
-import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import { LoadError, SkeletonTable } from '../../components/ui';
 import { api } from '../../lib/api';
@@ -146,12 +154,26 @@ export default function BacktestLab() {
           ))}
         </div>
       </div>
-      <div role="tabpanel" id="lab-pane-forward" aria-labelledby="lab-tab-forward" hidden={tab !== 'forward'}>
+      <div
+        role="tabpanel"
+        className="lab-pane"
+        id="lab-pane-forward"
+        aria-labelledby="lab-tab-forward"
+        hidden={tab !== 'forward'}
+      >
         {error && !data ? <LoadError error={error} /> : null}
-        {!data && !error ? <SkeletonTable rows={6} label="Loading the paper forward test…" /> : null}
+        {!data && !error ? (
+          <SkeletonTable rows={6} label="Loading the paper forward test…" />
+        ) : null}
         {data ? <ForwardPane data={data} live={live} stale={!!error} /> : null}
       </div>
-      <div role="tabpanel" id="lab-pane-backtest" aria-labelledby="lab-tab-backtest" hidden={tab !== 'backtest'}>
+      <div
+        role="tabpanel"
+        className="lab-pane"
+        id="lab-pane-backtest"
+        aria-labelledby="lab-tab-backtest"
+        hidden={tab !== 'backtest'}
+      >
         {framed ? <BacktestPane /> : null}
       </div>
     </>
@@ -167,7 +189,8 @@ function PaperBanner({ data }: { data: LabForward | null }) {
       </b>
       <details>
         <summary>
-          {data ? `All ${data.strategies.length} strategies are` : 'Every strategy is'} NOT RELIABLE. Data limits
+          {data ? `All ${data.strategies.length} strategies are` : 'Every strategy is'} NOT
+          RELIABLE. Data limits
         </summary>
         <ul>
           {(data?.limits ?? []).map((l) => (
@@ -175,8 +198,9 @@ function PaperBanner({ data }: { data: LabForward | null }) {
           ))}
           {data ? (
             <li>
-              Costs (the Lab’s assumptions): fee {data.costs.feePct}% and slippage {data.costs.slipPct}% per side,
-              funding {data.costs.fundPct8h}%, maintenance margin {data.costs.mmrPct}%.
+              Costs (the Lab’s assumptions): fee {data.costs.feePct}% and slippage{' '}
+              {data.costs.slipPct}% per side, funding {data.costs.fundPct8h}%, maintenance margin{' '}
+              {data.costs.mmrPct}%.
             </li>
           ) : null}
         </ul>
@@ -198,8 +222,8 @@ function BacktestPane() {
     return (
       <div className="panel">
         <p className="muted small">
-          The Lab’s page is shown inside this tab only when the dashboard and the API share one origin. {open}{' '}
-          (signed in to the API’s origin).
+          The Lab’s page is shown inside this tab only when the dashboard and the API share one
+          origin. {open} (signed in to the API’s origin).
         </p>
       </div>
     );
@@ -224,7 +248,15 @@ function BacktestPane() {
 
 // ── Forward test ────────────────────────────────────────────────────────────────────────
 
-function ForwardPane({ data, live, stale }: { data: LabForward; live: Live | null; stale: boolean }) {
+function ForwardPane({
+  data,
+  live,
+  stale,
+}: {
+  data: LabForward;
+  live: Live | null;
+  stale: boolean;
+}) {
   const [qs, setQs] = useQueryState(DEFAULTS);
   const lastRun = live?.lastRun ?? data.lastRun;
   const dataThrough = live?.dataThrough ?? data.dataThrough;
@@ -238,24 +270,42 @@ function ForwardPane({ data, live, stale }: { data: LabForward; live: Live | nul
     <>
       <div className="lab-status muted small">
         <span>
-          Last run <b>{iranTime(lastRun)}</b> · candles through <b>{iranTime(dataThrough)}</b> (Iran time)
+          Last run <b>{iranTime(lastRun)}</b> · candles through <b>{iranTime(dataThrough)}</b> (Iran
+          time)
         </span>
         <span>
-          Checked every 20 s; new Futures candles arrive about every 5 min in a signal’s first 6 h, every 15 min after.
+          Checked every 20 s; new Futures candles arrive about every 5 min in a signal’s first 6 h,
+          every 15 min after.
         </span>
-        {stale ? <span className="lab-neg">This page could not refresh: the numbers may be old.</span> : null}
-        {!data.engine.ok ? <span className="lab-neg">Engine not loaded: {data.engine.problem}</span> : null}
-        {!data.worker.enabled ? <span className="lab-neg">The forward worker is switched off.</span> : null}
+        {stale ? (
+          <span className="lab-neg">This page could not refresh: the numbers may be old.</span>
+        ) : null}
+        {!data.engine.ok ? (
+          <span className="lab-neg">Engine not loaded: {data.engine.problem}</span>
+        ) : null}
+        {!data.worker.enabled ? (
+          <span className="lab-neg">The forward worker is switched off.</span>
+        ) : null}
         {data.engine.ok && computed < strategies.length ? (
           <span>Not computed yet: the worker has not stored a result for every rule.</span>
         ) : null}
       </div>
       <div className="lab-cards">
         {strategies.map((s) => (
-          <StrategyCard key={s.key} s={s} on={s.key === selected?.key} onPick={() => setQs({ s: s.key, page: 1 })} />
+          <StrategyCard
+            key={s.key}
+            s={s}
+            on={s.key === selected?.key}
+            onPick={() => setQs({ s: s.key, page: 1 })}
+          />
         ))}
       </div>
-      <Comparison strategies={strategies} sort={qs.sort} dir={qs.dir as SortDir} onSort={(sort, dir) => setQs({ sort, dir })} />
+      <Comparison
+        strategies={strategies}
+        sort={qs.sort}
+        dir={qs.dir as SortDir}
+        onSort={(sort, dir) => setQs({ sort, dir })}
+      />
       {selected ? <StrategyDetail s={selected} data={data} live={live} now={now} /> : null}
     </>
   );
@@ -265,14 +315,19 @@ function StrategyCard({ s, on, onPick }: { s: LabStrategy; on: boolean; onPick: 
   const w = s.whole;
   const f = s.forward;
   return (
-    <button type="button" className={`lab-card${on ? ' on' : ''}`} aria-pressed={on} onClick={onPick}>
+    <button
+      type="button"
+      className={`lab-card${on ? ' on' : ''}`}
+      aria-pressed={on}
+      onClick={onPick}
+    >
       <span className="lab-card-head">
         <b>{s.name}</b>
         <span className="chip rose">{s.label}</span>
       </span>
       <span className="muted small">
-        {s.side} · {s.leverage}× · margin {s.marginUsdt} USDT{s.maxOpen ? ` · max ${s.maxOpen} open` : ''} · hold{' '}
-        {s.holdHours} h
+        {s.side} · {s.leverage}× · margin {s.marginUsdt} USDT
+        {s.maxOpen ? ` · max ${s.maxOpen} open` : ''} · hold {s.holdHours} h
       </span>
       {w ? (
         <>
@@ -288,8 +343,9 @@ function StrategyCard({ s, on, onPick }: { s: LabStrategy; on: boolean; onPick: 
             <span className="tile-label">since freeze {iranTime(f?.since ?? s.frozenAt)}</span>
             {f ? (
               <span>
-                {f.positions} positions · <span className={tone(f.netUsdt)}>{usdt(f.netUsdt)}</span> (
-                {pct(f.netPct)}) · win {pct(f.winPct, { digits: 0, signed: false })} · open {f.open}
+                {f.positions} positions · <span className={tone(f.netUsdt)}>{usdt(f.netUsdt)}</span>{' '}
+                ({pct(f.netPct)}) · win {pct(f.winPct, { digits: 0, signed: false })} · open{' '}
+                {f.open}
               </span>
             ) : null}
           </span>
@@ -311,8 +367,9 @@ function CardFacts({ m }: { m: LabMetrics }) {
       <span>
         <i>Win</i> {pct(m.winPct, { digits: 1, signed: false })}
       </span>
-      <span>
-        <i>Max drawdown</i> {usdt(m.maxDrawdownUsdt, { signed: false })} ({pct(m.maxDrawdownPct, { signed: false })})
+      <span className="lab-wide">
+        <i>Max drawdown</i> {usdt(m.maxDrawdownUsdt, { signed: false })} (
+        {pct(m.maxDrawdownPct, { signed: false })})
       </span>
       <span>
         <i>Open now</i> {m.open}
@@ -342,23 +399,87 @@ const COMPARE: ReadonlyArray<{
   show: (s: LabStrategy) => ReactNode;
 }> = [
   { k: 'name', label: 'Strategy', value: (s) => s.key, show: (s) => <b>{s.name}</b> },
-  { k: 'equity', label: 'Equity USDT', value: (s) => s.whole?.equityUsdt ?? null, show: (s) => amount(s.whole?.equityUsdt) },
-  { k: 'net', label: 'Net USDT', value: (s) => s.whole?.netUsdt ?? null, show: (s) => <Signed v={s.whole?.netUsdt} f={signedAmount} /> },
-  { k: 'netPct', label: 'Net %', value: (s) => s.whole?.netPct ?? null, show: (s) => <Signed v={s.whole?.netPct} f={pct} /> },
-  { k: 'positions', label: 'Positions', value: (s) => s.whole?.positions ?? null, show: (s) => s.whole?.positions ?? '—' },
-  { k: 'win', label: 'Win %', value: (s) => s.whole?.winPct ?? null, show: (s) => pct(s.whole?.winPct, { digits: 1, signed: false }) },
-  { k: 'dd', label: 'Max DD USDT', value: (s) => s.whole?.maxDrawdownUsdt ?? null, show: (s) => amount(s.whole?.maxDrawdownUsdt) },
-  { k: 'ddPct', label: 'DD %', value: (s) => s.whole?.maxDrawdownPct ?? null, show: (s) => pct(s.whole?.maxDrawdownPct, { signed: false }) },
-  { k: 'open', label: 'Open', value: (s) => s.whole?.open ?? null, show: (s) => s.whole?.open ?? '—' },
-  { k: 'worst', label: 'Worst case', value: (s) => s.whole?.worstCase ?? null, show: (s) => s.whole?.worstCase ?? '—' },
-  { k: 'fwdPositions', label: 'Since freeze: positions', value: (s) => s.forward?.positions ?? null, show: (s) => s.forward?.positions ?? '—' },
-  { k: 'fwdNet', label: 'Since freeze: net USDT', value: (s) => s.forward?.netUsdt ?? null, show: (s) => <Signed v={s.forward?.netUsdt} f={signedAmount} /> },
-  { k: 'fwdWin', label: 'Since freeze: win %', value: (s) => s.forward?.winPct ?? null, show: (s) => pct(s.forward?.winPct, { digits: 1, signed: false }) },
+  {
+    k: 'equity',
+    label: 'Equity USDT',
+    value: (s) => s.whole?.equityUsdt ?? null,
+    show: (s) => amount(s.whole?.equityUsdt),
+  },
+  {
+    k: 'net',
+    label: 'Net USDT',
+    value: (s) => s.whole?.netUsdt ?? null,
+    show: (s) => <Signed v={s.whole?.netUsdt} f={signedAmount} />,
+  },
+  {
+    k: 'netPct',
+    label: 'Net %',
+    value: (s) => s.whole?.netPct ?? null,
+    show: (s) => <Signed v={s.whole?.netPct} f={pct} />,
+  },
+  {
+    k: 'positions',
+    label: 'Positions',
+    value: (s) => s.whole?.positions ?? null,
+    show: (s) => s.whole?.positions ?? '—',
+  },
+  {
+    k: 'win',
+    label: 'Win %',
+    value: (s) => s.whole?.winPct ?? null,
+    show: (s) => pct(s.whole?.winPct, { digits: 1, signed: false }),
+  },
+  {
+    k: 'dd',
+    label: 'Max DD USDT',
+    value: (s) => s.whole?.maxDrawdownUsdt ?? null,
+    show: (s) => amount(s.whole?.maxDrawdownUsdt),
+  },
+  {
+    k: 'ddPct',
+    label: 'DD %',
+    value: (s) => s.whole?.maxDrawdownPct ?? null,
+    show: (s) => pct(s.whole?.maxDrawdownPct, { signed: false }),
+  },
+  {
+    k: 'open',
+    label: 'Open',
+    value: (s) => s.whole?.open ?? null,
+    show: (s) => s.whole?.open ?? '—',
+  },
+  {
+    k: 'worst',
+    label: 'Worst case',
+    value: (s) => s.whole?.worstCase ?? null,
+    show: (s) => s.whole?.worstCase ?? '—',
+  },
+  {
+    k: 'fwdPositions',
+    label: 'Since freeze: positions',
+    value: (s) => s.forward?.positions ?? null,
+    show: (s) => s.forward?.positions ?? '—',
+  },
+  {
+    k: 'fwdNet',
+    label: 'Since freeze: net USDT',
+    value: (s) => s.forward?.netUsdt ?? null,
+    show: (s) => <Signed v={s.forward?.netUsdt} f={signedAmount} />,
+  },
+  {
+    k: 'fwdWin',
+    label: 'Since freeze: win %',
+    value: (s) => s.forward?.winPct ?? null,
+    show: (s) => pct(s.forward?.winPct, { digits: 1, signed: false }),
+  },
 ];
 
-const Signed = ({ v, f }: { v: number | null | undefined; f: (n: number | null | undefined) => string }) => (
-  <span className={tone(v)}>{f(v)}</span>
-);
+const Signed = ({
+  v,
+  f,
+}: {
+  v: number | null | undefined;
+  f: (n: number | null | undefined) => string;
+}) => <span className={tone(v)}>{f(v)}</span>;
 
 function Comparison({
   strategies,
@@ -424,7 +545,17 @@ function Comparison({
 
 // ── One strategy ────────────────────────────────────────────────────────────────────────
 
-function StrategyDetail({ s, data, live, now }: { s: LabStrategy; data: LabForward; live: Live | null; now: number }) {
+function StrategyDetail({
+  s,
+  data,
+  live,
+  now,
+}: {
+  s: LabStrategy;
+  data: LabForward;
+  live: Live | null;
+  now: number;
+}) {
   return (
     <>
       <div className="panel">
@@ -433,20 +564,26 @@ function StrategyDetail({ s, data, live, now }: { s: LabStrategy; data: LabForwa
           <span className="chip rose">{s.label}</span>
           <span className="hint">
             rule {s.hash}
-            {s.hashVerified ? null : <span className="lab-tag worst">hash not verified</span>} · frozen{' '}
-            {iranTime(s.frozenAt, { seconds: true })} (Iran) · {s.eventsUsable} of {s.eventsChecked} signals usable
+            {s.hashVerified ? null : <span className="lab-tag worst">hash not verified</span>} ·
+            frozen {iranTime(s.frozenAt, { seconds: true })} (Iran) · {s.eventsUsable} of{' '}
+            {s.eventsChecked} signals usable
           </span>
         </div>
         <p className="lab-rule">{s.ruleText}</p>
         {s.hashVerified ? null : (
           <p className="muted small">
-            The Lab’s frozen file does not reproduce the hash {s.hash} (the other strategies’ files do). The rule is
-            the same in all the Lab’s files and runs as delivered; the question is with the Lab.
+            The Lab’s frozen file does not reproduce the hash {s.hash} (the other strategies’ files
+            do). The rule is the same in all the Lab’s files and runs as delivered; the question is
+            with the Lab.
           </p>
         )}
         <p className="muted small">
-          Entry {s.entryDelayMinutes ? `at the open of the first candle ${s.entryDelayMinutes} min after the start` : 'at the Futures reference price'}
-          ; time exit after {s.holdHours} h. Computed {iranTime(s.computedAt)} · candles through {iranTime(s.dataThrough)}.
+          Entry{' '}
+          {s.entryDelayMinutes
+            ? `at the open of the first candle ${s.entryDelayMinutes} min after the start`
+            : 'at the Futures reference price'}
+          ; time exit after {s.holdHours} h. Computed {iranTime(s.computedAt)} · candles through{' '}
+          {iranTime(s.dataThrough)}.
         </p>
         {s.whole ? <SkipLines whole={s.whole} forward={s.forward} /> : null}
       </div>
@@ -454,7 +591,9 @@ function StrategyDetail({ s, data, live, now }: { s: LabStrategy; data: LabForwa
       <div className="panel">
         <div className="panel-head">
           <h2>Equity</h2>
-          <span className="hint">realized after each exit, dashed with open positions · {PAPER}</span>
+          <span className="hint">
+            realized after each exit, dashed with open positions · {PAPER}
+          </span>
         </div>
         <EquityChart
           curve={s.curve}
@@ -506,7 +645,12 @@ function OpenPositions({ s, live, now }: { s: LabStrategy; live: Live | null; no
       </div>
       <div className="lab-open-list">
         {s.open.map((o) => (
-          <OpenCard key={o.eventId} o={o} quote={live?.quotes[o.eventId] ?? o.latestQuote} now={now} />
+          <OpenCard
+            key={o.eventId}
+            o={o}
+            quote={live?.quotes[o.eventId] ?? o.latestQuote}
+            now={now}
+          />
         ))}
       </div>
     </div>
@@ -515,7 +659,10 @@ function OpenPositions({ s, live, now }: { s: LabStrategy; live: Live | null; no
 
 function OpenCard({ o, quote, now }: { o: LabOpenPosition; quote: LabQuote | null; now: number }) {
   const left = Date.parse(o.timeExitAt) - now;
-  const since = Math.max(0, Math.floor((Math.floor(now / 60_000) * 60_000 - Date.parse(o.currentAt)) / 60_000));
+  const since = Math.max(
+    0,
+    Math.floor((Math.floor(now / 60_000) * 60_000 - Date.parse(o.currentAt)) / 60_000),
+  );
   return (
     <div className="lab-open">
       <div className="lab-open-head">
@@ -580,7 +727,10 @@ function OpenCard({ o, quote, now }: { o: LabOpenPosition; quote: LabQuote | nul
           <dd>
             {quote ? (
               <>
-                {price(quote.price)} <span className="muted">at {iranTime(quote.at, { seconds: true })} · view only, decides nothing</span>
+                {price(quote.price)}{' '}
+                <span className="muted">
+                  at {iranTime(quote.at, { seconds: true })} · view only, decides nothing
+                </span>
               </>
             ) : (
               <span className="muted">none observed</span>
@@ -589,7 +739,9 @@ function OpenCard({ o, quote, now }: { o: LabOpenPosition; quote: LabQuote | nul
         </div>
       </dl>
       <p className="muted small">
-        {since ? `${minutesText(since)} since the last closed candle the engine used.` : 'Up to date with the stored candles.'}{' '}
+        {since
+          ? `${minutesText(since)} since the last closed candle the engine used.`
+          : 'Up to date with the stored candles.'}{' '}
         {PAPER}.
       </p>
     </div>
@@ -602,7 +754,9 @@ function Days({ s }: { s: LabStrategy }) {
     <div className="panel">
       <div className="panel-head">
         <h2>Profit by day</h2>
-        <span className="hint">Iran date of the entry · % of the starting 1,000 USDT · {PAPER}</span>
+        <span className="hint">
+          Iran date of the entry · % of the starting 1,000 USDT · {PAPER}
+        </span>
       </div>
       {days.length ? (
         <div className="table-wrap lab-days">
@@ -610,11 +764,21 @@ function Days({ s }: { s: LabStrategy }) {
             <thead>
               <tr>
                 <th scope="col">Day (Iran)</th>
-                <th scope="col" className="num">Positions</th>
-                <th scope="col" className="num">of them forward</th>
-                <th scope="col" className="num">Still open</th>
-                <th scope="col" className="num">USDT</th>
-                <th scope="col" className="num">% of capital</th>
+                <th scope="col" className="num">
+                  Positions
+                </th>
+                <th scope="col" className="num">
+                  of them forward
+                </th>
+                <th scope="col" className="num">
+                  Still open
+                </th>
+                <th scope="col" className="num">
+                  USDT
+                </th>
+                <th scope="col" className="num">
+                  % of capital
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -676,7 +840,12 @@ function Trades({ s }: { s: LabStrategy }) {
       <div className="toolbar">
         <div className="seg" role="group" aria-label="Show">
           {SHOWS.map(([k, l]) => (
-            <button key={k} type="button" aria-pressed={qs.show === k} onClick={() => setQs({ show: k, page: 1 })}>
+            <button
+              key={k}
+              type="button"
+              aria-pressed={qs.show === k}
+              onClick={() => setQs({ show: k, page: 1 })}
+            >
               {l}
             </button>
           ))}
@@ -690,12 +859,20 @@ function Trades({ s }: { s: LabStrategy }) {
                 <th scope="col">Entry (Iran)</th>
                 <th scope="col">Coin</th>
                 <th scope="col">Side</th>
-                <th scope="col" className="num">Entry price</th>
+                <th scope="col" className="num">
+                  Entry price
+                </th>
                 <th scope="col">Exit (Iran)</th>
-                <th scope="col" className="num">Exit price</th>
+                <th scope="col" className="num">
+                  Exit price
+                </th>
                 <th scope="col">Reason</th>
-                <th scope="col" className="num">Result %</th>
-                <th scope="col" className="num">USDT</th>
+                <th scope="col" className="num">
+                  Result %
+                </th>
+                <th scope="col" className="num">
+                  USDT
+                </th>
                 <th scope="col">Account</th>
               </tr>
             </thead>
@@ -713,7 +890,8 @@ function Trades({ s }: { s: LabStrategy }) {
                   <td className="mono">
                     {t.status === 'OPEN' ? (
                       <>
-                        <span className="lab-tag open">OPEN</span> <span className="muted">mark {iranTime(t.markAt)}</span>
+                        <span className="lab-tag open">OPEN</span>{' '}
+                        <span className="muted">mark {iranTime(t.markAt)}</span>
                       </>
                     ) : (
                       iranTime(t.exitAt)
@@ -723,12 +901,18 @@ function Trades({ s }: { s: LabStrategy }) {
                   <td>
                     {reasonText(t.reason)}
                     {t.worstCase ? (
-                      <span className="lab-tag worst" title="Stop and target in the same minute: counted as the stop">
+                      <span
+                        className="lab-tag worst"
+                        title="Stop and target in the same minute: counted as the stop"
+                      >
                         worst case
                       </span>
                     ) : null}
                     {t.dataGap ? (
-                      <span className="lab-tag gap" title={`${t.gapMinutes} minutes without a candle`}>
+                      <span
+                        className="lab-tag gap"
+                        title={`${t.gapMinutes} minutes without a candle`}
+                      >
                         data gap
                       </span>
                     ) : null}
@@ -736,8 +920,16 @@ function Trades({ s }: { s: LabStrategy }) {
                   <td className="num">
                     <Signed v={t.retPct} f={pct} />
                   </td>
-                  <td className="num">{t.taken ? <Signed v={t.resultUsdt} f={signedAmount} /> : '—'}</td>
-                  <td>{t.taken ? `taken, ${t.marginUsdt} USDT margin` : <span className="muted">skipped: {reasonText(t.skipReason ?? '')}</span>}</td>
+                  <td className="num">
+                    {t.taken ? <Signed v={t.resultUsdt} f={signedAmount} /> : '—'}
+                  </td>
+                  <td>
+                    {t.taken ? (
+                      `taken, ${t.marginUsdt} USDT margin`
+                    ) : (
+                      <span className="muted">skipped: {reasonText(t.skipReason ?? '')}</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -751,10 +943,20 @@ function Trades({ s }: { s: LabStrategy }) {
           <span>
             {rows.length} trades, page {page} of {pages}
           </span>
-          <button type="button" className="btn" disabled={page <= 1} onClick={() => setQs({ page: page - 1 })}>
+          <button
+            type="button"
+            className="btn"
+            disabled={page <= 1}
+            onClick={() => setQs({ page: page - 1 })}
+          >
             Previous
           </button>
-          <button type="button" className="btn" disabled={page >= pages} onClick={() => setQs({ page: page + 1 })}>
+          <button
+            type="button"
+            className="btn"
+            disabled={page >= pages}
+            onClick={() => setQs({ page: page + 1 })}
+          >
             Next
           </button>
         </div>
@@ -762,4 +964,3 @@ function Trades({ s }: { s: LabStrategy }) {
     </div>
   );
 }
-

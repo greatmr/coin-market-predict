@@ -86,7 +86,13 @@ export interface LabOpenPosition extends LabTrade {
   unrealizedPct: number;
   unrealizedUsdt: number;
   stop: { kind: string; pct: number; price: number; since: string } | null;
-  targets: Array<{ n: number; pct: number; fraction: number; price: number; filledAt: string | null }>;
+  targets: Array<{
+    n: number;
+    pct: number;
+    fraction: number;
+    price: number;
+    filledAt: string | null;
+  }>;
   liquidationPrice: number | null;
   timeExitAt: string;
   timeLeftMs: number;

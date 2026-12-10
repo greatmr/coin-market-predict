@@ -18,14 +18,16 @@ interface Props {
 
 export function EquityChart(p: Props) {
   if (!p.curve.length)
-    return <div className="empty">No position yet: the account is still at its starting capital.</div>;
+    return (
+      <div className="empty">No position yet: the account is still at its starting capital.</div>
+    );
   return <ChartBox className="chart-box lab-chart">{(w) => <Plot {...p} w={w} />}</ChartBox>;
 }
 
 function Plot({ curve, openTail, frozenAtMs, capital, nowMs, label, w }: Props & { w: number }) {
   const [hover, setHover] = useState<number | null>(null);
-  const h = 240;
-  const pad = { l: 74, r: 14, t: 16, b: 26 };
+  const h = 280;
+  const pad = { l: 82, r: 14, t: 18, b: 30 };
   // Realized points, and the last point with the open positions when there are any.
   const realized = openTail ? curve.slice(0, -1) : curve;
   const tail = openTail ? curve.at(-1)! : null;
@@ -42,7 +44,8 @@ function Plot({ curve, openTail, frozenAtMs, capital, nowMs, label, w }: Props &
 
   let d = '';
   realized.forEach(([t, e], i) => {
-    d += i === 0 ? `M${x(t).toFixed(1)},${y(e).toFixed(1)}` : `H${x(t).toFixed(1)}V${y(e).toFixed(1)}`;
+    d +=
+      i === 0 ? `M${x(t).toFixed(1)},${y(e).toFixed(1)}` : `H${x(t).toFixed(1)}V${y(e).toFixed(1)}`;
   });
   const last = realized.at(-1) ?? curve[0]!;
   // Realized equity holds until the next exit: flat to now (or to the open positions' point).
@@ -55,8 +58,13 @@ function Plot({ curve, openTail, frozenAtMs, capital, nowMs, label, w }: Props &
   const fx = x(frozenAtMs);
   // Iran dates between the two end labels, thinned to about one per 90 px.
   const days = iranDayStarts(t0, t1);
-  const every = Math.max(1, Math.ceil(days.length / Math.max(1, Math.floor((w - pad.l - pad.r) / 90))));
-  const dayTicks = days.filter((t, i) => i % every === 0 && x(t) - pad.l > 110 && w - pad.r - x(t) > 110);
+  const every = Math.max(
+    1,
+    Math.ceil(days.length / Math.max(1, Math.floor((w - pad.l - pad.r) / 90))),
+  );
+  const dayTicks = days.filter(
+    (t, i) => i % every === 0 && x(t) - pad.l > 110 && w - pad.r - x(t) > 110,
+  );
 
   const onMove = (e: MouseEvent<SVGSVGElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
@@ -78,7 +86,13 @@ function Plot({ curve, openTail, frozenAtMs, capital, nowMs, label, w }: Props &
       onMouseMove={onMove}
       onMouseLeave={() => setHover(null)}
     >
-      <rect className="lab-fwd-zone" x={fx} y={pad.t} width={Math.max(0, w - pad.r - fx)} height={h - pad.t - pad.b} />
+      <rect
+        className="lab-fwd-zone"
+        x={fx}
+        y={pad.t}
+        width={Math.max(0, w - pad.r - fx)}
+        height={h - pad.t - pad.b}
+      />
       {ticks.map((v) => (
         <g key={v}>
           <line className="lab-grid" x1={pad.l} x2={w - pad.r} y1={y(v)} y2={y(v)} />

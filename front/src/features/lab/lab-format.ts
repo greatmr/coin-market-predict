@@ -22,17 +22,26 @@ export function iranTime(
 }
 
 /** Signed USDT with cents: "+12.34 USDT", "−5.00 USDT". */
-export function usdt(n: number | null | undefined, o: { signed?: boolean; unit?: boolean } = {}): string {
+export function usdt(
+  n: number | null | undefined,
+  o: { signed?: boolean; unit?: boolean } = {},
+): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '—';
   const signed = o.signed ?? true;
   const r = Math.round(n * 100) / 100;
   const sign = signed && r > 0 ? '+' : r < 0 ? '−' : '';
-  const body = Math.abs(r).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const body = Math.abs(r).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
   return `${sign}${body}${o.unit === false ? '' : ' USDT'}`;
 }
 
 /** Signed percent from a value in percent units: "+3.25%", "−0.80%". */
-export function pct(n: number | null | undefined, o: { digits?: number; signed?: boolean } = {}): string {
+export function pct(
+  n: number | null | undefined,
+  o: { digits?: number; signed?: boolean } = {},
+): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '—';
   const d = o.digits ?? 2;
   const f = 10 ** d;
@@ -46,12 +55,19 @@ export function price(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '—';
   if (n === 0) return '0';
   const digits = Math.max(0, 5 - Math.floor(Math.log10(Math.abs(n))));
-  return n.toFixed(Math.min(12, digits)).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+  return n
+    .toFixed(Math.min(12, digits))
+    .replace(/(\.\d*?)0+$/, '$1')
+    .replace(/\.$/, '');
 }
 
 /** CSS tone of a result: gain, loss or flat. */
 export const tone = (n: number | null | undefined): '' | 'lab-pos' | 'lab-neg' =>
-  n === null || n === undefined || !Number.isFinite(n) || Math.abs(n) < 0.005 ? '' : n > 0 ? 'lab-pos' : 'lab-neg';
+  n === null || n === undefined || !Number.isFinite(n) || Math.abs(n) < 0.005
+    ? ''
+    : n > 0
+      ? 'lab-pos'
+      : 'lab-neg';
 
 /** "3 h 05 min", "12 min 07 s", or "due" once the time has passed. */
 export function timeLeft(ms: number): string {
@@ -73,7 +89,11 @@ export function minutesText(min: number): string {
 }
 
 /** Iran calendar day starts (ms) from t0 to t1, for chart labels. */
-export function iranDayStarts(t0: number, t1: number, offsetMin: number = IRAN_OFFSET_MIN): number[] {
+export function iranDayStarts(
+  t0: number,
+  t1: number,
+  offsetMin: number = IRAN_OFFSET_MIN,
+): number[] {
   const day = 86_400_000;
   const off = offsetMin * 60_000;
   const out: number[] = [];
@@ -84,7 +104,11 @@ export function iranDayStarts(t0: number, t1: number, offsetMin: number = IRAN_O
 export type SortDir = 'asc' | 'desc';
 
 /** Rows by a numeric or text value; nulls last in either direction; stable. */
-export function sortBy<T>(rows: readonly T[], value: (r: T) => number | string | null, dir: SortDir): T[] {
+export function sortBy<T>(
+  rows: readonly T[],
+  value: (r: T) => number | string | null,
+  dir: SortDir,
+): T[] {
   const k = dir === 'asc' ? 1 : -1;
   return rows
     .map((r, i) => ({ r, i, v: value(r) }))
