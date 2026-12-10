@@ -140,13 +140,6 @@ function SignedIn({ me, cfg }: { me: User; cfg: AppConfig }) {
 
   /* ---------- First load and timers ---------- */
 
-  const [legacyRetired, setLegacyRetired] = useState(false);
-  useEffect(() => {
-    api<{ state: string }>('forward/legacy')
-      .then((l) => setLegacyRetired(l.state === 'retired'))
-      .catch(() => undefined);
-  }, []);
-
   useEffect(() => {
     refresh(true).then(
       () => setApiOk(true),
@@ -300,8 +293,8 @@ function SignedIn({ me, cfg }: { me: User; cfg: AppConfig }) {
     };
   }, [overview, navCounts]);
 
-  // The legacy forward test leaves the navigation once it is retired (its page stays reachable).
-  const visible = SECTIONS.filter(allowed).filter((s) => s.key !== 'forward' || !legacyRetired);
+  // The retired legacy forward test stays in the navigation (operator decision, 2026-12-10).
+  const visible = SECTIONS.filter(allowed);
   const onRailKey = (e: React.KeyboardEvent<HTMLElement>) => {
     const dir = ({ ArrowDown: 1, ArrowUp: -1 } as Record<string, number>)[e.key];
     if (!dir) return;

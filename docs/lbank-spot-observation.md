@@ -715,8 +715,8 @@ window closed and the missing-data retries — `MISSING_DATA_RETRY_DAYS` = 3 day
 over, no confirmed High, or the last check failed), with reasons. Once the cutover has passed and
 every legacy event is terminal, the daily update writes the retirement report (counts per outcome and
 reason codes) to `app_state` (`forward.legacy.retirement.<provider>`) and from then on: no daily High
-update (hourly, CLI or button), the page leaves the navigation (still at `/forward`), exports stay
-available. Nothing is deleted or rewritten. With a cutover at day D the last legacy event becomes
+update (hourly, CLI or button), exports stay available. The page stays in the navigation (until
+2026-12-10 it left it on retirement; the operator asked to keep it). Nothing is deleted or rewritten. With a cutover at day D the last legacy event becomes
 terminal by about D + 11 days (`forward:legacy` shows the date).
 
 ## 10. Runbook

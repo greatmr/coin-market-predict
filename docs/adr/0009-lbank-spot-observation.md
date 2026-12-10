@@ -43,7 +43,8 @@ their own rules and then the legacy tracker retired.
   otherwise.
 - **Legacy wind-down**: explicit terminal closures (FINAL / INCOMPLETE / DATA_UNAVAILABLE with
   reasons), automatic retirement report when all are terminal after the cutover; the update job
-  stops and the page leaves the navigation; data and exports stay.
+  stops and the page leaves the navigation; data and exports stay. (Changed 2026-12-10 at the
+  operator's request: the retired page stays in the navigation.)
 
 ## Consequences
 

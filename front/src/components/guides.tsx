@@ -237,7 +237,7 @@ export const GUIDES: Record<GuideKey, Guide> = {
   forward: {
     title: 'How the forward test works',
     intro:
-      'The legacy tracker for star events found before the LBank cutover. It takes no new events and leaves the navigation once every event has a final outcome.',
+      'The legacy tracker for star events found before the LBank cutover. It takes no new events; since every event has a final outcome it is retired, and stays here for reading.',
     sections: [
       {
         h: 'Events and window',
