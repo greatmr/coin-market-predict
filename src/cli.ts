@@ -17,6 +17,7 @@ import { buildDataSourceOptions } from './database/typeorm-options.js';
 
 import { USER_ROLES, type UserRole } from './modules/auth/permissions.js';
 import { BOOTSTRAP_OWNER, UserError, UsersService } from './modules/auth/users.service.js';
+import { LabCheckService } from './modules/backtest-lab/lab-check.service.js';
 import { LabForwardService, goldenText } from './modules/backtest-lab/lab-forward.service.js';
 import { LabViewService } from './modules/backtest-lab/lab-view.service.js';
 import { LAB_GOLDEN_BEFORE, LAB_GOLDEN_STORED_BY } from './modules/backtest-lab/lab.constants.js';
@@ -127,8 +128,13 @@ const HELP = `Coins Predicts CLI — Two-Tier VMC strategy (docs/strategy-two-ti
                                PROMPT § 7.2: the snapshot's events from the candle minutes before
                                --before (default 2026-12-10T08:34Z) stored by --stored-by (08:40Z),
                                every rule at once (A, B, C, S, E), row by row and totals, against the
-                               Lab's golden files (test/fixtures/backtest-lab/golden of a checkout, or
-                               --golden DIR); --partial on an older copy of the data
+                               Lab's golden files (test/fixtures/backtest-lab/golden, in the image
+                               too, or --golden DIR); --partial on an older copy of the data
+  lab:check [--golden DIR] [--no-record] [--json]
+                               PROMPT § 7.1-7.4, the Lab's acceptance checks: test_sim, the golden
+                               check, two runs in a row on the live data, and no look-ahead (each OPEN
+                               trade without its last closed candle); prints the report and records
+                               it in backtest_check (the tab shows the latest); exit 1 unless passed
   observation:update           Run the observation job now (evidence, LBank candles, results)
   observation:cadence [--from ISO] [--to ISO] [--at ISO] [--json]
                                Read-only: Spot runs (minute cycles, sweeps) and Futures polls in a
@@ -584,6 +590,15 @@ async function main() {
         const r = await ctx.get(LabForwardService).tick({ full: true });
         out(r);
         if ('skipped' in r) process.exitCode = 1;
+        break;
+      }
+      case 'lab:check': {
+        const r = await ctx.get(LabCheckService).run({
+          goldenDir: arg('--golden'),
+          record: !process.argv.includes('--no-record'),
+        });
+        out(process.argv.includes('--json') ? r.report : r.text);
+        if (!r.report.passed) process.exitCode = 1;
         break;
       }
       case 'lab:golden': {

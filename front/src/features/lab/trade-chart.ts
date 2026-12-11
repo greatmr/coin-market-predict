@@ -30,13 +30,32 @@ const clampRange = (r: Range, bounds: Range): Range => {
 };
 
 /**
- * PROMPT § 5.8 h): from 10 minutes before the entry to 6 hours after the exit (the last candle for an
- * open trade), inside the event's window.
+ * PROMPT § 5.8 h) (the Lab's check of 2026-12-11, point 4): from 10 minutes before the entry to
+ * 6 hours after the exit; an open trade's view ends at `endMs`, its last candle's end. Never shorter
+ * than MIN_SPAN, inside `bounds` (which reach 10 minutes before the entry: an entry at the window start
+ * has no candle before it, and the view still starts there).
  */
-export function tradeView(entryMs: number, endMs: number, bounds: Range): Range {
+export function tradeView(entryMs: number, endMs: number, open: boolean, bounds: Range): Range {
   const a = Math.max(bounds.a, entryMs - 10 * MINUTE);
-  const b = Math.min(bounds.b, Math.max(endMs + 6 * HOUR, a + MIN_SPAN));
+  const b = Math.min(bounds.b, Math.max(open ? endMs : endMs + 6 * HOUR, a + MIN_SPAN));
   return { a, b };
+}
+
+/**
+ * The chart's bounds: the event's window and its candles, and 10 minutes before the entry. `whole`
+ * is the window and its candles alone ("Whole window").
+ */
+export function chartBounds(
+  windowRange: Range,
+  candleT: readonly number[],
+  entryMs: number,
+  endMs: number,
+): { bounds: Range; whole: Range } {
+  const whole = {
+    a: Math.min(windowRange.a, candleT[0] ?? entryMs),
+    b: Math.max(windowRange.b, (candleT.at(-1) ?? endMs) + MINUTE),
+  };
+  return { bounds: { a: Math.min(whole.a, entryMs - 10 * MINUTE), b: whole.b }, whole };
 }
 
 /** Zooms by `factor` (< 1 in, > 1 out) around `centerMs`, kept inside the bounds. */

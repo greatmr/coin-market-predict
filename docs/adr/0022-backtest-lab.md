@@ -186,3 +186,25 @@ point 1 above and the `lab_golden` part of the addendum before):
   as `docs/backtest-lab/PROMPT_EN.txt`; the delivered JS files stay in the repository's history.
 - Unchanged: paper only, no rule change, the events, the worker, `LAB_FORWARD_VERSION`
   (`lab-forward-2`), the routes and their field names (the view's `engine` block gains `version`).
+
+## Addendum 2026-12-11 (latest): the Lab's small fixes
+
+The Lab checked the tab against their own recomputation (the Backtest view matched) and asked for six
+small fixes that change no rule, engine code or stored trade (docs/backtest-lab.md § 13):
+
+- **The forward phase starts from the backtest phase's equity**, not from the equity realized at
+  `frozenAt`. Positions of earlier signals still open at the freeze were counted in neither phase
+  (B −6.06, C −12.50, E −1.15 USDT); now `forward.equityUsdt` equals the whole account's equity at
+  the same run. A display fix: the trades, the engine and `LAB_FORWARD_VERSION` are unchanged; the
+  worker replaces the stored views on its next run because their signature changed.
+- **`lab:check`** runs PROMPT § 7.1–7.4 on this app's engine and database: the ported `test_sim`
+  (`lab-test-sim.ts`, shared with `engine/sim.spec.ts`), the golden check, the worker's whole
+  computation twice in a row, and the look-ahead check (every OPEN trade's last closed candle removed
+  in memory). Each run is recorded in **`backtest_check`** (M031, insert-only by trigger, `passed` =
+  the four together by constraint); `GET /api/lab/forward` gains `acceptance` (the latest run) and the
+  tab shows it with its report.
+- **The API image holds the golden files** (`test/fixtures/backtest-lab/golden/`), so the check runs
+  on the server after a deploy. This replaces "the check runs from a checkout" above; the files are
+  still the engine's answer key, byte for byte and pinned, not a table.
+- The trade chart always names the orange stop line and starts 10 minutes before every entry; an
+  open trade's first view ends at its last candle; an opened day of Profit by day is full height.

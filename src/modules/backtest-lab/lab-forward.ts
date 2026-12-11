@@ -149,7 +149,11 @@ export interface LabSkips {
 }
 
 export interface LabMetrics {
-  /** Whole: the starting 1000 USDT. Forward: the account's realized equity at frozenAt. */
+  /**
+   * Whole and backtest: the starting 1000 USDT. Forward: the backtest phase's equity (its positions
+   * counted to their exit, also those still open at frozenAt), so that the forward phase ends at the
+   * whole account's equity.
+   */
   capitalUsdt: number;
   equityUsdt: number;
   netUsdt: number;
@@ -316,7 +320,9 @@ export function assembleStrategy(input: StrategyInput): LabStrategyResult {
   };
 
   // One phase alone: its own positions on a starting equity. Backtest: the starting 1000 USDT.
-  // Forward: the continuous account's realized equity at the freeze.
+  // Forward: the backtest phase's equity (the Backtest view's "equity at the freeze"), so that
+  // since-freeze equity = equity at the freeze + forward net = the whole account's equity, also when
+  // a backtest position was still open at the freeze (Lab check 2026-12-11, point 1).
   const phaseMetrics = (phase: Phase, capital: number): LabMetrics => {
     const mine = positions.filter((r) => r.phase === phase);
     const net = mine.reduce((sum, r) => sum + r.resultUsdt!, 0);
@@ -353,13 +359,8 @@ export function assembleStrategy(input: StrategyInput): LabStrategyResult {
       skips: skips[phase],
     };
   };
-  const atFreeze =
-    acct.capital +
-    acct.positions
-      .filter((p) => !p.unreal && p.x <= s.frozenAtMs)
-      .reduce((sum, p) => sum + p.pnl, 0);
   const backtest = phaseMetrics('backtest', acct.capital);
-  const forward = phaseMetrics('forward', atFreeze);
+  const forward = phaseMetrics('forward', backtest.equityUsdt);
 
   const firstStart = input.events.length ? input.events[0]!.start : null;
   const curve: Array<[number, number]> = [];

@@ -247,4 +247,58 @@ export class BacktestStrategy {
   storedAt!: Date;
 }
 
-export const BACKTEST_ENTITIES = [BacktestAccount, BacktestTrade, BacktestStrategy];
+/**
+ * One run of `lab:check` (M031, docs/backtest-lab.md § 8): the acceptance checks of PROMPT § 7.1–7.4
+ * on this app's engine and data, with the report as printed. Insert-only (trigger); the tab shows the
+ * latest. PAPER ONLY.
+ */
+@Entity({ name: 'backtest_check' })
+@Index('ix_backtest_check_checked_at', ['checkedAt'])
+@Check(
+  'backtest_check_passed',
+  `passed = (test_sim_passed AND golden_passed AND repeat_passed AND look_ahead_passed)`,
+)
+export class BacktestCheck extends HasBigintId {
+  @Column({ name: 'checked_at', type: 'timestamptz' })
+  checkedAt!: Date;
+
+  @Column({ name: 'engine_version', type: 'text' })
+  engineVersion!: string;
+
+  /** The engine's fingerprint (`LAB_ENGINE_FINGERPRINT`) the checks ran on. */
+  @Column({ name: 'engine_sha256', type: 'text' })
+  engineSha256!: string;
+
+  /** PROMPT § 7.1: the Lab's test_sim, "passes 64 fails 0". */
+  @Column({ name: 'test_sim_passed', type: 'boolean' })
+  testSimPassed!: boolean;
+
+  /** PROMPT § 7.2: the golden files row by row and their totals. */
+  @Column({ name: 'golden_passed', type: 'boolean' })
+  goldenPassed!: boolean;
+
+  /** PROMPT § 7.3: two runs in a row give identical results. */
+  @Column({ name: 'repeat_passed', type: 'boolean' })
+  repeatPassed!: boolean;
+
+  /** PROMPT § 7.4: without an OPEN trade's last closed candle only that minute changes. */
+  @Column({ name: 'look_ahead_passed', type: 'boolean' })
+  lookAheadPassed!: boolean;
+
+  @Column({ type: 'boolean' })
+  passed!: boolean;
+
+  /** The newest candle minute of the live data the repeat and look-ahead checks used. */
+  @Column({ name: 'data_through', type: 'timestamptz', nullable: true })
+  dataThrough!: Date | null;
+
+  /** The numbers of each check (counts, signatures, tested trades). */
+  @Column({ type: 'jsonb' })
+  summary!: Record<string, unknown>;
+
+  /** The report as `lab:check` printed it. */
+  @Column({ type: 'text' })
+  report!: string;
+}
+
+export const BACKTEST_ENTITIES = [BacktestAccount, BacktestTrade, BacktestStrategy, BacktestCheck];

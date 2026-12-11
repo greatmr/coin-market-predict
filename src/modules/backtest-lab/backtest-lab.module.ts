@@ -4,6 +4,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { LeaseService } from '../pipeline/lease.service.js';
 
 import { BACKTEST_ENTITIES } from './entities/backtest.entity.js';
+import { LabCheckService } from './lab-check.service.js';
 import { LabForwardService } from './lab-forward.service.js';
 import { LabStrategyStore } from './lab-store.service.js';
 import { LabViewService } from './lab-view.service.js';
@@ -15,7 +16,7 @@ import { LabViewService } from './lab-view.service.js';
  */
 @Module({
   imports: [TypeOrmModule.forFeature(BACKTEST_ENTITIES)],
-  providers: [LeaseService, LabStrategyStore, LabForwardService, LabViewService],
-  exports: [LabStrategyStore, LabForwardService, LabViewService],
+  providers: [LeaseService, LabStrategyStore, LabForwardService, LabCheckService, LabViewService],
+  exports: [LabStrategyStore, LabForwardService, LabCheckService, LabViewService],
 })
 export class BacktestLabModule {}

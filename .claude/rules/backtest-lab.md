@@ -40,6 +40,10 @@ paths:
   stay off the Bearer allowlist.
 - The tab is native (PROMPT § 7.6): no embedded page, no iframe, no `frame-src 'self'`. Charts are
   hand-drawn SVG.
-- Checks: `engine/sim.spec.ts` (the Lab's `test_sim`, 64 / 0), `engine/opt.spec.ts`,
-  `lab-*.spec.ts`, `test/backtest-lab.e2e-spec.ts`, and `npm run cli -- lab:golden` (PROMPT § 7.2,
-  from the golden fixtures: send the differing event ids to the Lab team).
+- Checks: `engine/sim.spec.ts` (the Lab's `test_sim`, 64 / 0, from `lab-test-sim.ts`),
+  `engine/opt.spec.ts`, `lab-*.spec.ts`, `test/backtest-lab.e2e-spec.ts`, `npm run cli -- lab:golden`
+  (PROMPT § 7.2, from the golden fixtures: send the differing event ids to the Lab team), and
+  `npm run cli -- lab:check` after each deploy (PROMPT § 7.1–7.4 on the database; the image holds the
+  golden fixtures). `backtest_check` (M031) is insert-only by trigger: never update or delete a row.
+- The forward phase starts from the backtest phase's equity (`forward.equityUsdt` = the whole
+  account's): keep the phases adding up.

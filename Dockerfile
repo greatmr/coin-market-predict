@@ -32,6 +32,9 @@ COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node package.json ./
 # Versioned Tier 1 classification / LBank mapping overrides (TIER1_OVERRIDES_FILE).
 COPY --chown=node:node config ./config
+# The Backtest Lab's golden files (the engine check's answer key, pinned by SHA-256), so `lab:golden`
+# and `lab:check` run in the container too (docs/backtest-lab.md § 8).
+COPY --chown=node:node test/fixtures/backtest-lab/golden ./test/fixtures/backtest-lab/golden
 COPY --chown=node:node docker/entrypoint.sh ./docker/entrypoint.sh
 # var/exports holds the per-batch CSV exports (TIER1_EXPORT_DIR); mount a volume to keep them.
 # var/agent is the Claude coin agent's HOME and configuration (AGENT_STATE_DIR), private to node.

@@ -7,6 +7,7 @@ import { type Clock, systemClock } from '../../common/utils/time.js';
 
 import { APP_CONFIG, type AppConfig } from '../../config/index.js';
 
+import { type LabCheckLatest, LabCheckService } from './lab-check.service.js';
 import type { LabEngine } from './lab-engine.js';
 import { buildCandles, planEvent } from './lab-events.js';
 import type { LabDay, LabMetrics } from './lab-forward.js';
@@ -183,6 +184,11 @@ export interface LabForwardView {
   worker: { enabled: boolean; cron: string };
   /** The engine: `sha256` its fingerprint, `version` LAB_ENGINE_VERSION (the TypeScript port). */
   engine: { ok: boolean; problem: string | null; sha256: string | null; version: string };
+  /**
+   * The latest `lab:check` (PROMPT § 7.1–7.4, `backtest_check`), or null before the first;
+   * `currentEngine`: it ran on the engine serving now.
+   */
+  acceptance: (LabCheckLatest & { currentEngine: boolean }) | null;
   strategies: LabStrategyView[];
 }
 
@@ -288,6 +294,7 @@ export class LabViewService {
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
     private readonly labStore: LabStrategyStore,
     private readonly worker: LabForwardService,
+    private readonly checks: LabCheckService,
   ) {}
 
   private async engine(): Promise<{ engine: LabEngine | null; problem: string | null }> {
@@ -312,11 +319,13 @@ export class LabViewService {
         )) as StrategyRow[])
       : [];
     const byKey = new Map(rows.map((r) => [`${r.strategy}:${r.rules_hash}`, r]));
+    const check = await this.checks.latest();
     const sig = createHash('sha256')
       .update(
         JSON.stringify([
           LAB_FORWARD_VERSION,
           engine?.fingerprint ?? problem,
+          check?.id ?? null,
           strategies.map((s) => {
             const r = byKey.get(`${s.key}:${s.hash}`);
             return r ? [s.key, s.hash, r.result_sig, r.computed_at.toISOString()] : [s.key, s.hash];
@@ -369,6 +378,9 @@ export class LabViewService {
         sha256: engine?.fingerprint ?? null,
         version: LAB_ENGINE_VERSION,
       },
+      acceptance: check
+        ? { ...check, currentEngine: !!engine && check.engineSha256 === engine.fingerprint }
+        : null,
       strategies: strategies.map((s): LabStrategyView => {
         const r = byKey.get(`${s.key}:${s.hash}`);
         const mine = trades.filter((t) => t.strategy === s.key);
@@ -511,6 +523,7 @@ export class LabViewService {
   /** `lab:status`: the stored results, one line per strategy. */
   async status(): Promise<{
     engine: { ok: boolean; problem: string | null; sha256: string | null; version: string };
+    acceptance: Omit<NonNullable<LabForwardView['acceptance']>, 'report'> | null;
     worker: { enabled: boolean; cron: string; scheduler: boolean };
     strategies: Array<{
       key: string;
@@ -528,8 +541,12 @@ export class LabViewService {
   }> {
     const v = await this.forward();
     if (v.unchanged) throw new Error('unreachable');
+    const acceptance = v.acceptance
+      ? (({ report, ...rest }) => (void report, rest))(v.acceptance)
+      : null;
     return {
       engine: v.engine,
+      acceptance,
       worker: {
         enabled: this.cfg.LAB_FORWARD_ENABLED,
         cron: this.cfg.LAB_FORWARD_CRON,

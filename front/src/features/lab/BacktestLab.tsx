@@ -37,6 +37,7 @@ import {
 import './lab.css';
 import { stopKindText } from './trade-chart';
 import type {
+  LabAcceptance,
   LabDay,
   LabForward,
   LabMetrics,
@@ -249,6 +250,7 @@ function LabView({
           <span>Not computed yet: the worker has not stored a result for every rule.</span>
         ) : null}
       </div>
+      <Acceptance a={data.acceptance} />
       <div className="lab-cards">
         {strategies.map((s) => (
           <StrategyCard
@@ -279,6 +281,33 @@ function LabView({
         />
       ) : null}
     </>
+  );
+}
+
+/** The latest run of the acceptance checks (`lab:check`, PROMPT § 7.1–7.4) and its whole report. */
+function Acceptance({ a }: { a: LabAcceptance | null }) {
+  if (!a)
+    return (
+      <div className="lab-check muted small">
+        Acceptance checks (PROMPT § 7.1–7.4): not run yet.
+      </div>
+    );
+  const mark = (ok: boolean) => (ok ? 'passed' : 'NOT passed');
+  return (
+    <details className="lab-check muted small">
+      <summary>
+        Acceptance checks (PROMPT § 7.1–7.4):{' '}
+        <b className={a.passed ? 'lab-pos' : 'lab-neg'}>{a.passed ? 'passed' : 'NOT passed'}</b>{' '}
+        {iranTime(a.at)} (Iran)
+        {a.currentEngine
+          ? ' on this engine'
+          : ` on another engine (${a.engineVersion}): run again`}{' '}
+        · test_sim passes {a.testSim.passes} fails {a.testSim.fails} · golden check {mark(a.golden)}{' '}
+        · repeat run {mark(a.repeat)} · no look-ahead{' '}
+        {a.lookAheadTested ? mark(a.lookAhead) : 'not tested (no open trade then)'} · report
+      </summary>
+      <pre className="lab-check-report">{a.report}</pre>
+    </details>
   );
 }
 
@@ -337,13 +366,17 @@ function StrategyCard({
           </span>
           <CardFacts m={m} />
           {phase === 'forward' ? (
-            <span className="lab-since">
+            <span
+              className="lab-since"
+              title="Since freeze: the signals after the freeze alone, on top of the equity at the freeze (the Backtest view's equity: every position of the earlier signals counted to its exit or, still open, its last price). Equity = equity at the freeze + forward net (realized and unrealized), at the same run as the account equity above."
+            >
               <span className="tile-label">since freeze {iranTime(f?.since ?? s.frozenAt)}</span>
               {f ? (
                 <>
                   <span>
-                    <span className={tone(f.netUsdt)}>{usdt(f.netUsdt)}</span> ({pct(f.netPct)}) ·
-                    equity {usdt(f.equityUsdt, { signed: false })}
+                    <span className={tone(f.netUsdt)}>{usdt(f.netUsdt)}</span> ({pct(f.netPct)}) on{' '}
+                    {usdt(f.capitalUsdt, { signed: false })} at the freeze → equity{' '}
+                    {usdt(f.equityUsdt, { signed: false })}
                   </span>
                   <CardFacts m={f} />
                 </>
@@ -880,7 +913,7 @@ function Days({
         </span>
       </div>
       {days.length ? (
-        <div className="table-wrap lab-days">
+        <div className="table-wrap">
           <table className="lab-table">
             <thead>
               <tr>

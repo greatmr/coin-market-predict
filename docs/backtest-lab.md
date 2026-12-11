@@ -4,8 +4,8 @@ Added 2026-12-10 from the Lab team's first handoff and its Strategy E add-on; re
 from their second handoff ([`backtest-lab/PROMPT_EN.txt`](backtest-lab/PROMPT_EN.txt), "Backtest Lab
 tab inside the panel"), which replaces both. The same day the Lab became part of this app's own flow:
 its engine is ported to TypeScript, its strategies are code seeded into this database, and its tables
-are `backtest_*` (§ 2, § 12). Decision record: [ADR-0022](adr/0022-backtest-lab.md) and its
-2026-12-11 addenda.
+are `backtest_*` (§ 2, § 12). Later still, the Lab's six small fixes (§ 13). Decision record:
+[ADR-0022](adr/0022-backtest-lab.md) and its 2026-12-11 addenda.
 
 **Paper only.** There is no order, no exchange key, no order-placement code and no link to
 trade-bot. Every number is a paper result: not confirmed, not advice. All five strategies (A, B, C,
@@ -34,7 +34,10 @@ continuous 1000 USDT account from the first usable signal (27 Nov 2026), never r
   %, rule trades, positions, win %, max drawdown (USDT and %), worst-case count, open now, skips by
   reason. The Backtest view shows the backtest phase alone (from 1000 USDT to the freeze). The
   Forward view shows the whole continuous account and, under it, the forward phase alone ("since
-  freeze").
+  freeze"): its net on top of the equity at the freeze, which is the Backtest view's equity, so its
+  equity is the account's equity at the same run (§ 6, "Phases").
+- **Acceptance checks**: a line under the status names the latest `lab:check` run (§ 8): passed or
+  not, when, whether on the engine running now, and each check; it opens the whole report.
 - **Comparison** of the five, every column sortable, with the same numbers as the cards.
 - **Open positions** of the view (in Forward, live): current price (the last closed candle), the
   unrealized result, the stop now and what set it (starting stop, break-even, trailing) and how often
@@ -43,22 +46,27 @@ continuous 1000 USDT account from the first usable signal (27 Nov 2026), never r
 - **Equity curve**: one line from 27 Nov 2026 with a vertical "rule frozen here" line, and a hover
   readout of time and equity. In Backtest the curve ends at `frozenAt`.
 - **Profit by day**: the view's positions grouped by the Iran date of the entry (trades, USDT, % of
-  1000 USDT). Clicking a day lists its trades; each opens its chart.
+  1000 USDT). Clicking a day lists its trades at full height, like the trades table; each opens its
+  chart.
 - **Trades**: filters All rule trades / Taken / Skipped / Open; newest first, with a backtest or
   forward tag; entry (Iran), coin and stars, side, entry price, exit, exit price, reason, result %,
   USDT, and the account (taken with its margin, or the skip reason). Clicking a row opens its chart
   under the row; clicking again closes it.
 - **Trade chart** (PROMPT § 5.8, `TradeChart.tsx`, hand-drawn SVG): the event's Futures 1-minute
   candles as the engine used them (each minute's close at the minute's end, and a light high-low
-  band); the entry, the starting stop (dashed red), each target (dashed green, solid with ✓ and a dot
-  when hit), the liquidation price; the moving stop as an orange step line from the engine's
-  `stopPath`; ENTRY and EXIT (LAST for an open trade) markers; info lines (prices, targets hit, the
-  stop and how often it moved, and for a stop exit the trigger candle with "Low crossed the active
-  stop", "High" for a short); Zoom in / Zoom out / Trade view / Whole window / Levels in scale; wheel
-  zoom, drag, double-click back to the trade view; a hover readout (Iran time of the candle end,
-  close, high, low). It first shows 10 minutes before the entry to 6 hours after the exit. A skipped
-  trade says "Skipped by the account (reason): the chart shows what the rule would have done". An
-  open trade's chart is loaded again when new candles are stored.
+  band); the entry, the starting stop (dashed red, "SL <price>"), each target (dashed green, solid
+  with ✓ and a dot when hit), the liquidation price; the moving stop as an orange step line from the
+  engine's `stopPath`, always labelled "stop now <price>" on an open trade and "last stop <price>" on
+  a closed one, also while it has not moved; ENTRY and EXIT (LAST for an open trade) markers; info
+  lines (prices, targets hit, the stop and how often it moved, and for a stop exit the trigger candle
+  with "Low crossed the active stop", "High" for a short); Zoom in / Zoom out / Trade view / Whole
+  window / Levels in scale; wheel zoom, drag, double-click back to the trade view; a hover readout
+  (Iran time of the candle end, close, high, low). The first view (Trade view) runs from 10 minutes
+  before the entry to 6 hours after the exit, or to the last candle for an open trade. An entry at
+  the window start (B's) has no candle before it, since the engine never reads one: those 10 minutes
+  are empty. Whole window shows the window and its candles. A skipped trade says "Skipped by the
+  account (reason): the chart shows what the rule would have done". An open trade's chart is loaded
+  again when new candles are stored.
 
 Times are shown in Iran time (UTC+3:30) and stored in UTC.
 
@@ -218,7 +226,10 @@ PROMPT § 4 asks for the shortest interval that does not load the server, ideall
   - **every 15 minutes after that**.
 
   So a closed candle reaches the tab within about 5 minutes (15 minutes later in a window). Every
-  minute in between is evaluated; none is skipped.
+  minute in between is evaluated; none is skipped. An open position's "minutes since the last closed
+  candle" therefore runs from about 1 to 6 in its window's first 6 hours, and up to about 16 after
+  that (C's and S's 12-hour trades). Positions of different ages show different values at the same
+  moment (the Lab's question of 2026-12-11 about SUSHI, § 13).
 
 - **Why not after every 1-minute candle:**
   - LBank publishes no Futures history in bulk. A candle exists here only after the candle job asks
@@ -239,7 +250,7 @@ the entry delay. An open position's numbers use the last closed candle the engin
 **Data gap** means more than 30 minutes with no stored candle inside an open trade. That can be a hole
 in the candles, or the minutes since the last candle. The gap is shown on the trade, never hidden.
 
-## 5. Storage (M027–M030)
+## 5. Storage (M027–M031)
 
 **`backtest_strategy`** (M029, M030): the strategies, read-only (§ 2).
 
@@ -274,6 +285,11 @@ check, M029 added the read-only strategy table (and a golden-file table), and M0
 their `backtest_*` names, dropped the golden-file table and deleted E's result stored under its
 corrected-away hash (§ 12).
 
+**`backtest_check`** (M031) has one row per `lab:check` run (§ 8), insert-only (a trigger refuses
+UPDATE and DELETE): when, the engine version and fingerprint, each check's result, `passed` (a check
+constraint: the four together), the newest candle minute of the data, a summary and the whole
+report. The tab shows the latest.
+
 ## 6. API
 
 Both routes need `lab:read` and a cookie session; a Bearer token gets 403. Neither is on the API
@@ -289,16 +305,23 @@ The field names are stable, because the Lab may read them; fields were only adde
 
 | Level                                    | Fields                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Top                                      | `version`, `paperOnly`, `reliable`, `banner`, `limits`, `sig`, `now`, `lastRun`, `dataThrough`, `firstSignalAt`, `capitalUsdt`, `costs`, `displayUtcOffsetMinutes`, `dataGapMinutes`, `worker`, `engine`, `strategies[]`                                                                                                                                                                                              |
+| Top                                      | `version`, `paperOnly`, `reliable`, `banner`, `limits`, `sig`, `now`, `lastRun`, `dataThrough`, `firstSignalAt`, `capitalUsdt`, `costs`, `displayUtcOffsetMinutes`, `dataGapMinutes`, `worker`, `engine`, `acceptance`, `strategies[]`                                                                                                                                                                                |
 | Strategy                                 | `key`, `id` (= key), `name`, `label`, `reliable`, `hash`, `hashVerified`, `frozenAt`, `ruleText`, `text` (= ruleText), `costs`, `side`, `leverage`, `marginUsdt`, `maxOpen`, `holdHours`, `entryDelayMinutes`, `state`, `computedAt`, `lastRun`, `dataThrough`, `eventsChecked`, `eventsUsable`, `whole`, `backtest`, `forward` (plus `since`), `curve`, `curveOpenTail`, `days`, `daysByPhase`, `open[]`, `trades[]` |
 | Metrics (`whole`, `backtest`, `forward`) | `capitalUsdt`, `equityUsdt`, `netUsdt`, `netPct`, `realizedUsdt`, `unrealizedUsdt`, `ruleTrades`, `positions`, `closed`, `open`, `wins`, `winPct`, `maxDrawdownUsdt`, `maxDrawdownPct`, `worstCase`, `liquidated`, `dataGaps`, `skips` (`events`, `engine`, `filtered`, `unknown`, `account`)                                                                                                                         |
 | Trade                                    | `eventId`, `symbol`, `cmcId`, `stars`, `side`, `phase`, `eventStart`, `entryAt`, `entryPrice`, `exitAt`, `exitPrice`, `markAt`, `markPrice`, `reason`, `status`, `retPct`, `taken`, `skipReason`, `marginUsdt`, `resultUsdt`, `worstCase`, `liquidated`, `gapMinutes`, `missingMinutes`, `dataGap`, `rMult`, `leverage`                                                                                               |
 | Open position                            | the trade fields, plus `currentPrice`, `currentAt`, `unrealizedPct`, `unrealizedUsdt`, `stop`, `stopMoves`, `targets`, `liquidationPrice`, `timeExitAt`, `timeLeftMs`, `minutesSinceMark`, `dataGapNow`, `latestQuote`                                                                                                                                                                                                |
 
 **Phases.** `backtest` counts only the trades whose event started at or before `frozenAt`, from
-1000 USDT. `forward` starts from the account's realized equity at `frozenAt` and counts only the
-trades whose event started after it. `whole` is the continuous account. `daysByPhase` holds each
+1000 USDT, each position to its exit or, still open, its last price. `forward` counts only the
+trades whose event started after `frozenAt`, on top of the backtest phase's equity
+(`forward.capitalUsdt` = `backtest.equityUsdt`), so `forward.equityUsdt` = `whole.equityUsdt` at the
+same run. Until 2026-12-11 it started from the equity realized at `frozenAt`, which left out the
+positions open across the freeze (§ 13). `whole` is the continuous account. `daysByPhase` holds each
 view's profit by day.
+
+**`acceptance`**: the latest `lab:check` (`id`, `at`, `passed`, `engineVersion`, `engineSha256`,
+`currentEngine`, `testSim`, `golden`, `repeat`, `lookAhead`, `lookAheadTested`, `dataThrough`,
+`report`), or null before the first.
 
 ### `GET /api/lab/trades/:strategy/:eventId/chart`
 
@@ -310,25 +333,33 @@ strategy or a malformed id.
 
 ## 8. Acceptance (PROMPT § 7) and commands
 
-| Check          | How                                                                                                                                                                                         | Status on 2026-12-11                                                                                                                                                                                                                                                                                           |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 7.1 `test_sim` | `engine/sim.spec.ts` (`npm test`): the Lab's `test_sim.js`, ported check for check                                                                                                          | `passes 64 fails 0`                                                                                                                                                                                                                                                                                            |
-| 7.2 golden     | `npm run cli -- lab:golden`, reading the golden files from the test fixtures. Defaults: minutes before 2026-12-10 08:34 UTC (the snapshot's newest candle minute is 08:33), stored by 08:40 UTC. Prints differing ids. | **PASSED** with the TypeScript engine on the production copy of 2026-12-10 20:40 UTC: all 1,667 events usable; every row equal (A 183, B 410, C 183, S 209, E 366: 1,351 rows) and every total equal (A 183 / 181 / +240.88, B 410 / 401 / +107.86, C 183 / 129 / +1143.06, S 209 / 126 / +785.17, E 366 / 340 / +275.39) |
-| 7.3 idempotent | e2e (`test/backtest-lab.e2e-spec.ts`), `engine/opt.spec.ts` (the search twice), and two `lab:run` on the 12-10 copy                                                                           | passes: the second run replaces nothing                                                                                                                                                                                                                                                                        |
-| 7.4 one candle | e2e: delete the last closed candle of an OPEN trade, then put it back                                                                                                                       | passes: only that trade's last minute changes, and putting the candle back restores it                                                                                                                                                                                                                         |
-| 7.5 continuity | e2e and unit specs                                                                                                                                                                          | passes: one account from 27 Nov, never reset; phase tags follow `frozenAt`                                                                                                                                                                                                                                     |
-| 7.6 the UI     | `front/` specs and typecheck; e2e: the old page routes answer 404, the chart route needs `lab:read`                                                                                         | no embedded page; both views have every feature; all 5 hashes "verified"; the freeze line on every curve; every trade row opens its chart                                                                                                                                                                      |
+`npm run cli -- lab:check` runs checks 7.1 to 7.4 on this app's engine and the database it points
+at, prints the report, records it in `backtest_check` (§ 5), and the tab shows the latest run
+(§ 1). Run it after each deploy. Its golden part needs the 2026-12-10 snapshot's data, which
+production and any later copy of it hold.
+
+| Check          | How                                                                                                                                                                                                                                                                                                                                                                  | Status on 2026-12-11                                                                                                                                                                                                                                                                                                      |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 7.1 `test_sim` | `lab:check`, and `engine/sim.spec.ts` in `npm test`: the Lab's `test_sim.js`, ported check for check (`lab-test-sim.ts`)                                                                                                                                                                                                                                             | `passes 64 fails 0`                                                                                                                                                                                                                                                                                                       |
+| 7.2 golden     | `lab:check` or `lab:golden`: the golden files (test fixtures, also in the API image) row by row and their totals. Defaults: minutes before 2026-12-10 08:34 UTC (the snapshot's newest candle minute is 08:33), stored by 08:40 UTC. Prints differing ids.                                                                                                           | **PASSED** with the TypeScript engine on the production copy of 2026-12-10 20:40 UTC: all 1,667 events usable; every row equal (A 183, B 410, C 183, S 209, E 366: 1,351 rows) and every total equal (A 183 / 181 / +240.88, B 410 / 401 / +107.86, C 183 / 129 / +1143.06, S 209 / 126 / +785.17, E 366 / 340 / +275.39) |
+| 7.3 repeat run | `lab:check`: the worker's whole computation twice in a row from the database, compared by result signature (the account view and every trade row as stored), on inputs that did not change between the runs; e2e: two stored runs replace nothing                                                                                                                    | **PASSED** on the same copy: 2,130 observations, 1,687 usable, identical for all five                                                                                                                                                                                                                                     |
+| 7.4 one candle | `lab:check`: for every OPEN trade, its contract's last closed candle is removed in memory from every event that holds it and the engine runs again. Only that minute may change (`lookAheadProblem` in `lab-check.ts`), each account's positions closed before it stay the same, and the full run equals the worker's. e2e: the stored candle deleted, then put back | **PASSED** on the same copy: 3 contracts (JTO, PONS, SUSHI), 21 trades of their events (9 open), every account unchanged                                                                                                                                                                                                  |
+| 7.5 continuity | e2e and unit specs                                                                                                                                                                                                                                                                                                                                                   | passes: one account from 27 Nov, never reset; phase tags follow `frozenAt`                                                                                                                                                                                                                                                |
+| 7.6 the UI     | `front/` specs and typecheck; e2e: the old page routes answer 404, the chart route needs `lab:read`                                                                                                                                                                                                                                                                  | no embedded page; both views have every feature; all 5 hashes "verified"; the freeze line on every curve; every trade row opens its chart                                                                                                                                                                                 |
 
 Commands:
 
-- `lab:status` shows the engine check, the worker, and each strategy's state with its whole,
-  backtest and forward numbers.
+- `lab:status` shows the engine check, the worker, the latest acceptance check, and each strategy's
+  state with its whole, backtest and forward numbers.
 - `lab:run` runs one full run now, under the lease.
+- `lab:check [--golden DIR] [--no-record] [--json]` runs checks 7.1 to 7.4 (above). It writes only its
+  `backtest_check` row (none with `--no-record`): the repeat and look-ahead checks compute in memory.
+  The exit code is 1 unless all four pass. A look-ahead check with no open trade at that moment is
+  "not tested", which does not pass: run it again later.
 - `lab:golden [--before ISO] [--stored-by ISO] [--ids FILE] [--golden DIR] [--partial] [--json]`
-  runs the PROMPT § 7.2 check against the golden files of a checkout
-  (`test/fixtures/backtest-lab/golden/`), or of a folder with `--golden` / `--ids` (the server image
-  carries none). It needs a database holding the snapshot: production, or a copy of it
-  (`npm run db:pull-prod`).
+  runs the PROMPT § 7.2 check alone against the golden files (`test/fixtures/backtest-lab/golden/` of a
+  checkout or of the API image), or of a folder with `--golden` / `--ids`. It needs a database
+  holding the snapshot: production, or a copy of it (`npm run db:pull-prod`).
   `--partial` is for an older copy of the data: it compares only the trades that closed before the
   copy's candles end, and skips the totals.
 
@@ -413,7 +444,8 @@ change, and checked before a deploy, where a mismatch can still stop it. In the 
 be a second copy of fixed files, with its own migration, seed and trigger, in every production
 backup, for data the running app never uses; the server runs the code that was checked. PROMPT § 1.3
 suggested a table "so the check can be re-run at any time". It still can: from any checkout against a
-production copy (`npm run db:pull-prod`, then `lab:golden`), or on the server with `--golden DIR`.
+production copy (`npm run db:pull-prod`, then `lab:golden`), and on the server, where the API image
+holds the golden files since 2026-12-11 (`lab:check`, § 8).
 The check needs that snapshot's data in any case (its 1,667 events and their candles to 08:34 UTC),
 which only a production database holds.
 
@@ -422,3 +454,26 @@ their constraints, index, trigger, function and identity sequence), dropped the 
 and deleted E's account stored under the hash the Lab corrected (its trades cascade): the same rule
 as E, a result the worker never read again, and PROMPT § 1.1 says that value must not appear
 anywhere. The worker recomputes E from scratch under `2b8e0e07`.
+
+## 13. The Lab's small fixes of 2026-12-11
+
+The Lab recomputed the Backtest view and it matched theirs exactly for A, B, C and S; E differed only
+by 3 extra signals, as they expected. They asked for six small fixes. None changes a rule, the engine or a
+stored trade: `LAB_ENGINE_VERSION` and `LAB_FORWARD_VERSION` stay as they were.
+
+1. **Since-freeze equity** (`lab-forward.ts`). The forward phase started from the equity realized at
+   `frozenAt`, so a position of an earlier signal still open at the freeze was counted in neither
+   part: B 3 positions, −6.06 USDT; C 2, −12.50; E 1, −1.15; none for A and S. Those are exactly the
+   gaps the Lab saw. The forward phase now starts from the backtest phase's equity and ends at the
+   account's equity (§ 6, "Phases"); the card shows both. The next run replaces the stored views; the
+   trades do not change.
+2. **Acceptance checks** (`lab:check`, `LabCheckService`, the pure `lab-check.ts` and
+   `lab-test-sim.ts`, M031 `backtest_check`): checks 7.1 to 7.4 on this app's engine and database,
+   recorded, and shown on the tab (§ 1, § 8). The golden files are in the API image for it.
+3. **Stop label**: the orange stop line is always named, "stop now" or "last stop", also before it
+   moves; the starting stop's line is "SL".
+4. **First view**: 10 minutes before the entry also for an entry at the window start, and an open
+   trade's view ends at its last candle (it ran 6 hours past it). A closed trade's view already ended
+   6 hours after its exit.
+5. **Profit by day**: an opened day is no longer held in a 420 px scroll box.
+6. **Candle lag**: by design, from the Futures candle job's cadence (§ 4, "Update interval").

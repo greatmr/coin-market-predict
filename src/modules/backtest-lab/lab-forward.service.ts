@@ -920,7 +920,7 @@ function readGolden(file: LabGoldenFile, dir?: string): string {
     body = readFileSync(dir ? join(dir, file) : fixtureUrl(`${LAB_GOLDEN_FIXTURES}/${file}`));
   } catch {
     throw new Error(
-      `Backtest Lab golden file ${file} not found in ${dir ?? `test/fixtures/${LAB_GOLDEN_FIXTURES}`} (run the check from a checkout, or pass --golden DIR)`,
+      `Backtest Lab golden file ${file} not found in ${dir ?? `test/fixtures/${LAB_GOLDEN_FIXTURES}`} (a checkout and the API image hold them; or pass --golden DIR)`,
     );
   }
   const got = createHash('sha256').update(body).digest('hex');

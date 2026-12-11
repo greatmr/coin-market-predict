@@ -434,10 +434,13 @@ trade-bot; all five strategies are NOT RELIABLE. All five hashes are verified.
 - **Job**: `LAB_FORWARD_CRON` (`*/20 * * * * *`: one cheap check, a recompute only when candles or
   references changed), `LAB_FORWARD_ENABLED` (pause). New candles arrive with the Futures candle job:
   every 5 minutes in a window's first 6 hours, every 15 minutes after.
-- **Checks**: `lab:status`; `lab:golden` on a production copy taken after 2026-12-10 08:40 UTC
-  (`npm run db:pull-prod -- --target-db <name>` keeps your local database; it passed on the copy of
-  2026-12-10 20:40 UTC), from a checkout, which holds the golden files; send any differing event ids
-  to the Lab team. If the tab says a strategy is refused, its stored row no longer matches its frozen
+- **Checks**: `lab:status`; after each deploy, `lab:check` on the server (PROMPT § 7.1–7.4: test_sim,
+  the golden check, a repeat run and the look-ahead check; the image holds the golden files). It
+  records the run, and the tab shows the latest with its report. Exit code 1 when a check did not
+  pass; a look-ahead check with no open trade at that moment is "not tested": run it again later.
+  `lab:golden` alone also runs on a production copy taken after 2026-12-10 08:40 UTC
+  (`npm run db:pull-prod -- --target-db <name>` keeps your local database). Send any differing event
+  ids to the Lab team. If the tab says a strategy is refused, its stored row no longer matches its frozen
   file in the code: never edit the row; a changed rule is a new version from the Lab.
 
 ## 6. Command reference
@@ -466,6 +469,7 @@ trade-bot; all five strategies are NOT RELIABLE. All five hashes are verified.
 | `context:quality [--sample N]`                   | BTC / ETH context data-quality report                                                  |
 | `lab:status`                                     | Backtest Lab: engine, worker, A / B / C / S / E whole and forward numbers (§ 5d)       |
 | `lab:run`                                        | Backtest Lab: one full from-scratch run now (normally automatic, every 20 s)           |
+| `lab:check [--no-record]`                        | Backtest Lab: the acceptance checks (PROMPT § 7.1–7.4), recorded and shown on the tab  |
 | `lab:golden [--partial]`                         | Backtest Lab: the golden check (PROMPT § 7.2) from the fixtures; prints differing ids  |
 
 ## 7. Troubleshooting

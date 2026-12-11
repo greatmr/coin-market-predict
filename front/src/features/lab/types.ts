@@ -17,6 +17,11 @@ export interface LabSkips {
 }
 
 export interface LabMetrics {
+  /**
+   * Whole and backtest: the starting 1000 USDT. Forward: the equity at the freeze (the backtest phase's
+   * equity, its positions counted to their exit or, still open, their last price), so the forward
+   * phase ends at the whole account's equity.
+   */
   capitalUsdt: number;
   equityUsdt: number;
   netUsdt: number;
@@ -179,7 +184,29 @@ export interface LabForward {
   dataGapMinutes: number;
   worker: { enabled: boolean; cron: string };
   engine: { ok: boolean; problem: string | null; sha256: string | null; version: string };
+  /** The latest `lab:check` (PROMPT § 7.1–7.4), or null before the first. */
+  acceptance: LabAcceptance | null;
   strategies: LabStrategy[];
+}
+
+/** One recorded run of the acceptance checks (`backtest_check`). */
+export interface LabAcceptance {
+  id: string;
+  at: string;
+  passed: boolean;
+  engineVersion: string;
+  engineSha256: string;
+  /** Run on the engine and strategies the worker runs now. */
+  currentEngine: boolean;
+  testSim: { passed: boolean; passes: number; fails: number };
+  golden: boolean;
+  repeat: boolean;
+  lookAhead: boolean;
+  /** False when no trade was OPEN at the time (nothing to remove). */
+  lookAheadTested: boolean;
+  dataThrough: string | null;
+  /** The whole report, as `lab:check` printed it. */
+  report: string;
 }
 
 export interface LabUnchanged {

@@ -114,7 +114,7 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   the moment the open-signal token moves (new events via `notePublished` after the intake commit,
   Spot listing / reference decided, observation closed); `signals` in `/version` is the same token.
   No rows in the push; read-only; never a rule input.
-- **Backtest Lab** (`src/modules/backtest-lab/`, `docs/backtest-lab.md`, ADR-0022, M027–M030, `lab:read`):
+- **Backtest Lab** (`src/modules/backtest-lab/`, `docs/backtest-lab.md`, ADR-0022, M027–M031, `lab:read`):
   PAPER ONLY, no orders, keys or trade-bot link. The Lab's handoff is `docs/backtest-lab/PROMPT_EN.txt`
   (2026-12-11). Its engine is a line-for-line TypeScript port (`engine/sim.ts`, `engine/opt.ts`, same
   float steps; `LAB_ENGINE_VERSION`, golden check PASSED): a change to `engine/` is a new version and a
@@ -129,7 +129,10 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   backtest / forward by `frozenAt`, display only) and replaces a changed strategy in one transaction
   (`backtest_account`, `backtest_trade`). `GET /api/lab/forward` (stable field names; fields only added)
   and `GET /api/lab/trades/:strategy/:eventId/chart`; the tab is native (Backtest / Forward views, SVG
-  trade chart), never an embedded page. Never a rule, signal or observation input.
+  trade chart), never an embedded page. The forward phase starts from the backtest phase's equity, so
+  the phases add up to the account. `lab:check` (PROMPT § 7.1–7.4, after each deploy; the API image
+  holds the golden files) records each run in insert-only `backtest_check` (M031); the tab shows the
+  latest. Never a rule, signal or observation input.
 - **Storage scope** (`docs/adr/0008-storage-scope.md`, D4): every coin is screened hourly and kept
   in the registry, but only ranks 1–1200 are stored as snapshots and only Review Queue rows as
   `scan_result`; other coins are counted on `scan_run.counts` and traced on request
@@ -200,6 +203,7 @@ npm run cli -- observation:status       # LBank Spot observation: cutover, final
 npm run cli -- observation:cutover      # show (or --at <future UTC midnight> set) the cutover
 npm run cli -- context:status          # BTC / ETH context: coverage, staleness, events (context:run, context:quality)
 npm run cli -- lab:status              # Backtest Lab paper accounts: engine, worker, A/B/C/S/E (lab:run, lab:golden)
+npm run cli -- lab:check               # Backtest Lab acceptance checks PROMPT § 7.1–7.4 (after each deploy; shown on the tab)
 npm run cli -- storage:prune            # dry run of the one-time D4 cleanup (--apply [--vacuum] after a backup)
 npm start                               # API http://127.0.0.1:3000 + scheduler (no pages)
 npm run front:install && npm run front:dev  # dashboard http://127.0.0.1:5173, proxies /api to :3000 (sign in: owner / owner first)

@@ -4,6 +4,7 @@ import {
   HOUR,
   MINUTE,
   MIN_SPAN,
+  chartBounds,
   nearestCandle,
   pan,
   priceRange,
@@ -19,15 +20,37 @@ const T0 = Date.parse('2026-12-10T10:00:00.000Z');
 const window = { a: T0, b: T0 + 168 * HOUR };
 
 describe('Backtest Lab trade chart helpers (PROMPT § 5.8)', () => {
-  it('first shows 10 minutes before the entry to 6 hours after the exit, inside the window', () => {
+  it('first shows 10 minutes before the entry to 6 hours after the exit, inside the bounds', () => {
     const entry = T0 + 2 * HOUR;
-    expect(tradeView(entry, entry + HOUR, window)).toEqual({
+    expect(tradeView(entry, entry + HOUR, false, window)).toEqual({
       a: entry - 10 * MINUTE,
       b: entry + 7 * HOUR,
     });
-    // An entry a minute after the start: the view starts at the window start.
-    expect(tradeView(T0 + MINUTE, T0 + 2 * HOUR, window).a).toBe(T0);
-    expect(tradeView(T0 + 166 * HOUR, T0 + 167 * HOUR, window).b).toBe(window.b);
+    expect(tradeView(T0 + 166 * HOUR, T0 + 167 * HOUR, false, window).b).toBe(window.b);
+    // An open trade: to its last candle's end, nothing after it.
+    expect(tradeView(entry, entry + HOUR, true, window)).toEqual({
+      a: entry - 10 * MINUTE,
+      b: entry + HOUR,
+    });
+    // ... and never shorter than the shortest span.
+    expect(tradeView(entry, entry + 2 * MINUTE, true, window)).toEqual({
+      a: entry - 10 * MINUTE,
+      b: entry - 10 * MINUTE + MIN_SPAN,
+    });
+  });
+
+  it('reaches 10 minutes before an entry at the window start; "Whole window" is the window and its candles', () => {
+    // Entry at the first Futures price, 2 s after the start; candles from the first whole minute.
+    const entry = T0 + 2000;
+    const candles = [T0 + MINUTE, T0 + 2 * MINUTE, T0 + 3 * MINUTE];
+    const { bounds, whole } = chartBounds(window, candles, entry, T0 + 4 * MINUTE);
+    expect(whole).toEqual(window);
+    expect(bounds).toEqual({ a: entry - 10 * MINUTE, b: window.b });
+    expect(tradeView(entry, T0 + 4 * MINUTE, false, bounds).a).toBe(entry - 10 * MINUTE);
+    // Candles past the window end widen both.
+    const late = chartBounds(window, [window.b + 5 * MINUTE], entry, window.b);
+    expect(late.whole.b).toBe(window.b + 6 * MINUTE);
+    expect(late.bounds.b).toBe(late.whole.b);
   });
 
   it('zooms around a point and pans, never past the window or under the shortest span', () => {

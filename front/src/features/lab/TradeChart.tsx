@@ -14,6 +14,7 @@ import {
   MINUTE,
   type Range,
   STOP_EXITS,
+  chartBounds,
   firstEndingAfter,
   nearestCandle,
   pan,
@@ -167,7 +168,7 @@ function TradeChartBody({ d }: { d: LabTradeChart }) {
           <i className="sw entry" /> entry
         </li>
         <li>
-          <i className="sw stop0" /> starting stop
+          <i className="sw stop0" /> starting stop (SL)
         </li>
         <li>
           <i className="sw stopnow" /> where the stop was ({open ? 'stop now' : 'last stop'})
@@ -193,16 +194,20 @@ interface PlotProps {
 }
 
 function Plot(p: PlotProps) {
-  const bounds = useMemo<Range>(() => {
-    const k = p.d.candles!;
-    const a = Math.min(Date.parse(p.d.window.start), k.t[0] ?? p.entryMs);
-    const b = Math.max(Date.parse(p.d.window.end), (k.t.at(-1) ?? p.endMs) + MINUTE);
-    return { a, b };
-  }, [p.d, p.entryMs, p.endMs]);
+  const { bounds, whole } = useMemo(
+    () =>
+      chartBounds(
+        { a: Date.parse(p.d.window.start), b: Date.parse(p.d.window.end) },
+        p.d.candles!.t,
+        p.entryMs,
+        p.endMs,
+      ),
+    [p.d, p.entryMs, p.endMs],
+  );
   const initial = useMemo(() => {
     const k = p.d.candles!;
-    const end = p.d.trade.status === 'OPEN' ? (k.t.at(-1) ?? p.endMs) + MINUTE : p.endMs;
-    return tradeView(p.entryMs, end, bounds);
+    const open = p.d.trade.status === 'OPEN';
+    return tradeView(p.entryMs, open ? (k.t.at(-1) ?? p.endMs) + MINUTE : p.endMs, open, bounds);
   }, [p.d, p.entryMs, p.endMs, bounds]);
   const [view, setView] = useState<Range>(initial);
   const [touched, setTouched] = useState(false);
@@ -237,7 +242,7 @@ function Plot(p: PlotProps) {
         >
           Trade view
         </button>
-        <button type="button" className="btn" onClick={() => set(bounds)}>
+        <button type="button" className="btn" onClick={() => set(whole)}>
           Whole window
         </button>
         <button
@@ -317,7 +322,7 @@ function Svg({
     levels.push({
       key: 'stop0',
       price: startStop.price,
-      label: `stop ${price(startStop.price)}`,
+      label: `SL ${price(startStop.price)}`,
       cls: 'stop0',
     });
   for (const x0 of det.targets)
@@ -334,7 +339,8 @@ function Svg({
       label: `liq ${price(det.liquidationPrice)}`,
       cls: 'liq',
     });
-  if (lastStop && path.length > 1)
+  // The orange stop line is always named, also while it still lies on the starting stop.
+  if (lastStop)
     levels.push({
       key: 'stopnow',
       price: lastStop.price,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import * as Opt from './engine/opt.js';
 import type { SimTrade } from './engine/sim.js';
+import { lookAheadProblem } from './lab-check.js';
 import { type LabStrategy, loadLabEngine } from './lab-engine.js';
 import { type LabBar, type LabEvent, buildCandles, byStartThenId, ceilMin } from './lab-events.js';
 import {
@@ -175,10 +176,15 @@ describe('Backtest Lab continuous account (PROMPT § 2, § 4, § 7.5)', () => {
     ]).toEqual([acct.endEquity, acct.netPnl, acct.taken, acct.maxDD]);
   });
 
-  it('shows the forward phase alone on top of the realized equity at frozenAt', () => {
+  it("shows the forward phase alone on top of the backtest phase's equity, ending at the whole account's", () => {
+    // e2 (backtest) was still open at the freeze: counted to its exit in the backtest phase's
+    // equity, so since-freeze equity = equity at the freeze + forward net = whole equity (the Lab's
+    // check of 2026-12-11, point 1; before, its -2 USDT was in neither and the two differed).
+    expect(r.forward.capitalUsdt).toBe(r.backtest.equityUsdt);
+    expect(r.forward.equityUsdt).toBeCloseTo(r.whole.equityUsdt, 9);
     expect(r.forward).toMatchObject({
-      capitalUsdt: 1005, // e2 (a backtest trade) closed after the freeze: not part of it
-      equityUsdt: 1012,
+      capitalUsdt: 1003,
+      equityUsdt: 1010,
       netUsdt: 7,
       realizedUsdt: 10,
       unrealizedUsdt: -3,
@@ -190,8 +196,8 @@ describe('Backtest Lab continuous account (PROMPT § 2, § 4, § 7.5)', () => {
       winPct: 100,
       maxDrawdownUsdt: 3,
     });
-    expect(r.forward.netPct).toBeCloseTo((7 / 1005) * 100, 10);
-    expect(r.forward.maxDrawdownPct).toBeCloseTo((3 / 1015) * 100, 10);
+    expect(r.forward.netPct).toBeCloseTo((7 / 1003) * 100, 10);
+    expect(r.forward.maxDrawdownPct).toBeCloseTo((3 / 1013) * 100, 10);
     expect(r.forward.skips).toEqual({
       events: { NO_REFERENCE: 1 },
       engine: { NO_DATA_AT_ENTRY: 1 },
@@ -430,6 +436,8 @@ describe('Backtest Lab worker on the engine (PROMPT § 4, § 6.4)', () => {
           { futSrc: 'candles' },
           0,
         ).trades[0];
+        // The rule lab:check applies to every OPEN trade (PROMPT § 7.4).
+        expect(lookAheadProblem(t, again ?? null, c.t[c.n - 1]!)).toBeNull();
         if (!again) continue; // the only post-entry minute was removed
         expect(again.status).toBe('OPEN');
         expect([again.tE, again.pE]).toEqual([t.tE, t.pE]);

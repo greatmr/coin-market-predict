@@ -8,6 +8,7 @@ import { AppModule } from '../src/app.module.js';
 import { RedactingLogger } from '../src/common/logging/redacting.logger.js';
 import { configureHttpApp } from '../src/http-app.js';
 import { UsersService } from '../src/modules/auth/users.service.js';
+import { LabCheckService } from '../src/modules/backtest-lab/lab-check.service.js';
 import { loadLabEngine } from '../src/modules/backtest-lab/lab-engine.js';
 import { LabForwardService } from '../src/modules/backtest-lab/lab-forward.service.js';
 import { LAB_BANNER, LabViewService } from '../src/modules/backtest-lab/lab-view.service.js';
@@ -434,6 +435,93 @@ describe('Backtest Lab forward worker (PROMPT § 4, § 7.3–7.5)', () => {
     expect(fff.dataGapNow).toBe(true);
     // A client holding the current results gets a short answer.
     expect(await view.forward(v.sig)).toMatchObject({ unchanged: true, sig: v.sig });
+  });
+
+  it('PROMPT § 7.1–7.4: lab:check runs the checks on the stored data, records each run insert-only, and the tab shows the latest', async () => {
+    const checks = ctx.app.get(LabCheckService);
+    checks.clock = { now: () => NOW };
+    await worker.tick({ full: true });
+    expect(await checks.latest()).toBeNull();
+    const stored = { s: await strategyRows(), t: await tradeRows() };
+    const { report, text } = await checks.run();
+    // It writes only its own row: the worker's stored results are untouched.
+    expect(await strategyRows()).toEqual(stored.s);
+    expect(await tradeRows()).toEqual(stored.t);
+    expect(report.testSim).toMatchObject({ passes: 64, fails: 0, failures: [], passed: true });
+    expect(report.repeat).toMatchObject({ passed: true, stable: true, attempts: 1 });
+    expect(report.repeat.strategies.map((x) => x.key)).toEqual(['A', 'B', 'C', 'S', 'E']);
+    expect(report.repeat.strategies.every((x) => x.first === x.second)).toBe(true);
+    expect(report.lookAhead).toMatchObject({ passed: true, tested: true, problems: [] });
+    // CCC is read through 10:40: its 10:39 minute goes, and A, B and C stay OPEN without it.
+    const ccc = report.lookAhead.contracts.find((c) => c.contract === 'CCCUSDT')!;
+    expect(ccc.minute).toBe('2026-12-10T10:39:00.000Z');
+    for (const k of ['A', 'B', 'C']) {
+      const x = ccc.trades.find((y) => y.strategy === k)!;
+      expect(x).toMatchObject({
+        workerEqual: true,
+        problem: null,
+        cut: 'OPEN, mark 2026-12-10 10:39',
+      });
+    }
+    expect(report.lookAhead.accounts.every((x) => x.problem === null)).toBe(true);
+    // The synthetic test data holds none of the golden events: 7.2 cannot pass here.
+    expect(report.golden.passed).toBe(false);
+    expect(report.passed).toBe(false);
+    expect(text).toContain('RESULT: NOT PASSED (7.2)');
+    expect(text).toContain(`recorded as check ${report.recordedId}`);
+    const latest = await checks.latest();
+    expect(latest).toMatchObject({
+      id: report.recordedId,
+      at: NOW.toISOString(),
+      passed: false,
+      engineVersion: LAB_ENGINE_VERSION,
+      testSim: { passed: true, passes: 64, fails: 0 },
+      golden: false,
+      repeat: true,
+      lookAhead: true,
+      lookAheadTested: true,
+      dataThrough: report.repeat.dataThrough,
+    });
+    expect(latest!.report).toContain('RESULT: NOT PASSED (7.2)');
+    const v = await view.forward();
+    if (v.unchanged) throw new Error('expected the whole view');
+    expect(v.acceptance).toMatchObject({
+      id: report.recordedId,
+      passed: false,
+      currentEngine: true,
+    });
+    // A check of another engine is shown as such.
+    await ctx.db.query(
+      `INSERT INTO backtest_check (checked_at, engine_version, engine_sha256, test_sim_passed, golden_passed,
+                                   repeat_passed, look_ahead_passed, passed, summary, report)
+       VALUES ($1, 'lab-engine-old', 'old', true, true, true, true, true, '{}', 'synthetic')`,
+      [new Date(NOW.getTime() + MIN).toISOString()],
+    );
+    const v2 = await view.forward(v.sig);
+    if (v2.unchanged) throw new Error('a new check changes the view');
+    expect(v2.acceptance).toMatchObject({ passed: true, currentEngine: false });
+    // Insert-only, and `passed` is the four checks together.
+    await expect(ctx.db.query(`UPDATE backtest_check SET passed = false`)).rejects.toThrow(
+      /read-only/,
+    );
+    await expect(ctx.db.query(`DELETE FROM backtest_check`)).rejects.toThrow(/read-only/);
+    await expect(
+      ctx.db.query(
+        `INSERT INTO backtest_check (checked_at, engine_version, engine_sha256, test_sim_passed, golden_passed,
+                                     repeat_passed, look_ahead_passed, passed, summary, report)
+         VALUES (now(), 'x', 'x', true, false, true, true, true, '{}', 'x')`,
+      ),
+    ).rejects.toThrow(/backtest_check_passed/);
+    // --no-record: the same report, no row.
+    const count = async () =>
+      Number(
+        (
+          (await ctx.db.query(`SELECT count(*) AS n FROM backtest_check`)) as Array<{ n: string }>
+        )[0]!.n,
+      );
+    const n = await count();
+    expect((await checks.run({ record: false })).report.recordedId).toBeNull();
+    expect(await count()).toBe(n);
   });
 
   it('PROMPT § 1.1: the strategies are stored read-only from the code, and read from the table', async () => {

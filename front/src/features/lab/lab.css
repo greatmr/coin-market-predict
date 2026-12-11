@@ -36,6 +36,22 @@
   flex-wrap: wrap;
   gap: 6px 20px;
 }
+.lab-check {
+  margin-top: 6px;
+}
+.lab-check > summary {
+  cursor: pointer;
+}
+.lab-check-report {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre;
+  background: var(--glass-strong);
+  border-radius: 8px;
+}
 
 /* Each view's blocks are spaced like the page's own (.tab); the tabpanel wrapper would otherwise
    stack its panels flush against each other. */
@@ -235,10 +251,6 @@ tr.lab-skipped td {
 }
 .lab-skips p {
   margin: 4px 0;
-}
-.lab-days {
-  max-height: 420px;
-  overflow-y: auto;
 }
 .lab-pager {
   justify-content: flex-end;
