@@ -98,7 +98,7 @@ export const SECTIONS: readonly Section[] = [
     path: '/backtest-lab',
     label: 'Backtest Lab',
     title: 'Backtest Lab',
-    sub: 'The Lab’s saved backtests, and a PAPER forward test of its five frozen strategies on LBank Futures 1-minute candles. Paper only: no order, not confirmed, not advice.',
+    sub: 'PAPER accounts of the Lab’s five frozen strategies on LBank Futures 1-minute candles, in a Backtest and a Forward view. Paper only: no order, not confirmed, not advice.',
     permission: 'lab:read',
   },
   {

@@ -6,7 +6,7 @@ import { ApiTokenEvent } from '../modules/auth/entities/api-token-event.entity.j
 import { ApiToken } from '../modules/auth/entities/api-token.entity.js';
 import { AppUser } from '../modules/auth/entities/app-user.entity.js';
 import { UserSession } from '../modules/auth/entities/user-session.entity.js';
-import { LAB_ENTITIES } from '../modules/backtest-lab/entities/lab-forward.entity.js';
+import { BACKTEST_ENTITIES } from '../modules/backtest-lab/entities/backtest.entity.js';
 import { DailyFetchState } from '../modules/daily-metrics/entities/daily-fetch-state.entity.js';
 import { DailyMetricRevision } from '../modules/daily-metrics/entities/daily-metric-revision.entity.js';
 import { DailyMetric } from '../modules/daily-metrics/entities/daily-metric.entity.js';
@@ -158,6 +158,6 @@ export const ENTITIES = [
   ChatMessage,
   // BTC / ETH market context (docs/adr/0020-market-context.md)
   ...MARKET_CONTEXT_ENTITIES,
-  // Backtest Lab forward paper test (docs/adr/0022-backtest-lab.md)
-  ...LAB_ENTITIES,
+  // Backtest Lab paper accounts and strategies (docs/adr/0022-backtest-lab.md)
+  ...BACKTEST_ENTITIES,
 ];

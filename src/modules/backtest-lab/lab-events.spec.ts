@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import { FUTURES_QUOTE_RULES_VERSION } from '../lbank-observation/futures-quote-rules.js';
 
-import { requireLabAdapter } from './engine.js';
 import {
   type LabBar,
   type LabObsRow,
@@ -58,7 +57,7 @@ const bar = (ms: number, h: string, l: string, c: string, traded = true): LabBar
   traded,
 });
 
-describe('Backtest Lab events from the stored observation (README § 4.1–4.2)', () => {
+describe('Backtest Lab events from the stored observation (PROMPT § 3)', () => {
   it('reads the window from ceil(start) to the candle read-through, never past the end or the forming minute', () => {
     const p = plan(row());
     expect(p.firstMs).toBe(Date.parse('2026-12-01T10:08:00.000Z'));
@@ -126,61 +125,6 @@ describe('Backtest Lab events from the stored observation (README § 4.1–4.2)'
     });
   });
 
-  /** The Research API's candle columns of these bars (price-path.ts `candleColumns`). */
-  const columns = (bars: LabBar[], from: number, to: number) => {
-    const at = new Map(bars.map((b) => [b.ms, b]));
-    const cols = {
-      m0: new Date(from).toISOString(),
-      kinds: '',
-      highs: [] as string[],
-      lows: [] as string[],
-      closes: [] as string[],
-    };
-    for (let m = from; m < to; m += M) {
-      const b = at.get(m);
-      if (!b) {
-        cols.kinds += 'M';
-        continue;
-      }
-      cols.kinds += b.traded ? 'T' : 'Z';
-      cols.highs.push(b.h);
-      cols.lows.push(b.l);
-      cols.closes.push(b.c);
-    }
-    return cols;
-  };
-  const adapterCandles = (bars: LabBar[], from: number, to: number) => {
-    const ev = requireLabAdapter().toEvent(
-      {
-        id: 'x',
-        symbol: 'SYNTH',
-        cmcId: 990001,
-        stars: 3,
-        window: {
-          start: new Date(START).toISOString(),
-          end: new Date(START + 168 * H).toISOString(),
-        },
-        futuresSampled: { contract: 'SYNTHUSDT', status: 'ACTIVE' },
-      },
-      {
-        futures: {
-          candles: columns(bars, from, to),
-          reference: { price: '1.2345', at: new Date(START + 900).toISOString() },
-          points: null,
-          status: 'ACTIVE',
-        },
-      },
-    );
-    return ev.fut!.candles!;
-  };
-  const arrays = (p: {
-    t: ArrayLike<number>;
-    o: ArrayLike<number>;
-    h: ArrayLike<number>;
-    l: ArrayLike<number>;
-    c: ArrayLike<number>;
-  }) => [p.t, p.o, p.h, p.l, p.c].map((a) => Array.from(a));
-
   /** A synthetic minute series: every third minute without a trade. */
   const series = (n: number, skip: (i: number) => boolean = () => false) =>
     Array.from({ length: n }, (_, i) => i)
@@ -196,24 +140,34 @@ describe('Backtest Lab events from the stored observation (README § 4.1–4.2)'
         );
       });
 
-  it('equals the Lab adapter (api.js toEvent) minute for minute when no minute is missing', () => {
+  it('gives one candle per traded minute in time order, each with its own minute values', () => {
     const bars = series(40);
-    expect(arrays(buildCandles(bars, FIRST, FIRST + 40 * M).path!)).toEqual(
-      arrays(adapterCandles(bars, FIRST, FIRST + 40 * M)),
+    const traded = bars.filter((b) => b.traded);
+    const p = buildCandles(bars, FIRST, FIRST + 40 * M).path!;
+    expect(p.n).toBe(27);
+    expect(Array.from(p.t)).toEqual(traded.map((b) => b.ms));
+    expect(Array.from(p.c)).toEqual(traded.map((b) => Number(b.c)));
+    // Open = the previous traded close; high / low cover the bar, that open and the close.
+    const opens = traded.map((b, i) => Number((traded[i - 1] ?? b).c));
+    expect(Array.from(p.o)).toEqual(opens);
+    expect(Array.from(p.h)).toEqual(
+      traded.map((b, i) => Math.max(Number(b.h), Number(b.c), opens[i]!)),
+    );
+    expect(Array.from(p.l)).toEqual(
+      traded.map((b, i) => Math.min(Number(b.l), Number(b.c), opens[i]!)),
     );
   });
 
-  it('stays on the right minute after a minute with no stored candle (api.js does not: reported to the Lab)', () => {
+  it('stays on the right minute after a minute with no stored candle (never shifted or filled)', () => {
     const bars = series(40, (i) => i === 10);
     const mine = buildCandles(bars, FIRST, FIRST + 40 * M).path!;
     const byMinute = new Map(bars.map((b) => [b.ms, Number(b.c)]));
+    expect(mine.n).toBe(26);
     for (let i = 0; i < mine.n; i++) expect(mine.c[i]).toBe(byMinute.get(mine.t[i]!));
     expect(Array.from(mine.t)).not.toContain(FIRST + 10 * M);
-    // The adapter indexes the columns by minute although they skip missing minutes.
-    expect(arrays(adapterCandles(bars, FIRST, FIRST + 40 * M))).not.toEqual(arrays(mine));
   });
 
-  it('gives the README § 4.2 event: Futures only, start = observation_start, end = start + 168 h', () => {
+  it('gives the PROMPT § 2 event: Futures only, start = observation_start, end = start + 168 h', () => {
     const p = plan(row());
     const c = buildCandles([bar(FIRST, '1.3', '1.1', '1.2')], FIRST, p.untilMs).path;
     expect(toLabEvent(p, c)).toEqual({
@@ -239,7 +193,7 @@ describe('Backtest Lab events from the stored observation (README § 4.1–4.2)'
     expect(list.sort(byStartThenId).map((e) => e.id)).toEqual(['c', 'a', 'b']);
   });
 
-  it('measures the longest run of minutes without a candle (README § 4.4 data gap)', () => {
+  it('measures the longest run of minutes without a candle (PROMPT § 4 data gap)', () => {
     const t = [FIRST, FIRST + M, FIRST + 5 * M, FIRST + 6 * M];
     // [10:08, 10:15): 10:10–10:12 have no candle (3 minutes; 10:11 was never stored).
     expect(longestHole(t, [FIRST + 3 * M], FIRST, FIRST + 7 * M)).toEqual({

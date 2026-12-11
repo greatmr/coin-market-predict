@@ -4,32 +4,42 @@ paths:
   - "src/modules/dashboard/lab.controller.ts"
   - "src/modules/dashboard/dto/lab.dto.ts"
   - "front/src/features/lab/**"
-  - "vendor/backtest-lab/**"
+  - "test/fixtures/backtest-lab/**"
 ---
 # Backtest Lab (docs/backtest-lab.md, docs/adr/0022-backtest-lab.md)
 
 - PAPER ONLY: no order, no exchange key, no order-placement code, and no link to trade-bot or its
   stream. Every number on the tab is labelled paper / not confirmed. Every strategy is NOT RELIABLE.
-- Never edit `vendor/backtest-lab/` by hand. A new delivery from the Lab replaces those files and
-  their SHA-256 pins (`lab.constants.ts`, `lab-panel.ts`), after reading what changed. Never
-  re-implement or patch `sim.js` / `opt.js`: call them as they are.
-- Never change a rule. A changed rule is the Lab's new version, with a new hash and `frozenAt`, and
-  old rows stay as they were.
-- A frozen file whose stated hash does not reproduce is refused, unless `LAB_HASH_NOT_REPRODUCED`
-  names that exact file with both hashes. Today that is only `frozen_e.json`, until the Lab answers.
-  Its strategy is flagged `hashVerified: false`. Never widen that list or drop the flag.
-- A new strategy (as E was) goes through the rule-file list, the frozen-file map, the pins, the key
-  list and a migration of the `lab_forward_strategy_key` check (docs/backtest-lab.md § 11).
+- `engine/sim.ts` and `engine/opt.ts` are a line-for-line port of the Lab's `sim.js` / `opt.js`
+  (2026-12-11): keep the same expressions, operation order and floats (no decimal library, no
+  "cleanup" that reorders arithmetic). Any change to `engine/` bumps `LAB_ENGINE_VERSION` (and
+  `LAB_ENGINE_PORTED_FROM` for a new Lab delivery) and must pass `engine/*.spec.ts` and
+  `npm run cli -- lab:golden` row by row on a production copy before it is deployed (PROMPT § 0).
+- Never change a rule. The strategies and frozen files in `strategies.ts` are exactly as delivered;
+  a changed rule is the Lab's new version, with a new hash and `frozenAt`, added next to the old one,
+  and old rows stay as they were.
+- `backtest_strategy` (M029 / M030) is read-only by trigger and seeded insert-only from the code.
+  The app reads the strategies from it only. Every strategy's hash must equal `Opt.hash` of its
+  original frozen file; one that does not verify is refused (no exceptions). Never update or delete
+  those rows.
+- The golden files (`test/fixtures/backtest-lab/golden/`) are the Lab's answer key: never edit them;
+  a new snapshot from the Lab replaces them with new pins (`LAB_GOLDEN_SHA256`).
+- A new strategy (as E was) goes through `strategies.ts`, the key list, the display names and a
+  migration of the `backtest_account_strategy_key` and `backtest_strategy_key` checks
+  (docs/backtest-lab.md § 11).
 - Events come from stored data only:
   - the Futures ENTRY reference, and stored MARKET 1-minute candles of closed minutes from the first
     whole minute after `observation_start`, through `synced_until`;
   - no Spot price, no invented or filled minute, never `detected_at` or the crawl time.
   - A row that is not usable is counted by reason, never dropped silently.
-- Results are recomputed from scratch and replaced per strategy in one transaction. A change to how
-  events are built or stored bumps `LAB_FORWARD_VERSION` and the doc. Keep the field names of
-  `GET /api/lab/forward` stable: the Lab reads them.
-- Both routes need `lab:read` and stay off the Bearer allowlist.
-- The page is served only from the pinned panel files, with its own CSP (inline scripts by hash).
-  Never add a third-party origin.
-- Checks: `engine.spec.ts` (pins, `test_sim`), `lab-*.spec.ts`, `test/backtest-lab.e2e-spec.ts`, and
-  `npm run cli -- lab:golden` (README § 6.2: send the differing event ids to the Lab team).
+- Results are recomputed from scratch and replaced per strategy in one transaction
+  (`backtest_account`, `backtest_trade`). A change to how events are built or stored bumps
+  `LAB_FORWARD_VERSION` and the doc. Keep the field names of `GET /api/lab/forward` stable: the Lab
+  reads them.
+- Both routes (`/api/lab/forward`, `/api/lab/trades/:strategy/:eventId/chart`) need `lab:read` and
+  stay off the Bearer allowlist.
+- The tab is native (PROMPT § 7.6): no embedded page, no iframe, no `frame-src 'self'`. Charts are
+  hand-drawn SVG.
+- Checks: `engine/sim.spec.ts` (the Lab's `test_sim`, 64 / 0), `engine/opt.spec.ts`,
+  `lab-*.spec.ts`, `test/backtest-lab.e2e-spec.ts`, and `npm run cli -- lab:golden` (PROMPT § 7.2,
+  from the golden fixtures: send the differing event ids to the Lab team).

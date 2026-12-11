@@ -15,21 +15,18 @@ import { HasBigintId } from '../../../common/entities/bigint.js';
 import { Observation } from '../../lbank-observation/entities/observation.entity.js';
 
 /**
- * Backtest Lab forward paper test (M027, docs/backtest-lab.md): the stored result of one strategy
+ * Backtest Lab paper account (M027, M030, docs/backtest-lab.md): the stored result of one strategy
  * version (its key and frozen rule hash), replaced as a whole by the worker in one transaction.
- * PAPER ONLY. Numbers are the Lab engine's floating-point results (double precision keeps them
- * exactly); they never feed a rule, star, score, signal or observation.
+ * PAPER ONLY. Numbers are the engine's floating-point results (double precision keeps them exactly);
+ * they never feed a rule, star, score, signal or observation.
  */
-@Entity({ name: 'lab_forward_strategy' })
-@Check('lab_forward_strategy_key', `strategy IN ('A', 'B', 'C', 'S', 'E')`)
-export class LabForwardStrategy {
+@Entity({ name: 'backtest_account' })
+@Check('backtest_account_strategy_key', `strategy IN ('A', 'B', 'C', 'S', 'E')`)
+export class BacktestAccount {
   @PrimaryColumn({ type: 'text' })
   strategy!: string;
 
-  /**
-   * The frozen rule's hash (rules/strategies_4.json, rules/strategy_E.json); a new rule is a new hash
-   * and a new row.
-   */
+  /** The frozen rule's hash (`backtest_strategy`); a new rule is a new hash and a new row. */
   @PrimaryColumn({ name: 'rules_hash', type: 'text' })
   rulesHash!: string;
 
@@ -43,7 +40,7 @@ export class LabForwardStrategy {
   @Column({ name: 'forward_version', type: 'text' })
   forwardVersion!: string;
 
-  /** SHA-256 over the pinned engine and rule files the result was computed with. */
+  /** The engine's fingerprint (LAB_ENGINE_VERSION and the Lab files it was ported from). */
   @Column({ name: 'engine_sha256', type: 'text' })
   engineSha256!: string;
 
@@ -88,38 +85,38 @@ export class LabForwardStrategy {
 }
 
 /**
- * One trade of a strategy's rule (README § 4.4): an entered trade, taken by the continuous paper
+ * One trade of a strategy's rule (PROMPT § 4): an entered trade, taken by the continuous paper
  * account or skipped by it (MAX_OPEN, SAME_COIN, NO_MARGIN). Replaced with its strategy row.
  */
-@Entity({ name: 'lab_forward_trade' })
-@Unique('ux_lab_forward_trade_event', ['strategy', 'rulesHash', 'observationId'])
-@Index('ix_lab_forward_trade_observation', ['observationId'])
-@Check('lab_forward_trade_side', `side IN ('long', 'short')`)
-@Check('lab_forward_trade_phase', `phase IN ('backtest', 'forward')`)
-@Check('lab_forward_trade_status', `status IN ('OPEN', 'CLOSED')`)
+@Entity({ name: 'backtest_trade' })
+@Unique('ux_backtest_trade_event', ['strategy', 'rulesHash', 'observationId'])
+@Index('ix_backtest_trade_observation', ['observationId'])
+@Check('backtest_trade_side', `side IN ('long', 'short')`)
+@Check('backtest_trade_phase', `phase IN ('backtest', 'forward')`)
+@Check('backtest_trade_status', `status IN ('OPEN', 'CLOSED')`)
 @Check(
-  'lab_forward_trade_taken',
+  'backtest_trade_taken',
   `(taken AND skip_reason IS NULL AND margin_usdt IS NOT NULL AND result_usdt IS NOT NULL)
    OR (NOT taken AND skip_reason IN ('MAX_OPEN', 'SAME_COIN', 'NO_MARGIN') AND margin_usdt IS NULL AND result_usdt IS NULL)`,
 )
 @Check(
-  'lab_forward_trade_exit',
+  'backtest_trade_exit',
   `(status = 'CLOSED' AND exit_at IS NOT NULL AND exit_price IS NOT NULL AND mark_at IS NULL)
    OR (status = 'OPEN' AND exit_at IS NULL AND exit_price IS NULL)`,
 )
-export class LabForwardTrade extends HasBigintId {
+export class BacktestTrade extends HasBigintId {
   @Column({ type: 'text' })
   strategy!: string;
 
   @Column({ name: 'rules_hash', type: 'text' })
   rulesHash!: string;
 
-  @ManyToOne(() => LabForwardStrategy, { onDelete: 'CASCADE' })
+  @ManyToOne(() => BacktestAccount, { onDelete: 'CASCADE' })
   @JoinColumn([
     { name: 'strategy', referencedColumnName: 'strategy' },
     { name: 'rules_hash', referencedColumnName: 'rulesHash' },
   ])
-  strategyRow?: Relation<LabForwardStrategy>;
+  strategyRow?: Relation<BacktestAccount>;
 
   /** The LBank observation (the Lab's event id). */
   @Column({ name: 'observation_id', type: 'uuid' })
@@ -211,4 +208,43 @@ export class LabForwardTrade extends HasBigintId {
   detail!: Record<string, unknown>;
 }
 
-export const LAB_ENTITIES = [LabForwardStrategy, LabForwardTrade];
+/**
+ * The Lab's frozen strategies (M029, M030, PROMPT § 1.1–1.2), exactly as delivered, seeded from the
+ * code (`strategies.ts`); the app reads them from here. Read-only (trigger): a changed rule is a new
+ * row with a new hash.
+ */
+@Entity({ name: 'backtest_strategy' })
+@Check('backtest_strategy_key', `id IN ('A', 'B', 'C', 'S', 'E')`)
+export class BacktestStrategy {
+  @PrimaryColumn({ type: 'text' })
+  id!: string;
+
+  @PrimaryColumn({ type: 'text' })
+  hash!: string;
+
+  @Column({ type: 'text' })
+  label!: string;
+
+  @Column({ name: 'frozen_at', type: 'timestamptz' })
+  frozenAt!: Date;
+
+  @Column({ type: 'text' })
+  text!: string;
+
+  @Column({ type: 'json' })
+  rule!: Record<string, unknown>;
+
+  @Column({ type: 'json' })
+  account!: Record<string, unknown>;
+
+  @Column({ type: 'json' })
+  assumptions!: Record<string, unknown>;
+
+  @Column({ name: 'source_file', type: 'text' })
+  sourceFile!: string;
+
+  @Column({ name: 'stored_at', type: 'timestamptz', default: () => 'now()' })
+  storedAt!: Date;
+}
+
+export const BACKTEST_ENTITIES = [BacktestAccount, BacktestTrade, BacktestStrategy];

@@ -1,4 +1,4 @@
-// Display helpers of the Backtest Lab tab (pure; display only, nothing is sent back). README § 5.2:
+// Display helpers of the Backtest Lab tab (pure; display only, nothing is sent back). PROMPT § 5.9:
 // times in Iran time (UTC+3:30, no daylight saving), the API keeps UTC.
 
 /** Iran time offset (minutes); the API states it as `displayUtcOffsetMinutes`. */
@@ -164,6 +164,7 @@ export const REASON_TEXT: Record<string, string> = {
   SL: 'Stop',
   TRAIL: 'Trailing stop',
   BE: 'Break-even stop',
+  MOVE: 'Moved stop',
   LIQ: 'Liquidation',
   TIME: 'Time exit',
   WINDOW_END: 'Window end',

@@ -1,6 +1,6 @@
-// One strategy's continuous paper equity (README § 5.2): realized equity as a step line from the
+// One strategy's continuous paper equity (PROMPT § 5.6): realized equity as a step line from the
 // first signal, held flat to now, the open positions' result dashed at the end, and a vertical line
-// at the rule's freeze ("rule frozen here"). Hand-drawn SVG; positions only, every value from the API.
+// at the rule's freeze ("rule frozen here"). The Backtest view ends the line at the freeze. Hand-drawn SVG; positions only, every value from the API.
 import { type MouseEvent, useState } from 'react';
 
 import { ChartBox, niceTicks } from '../../components/charts';
@@ -14,9 +14,23 @@ interface Props {
   capital: number;
   nowMs: number;
   label: string;
+  /** Backtest view: the curve ends here (the freeze); realized points after it are not drawn. */
+  endMs?: number;
 }
 
-export function EquityChart(p: Props) {
+export function EquityChart(props: Props) {
+  const end = props.endMs;
+  const p: Props =
+    end === undefined
+      ? props
+      : {
+          ...props,
+          curve: props.curve
+            .slice(0, props.curve.length - (props.openTail ? 1 : 0))
+            .filter(([t]) => t <= end),
+          openTail: false,
+          nowMs: end,
+        };
   if (!p.curve.length)
     return (
       <div className="empty">No position yet: the account is still at its starting capital.</div>
@@ -33,6 +47,7 @@ function Plot({ curve, openTail, frozenAtMs, capital, nowMs, label, w }: Props &
   const tail = openTail ? curve.at(-1)! : null;
   const t0 = Math.min(curve[0]![0], frozenAtMs);
   const t1 = Math.max(curve.at(-1)![0], frozenAtMs, nowMs);
+  // Near the right edge (or ending at the freeze) the label goes to the left of the marker.
   const values = [...curve.map((c) => c[1]), capital];
   const lo = Math.min(...values);
   const hi = Math.max(...values);
@@ -56,6 +71,7 @@ function Plot({ curve, openTail, frozenAtMs, capital, nowMs, label, w }: Props &
     : null;
   const ticks = niceTicks(yLo, yHi, 4);
   const fx = x(frozenAtMs);
+  const labelLeft = w - pad.r - fx < 120;
   // Iran dates between the two end labels, thinned to about one per 90 px.
   const days = iranDayStarts(t0, t1);
   const every = Math.max(
@@ -63,7 +79,7 @@ function Plot({ curve, openTail, frozenAtMs, capital, nowMs, label, w }: Props &
     Math.ceil(days.length / Math.max(1, Math.floor((w - pad.l - pad.r) / 90))),
   );
   const dayTicks = days.filter(
-    (t, i) => i % every === 0 && x(t) - pad.l > 110 && w - pad.r - x(t) > 110,
+    (t, i) => i % every === 0 && x(t) - pad.l > 140 && w - pad.r - x(t) > 160,
   );
 
   const onMove = (e: MouseEvent<SVGSVGElement>) => {
@@ -105,7 +121,12 @@ function Plot({ curve, openTail, frozenAtMs, capital, nowMs, label, w }: Props &
       <path className="lab-line" d={d} />
       {tailPath ? <path className="lab-line lab-tail" d={tailPath} /> : null}
       <line className="lab-freeze" x1={fx} x2={fx} y1={pad.t} y2={h - pad.b} />
-      <text className="lab-freeze-label" x={fx + 4} y={pad.t + 10}>
+      <text
+        className="lab-freeze-label"
+        x={labelLeft ? fx - 4 : fx + 4}
+        y={pad.t + 10}
+        textAnchor={labelLeft ? 'end' : 'start'}
+      >
         rule frozen here
       </text>
       {dayTicks.map((t) => (

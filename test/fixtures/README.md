@@ -37,3 +37,15 @@ End-to-end and database tests use the synthetic `FixtureCmcMarket`
 named edge cases (exact 1.5×, missing / invalid days, zero baseline, stale and unverified quotes,
 rank / cap / age boundaries, ambiguous LBank tickers, Upbit-dominant and single-venue coins).
 Every value it produces is invented and labelled SYNTHETIC.
+
+## Backtest Lab golden files
+
+`backtest-lab/golden/` is the Backtest Lab team's answer key (their PROMPT_EN.txt § 1.3 and § 7.2,
+delivered 2026-12-11; `docs/backtest-lab/PROMPT_EN.txt`), byte for byte, with each file's SHA-256
+pinned in `src/modules/backtest-lab/lab.constants.ts`. For the production snapshot of 2026-12-10
+08:34 UTC (1,667 events, `snapshot_event_ids.txt`) it lists every trade each strategy's rule must
+produce (`golden_trades_{A,B,C,S,E}.csv`, trade by trade) and the totals (`golden_summary.json`).
+These are real event ids and LBank Futures results, not synthetic samples. `npm run cli -- lab:golden`
+compares the engine's output with them row by row on a database that holds that snapshot (a
+production copy); `lab-golden.spec.ts` checks the pins and the totals. Never edit them: a new answer
+key is a new delivery from the Lab.

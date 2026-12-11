@@ -26,6 +26,8 @@ import { M025ResearchChangeLog1793923200025 } from './1793923200025-M025Research
 import { M026MarketContext1793923200026 } from './1793923200026-M026MarketContext.js';
 import { M027BacktestLab1793923200027 } from './1793923200027-M027BacktestLab.js';
 import { M028BacktestLabStrategyE1793923200028 } from './1793923200028-M028BacktestLabStrategyE.js';
+import { M029BacktestLabStrategyTable1793923200029 } from './1793923200029-M029BacktestLabStrategyTable.js';
+import { M030BacktestTables1793923200030 } from './1793923200030-M030BacktestTables.js';
 
 /**
  * Every migration, in order, listed explicitly (no glob, so TypeScript tests and compiled ESM load
@@ -61,4 +63,6 @@ export const MIGRATIONS = [
   M026MarketContext1793923200026,
   M027BacktestLab1793923200027,
   M028BacktestLabStrategyE1793923200028,
+  M029BacktestLabStrategyTable1793923200029,
+  M030BacktestTables1793923200030,
 ];

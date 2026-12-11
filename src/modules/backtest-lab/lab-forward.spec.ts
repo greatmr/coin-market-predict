@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { type LabEvent, type LabStrategy, type SimTrade, loadLabEngine } from './engine.js';
-import { type LabBar, buildCandles, byStartThenId, ceilMin } from './lab-events.js';
+import * as Opt from './engine/opt.js';
+import type { SimTrade } from './engine/sim.js';
+import { type LabStrategy, loadLabEngine } from './lab-engine.js';
+import { type LabBar, type LabEvent, buildCandles, byStartThenId, ceilMin } from './lab-events.js';
 import {
   type LabOutcome,
   type LabTrade,
@@ -17,7 +19,7 @@ import {
 } from './lab-forward.js';
 import { LAB_COSTS, MINUTE_MS } from './lab.constants.js';
 
-const { opt, strategies } = loadLabEngine();
+const { strategies } = loadLabEngine();
 const strategy = (k: string): LabStrategy => strategies.find((s) => s.key === k)!;
 const M = MINUTE_MS;
 const H = 3_600_000;
@@ -44,12 +46,16 @@ const trade = (
   holdH: (o.tX - o.tE) / H,
   legs: [],
   tpHits: [],
+  tpCount: 1,
+  stopPath: [],
+  rMult: null,
+  riskPct: null,
   stop: null,
   gap: { minutes: 0, missing: 0 },
   ...o,
 });
 
-describe('Backtest Lab phases (README § 4.1, § 6.5)', () => {
+describe('Backtest Lab phases (PROMPT § 3, § 6.5)', () => {
   it('tags an event "backtest" when it starts at or before frozenAt, to the microsecond', () => {
     const F = strategy('A').frozenAtMs;
     expect(phaseOf(String(F * 1000), F)).toBe('backtest');
@@ -59,7 +65,7 @@ describe('Backtest Lab phases (README § 4.1, § 6.5)', () => {
   });
 });
 
-describe('Backtest Lab continuous account (README § 3, § 4.3, § 5.1)', () => {
+describe('Backtest Lab continuous account (PROMPT § 2, § 4, § 7.5)', () => {
   const A = strategy('A');
   const F = A.frozenAtMs;
   const ev = (id: string, start: number, outcome: LabOutcome) => ({
@@ -126,7 +132,7 @@ describe('Backtest Lab continuous account (README § 3, § 4.3, § 5.1)', () => 
       { reason: 'NO_REFERENCE' as const, startUs: us(F + H) },
     ],
   };
-  const r = assembleStrategy(opt, input);
+  const r = assembleStrategy(input);
 
   it('is one account from the first signal, never reset at the freeze', () => {
     expect(r.whole).toMatchObject({
@@ -155,8 +161,8 @@ describe('Backtest Lab continuous account (README § 3, § 4.3, § 5.1)', () => 
       unknown: 0,
       account: { MAX_OPEN: 0, SAME_COIN: 1, NO_MARGIN: 0 },
     });
-    // The same numbers as README § 4.3's account of these trades.
-    const acct = opt.account(opt.packTrades([t1, t2, t4, t5, t6] as unknown as SimTrade[]), {
+    // The same numbers as PROMPT § 4's account of these trades.
+    const acct = Opt.account(Opt.packTrades([t1, t2, t4, t5, t6] as unknown as SimTrade[]), {
       capital: 1000,
       marginAmt: A.rule.margin,
       maxOpen: A.rule.maxOpen,
@@ -193,6 +199,35 @@ describe('Backtest Lab continuous account (README § 3, § 4.3, § 5.1)', () => 
       unknown: 0,
       account: { MAX_OPEN: 0, SAME_COIN: 1, NO_MARGIN: 0 },
     });
+  });
+
+  it('shows the backtest phase alone from the starting 1000 USDT, and profit by day per phase', () => {
+    expect(r.backtest).toMatchObject({
+      capitalUsdt: 1000,
+      equityUsdt: 1003,
+      netUsdt: 3,
+      realizedUsdt: 3,
+      unrealizedUsdt: 0,
+      ruleTrades: 2,
+      positions: 2,
+      closed: 2,
+      open: 0,
+      wins: 1,
+      winPct: 50,
+      maxDrawdownUsdt: 2,
+    });
+    expect(r.backtest.skips).toEqual({
+      events: { NO_FUTURES_CONTRACT: 1 },
+      engine: {},
+      filtered: 1, // e3 started exactly at frozenAt
+      unknown: 0,
+      account: { MAX_OPEN: 0, SAME_COIN: 0, NO_MARGIN: 0 },
+    });
+    // Each view's days hold only its own positions; together they are the whole account's days.
+    const sum = (ds: typeof r.days) => ds.reduce((a, d) => a + d.pnlUsdt, 0);
+    expect(sum(r.daysByPhase.backtest)).toBeCloseTo(3, 10);
+    expect(sum(r.daysByPhase.forward)).toBeCloseTo(7, 10);
+    expect(sum(r.days)).toBeCloseTo(10, 10);
   });
 
   it('labels every rule trade: phase, taken or skipped, margin and USDT result', () => {
@@ -235,7 +270,7 @@ describe('Backtest Lab continuous account (README § 3, § 4.3, § 5.1)', () => 
       status: 'CLOSED',
     });
     const next = trade({ id: 'x2', cmc: '2', tE: D, tX: D + H, retPct: -10, status: 'CLOSED' });
-    const days = assembleStrategy(opt, {
+    const days = assembleStrategy({
       strategy: A,
       events: [
         ev('x1', D - 1 - M, { kind: 'trade', trade: late }),
@@ -262,7 +297,7 @@ describe('Backtest Lab continuous account (README § 3, § 4.3, § 5.1)', () => 
   });
 });
 
-// ── The engine on synthetic events (README § 4.3, § 6.4) ──────────────────────────────────
+// ── The engine on synthetic events (PROMPT § 4, § 6.4) ──────────────────────────────────
 
 /** Deterministic pseudo-random numbers (mulberry32). */
 function rng(seed: number) {
@@ -327,18 +362,18 @@ function syntheticEvents(
   });
 }
 
-const key = (t: SimTrade) => JSON.stringify(opt.packTrades([t])[0]);
+const key = (t: SimTrade) => JSON.stringify(Opt.packTrades([t])[0]);
 
-describe('Backtest Lab worker on the engine (README § 4.3, § 6.4)', () => {
+describe('Backtest Lab worker on the engine (PROMPT § 4, § 6.4)', () => {
   const events = syntheticEvents(120, 7).sort(byStartThenId);
 
-  it('evaluating one event at a time gives exactly README § 4.3 over all events, for every rule', () => {
-    const prior = opt.priorCounts(events);
+  it('evaluating one event at a time gives exactly PROMPT § 4 over all events, for every rule', () => {
+    const prior = Opt.priorCounts(events);
     for (const s of strategies) {
-      const all = opt.evaluate(s.rule, events, { prior }, LAB_COSTS, { futSrc: 'candles' }, 0);
+      const all = Opt.evaluate(s.rule, events, { prior }, LAB_COSTS, { futSrc: 'candles' }, 0);
       const outcomes = events.map((ev) =>
         outcomeOf(
-          opt.evaluate(s.rule, [ev], { prior }, LAB_COSTS, { futSrc: 'candles' }, 0),
+          Opt.evaluate(s.rule, [ev], { prior }, LAB_COSTS, { futSrc: 'candles' }, 0),
           () => ({
             minutes: 0,
             missing: 0,
@@ -346,17 +381,17 @@ describe('Backtest Lab worker on the engine (README § 4.3, § 6.4)', () => {
         ),
       );
       const one = events.flatMap(
-        (ev) => opt.evaluate(s.rule, [ev], { prior }, LAB_COSTS, { futSrc: 'candles' }, 0).trades,
+        (ev) => Opt.evaluate(s.rule, [ev], { prior }, LAB_COSTS, { futSrc: 'candles' }, 0).trades,
       );
       expect(all.trades.length).toBeGreaterThan(3);
       expect(one.map(key)).toEqual(all.trades.map(key));
-      // The account from the per-event outcomes is README § 4.3's account.
-      const acct = opt.account(opt.packTrades(all.trades), {
+      // The account from the per-event outcomes is PROMPT § 4's account.
+      const acct = Opt.account(Opt.packTrades(all.trades), {
         capital: 1000,
         marginAmt: s.rule.margin,
         maxOpen: s.rule.maxOpen,
       });
-      const res = assembleStrategy(opt, {
+      const res = assembleStrategy({
         strategy: s,
         events: events.map((ev, i) => ({
           id: ev.id,
@@ -378,16 +413,16 @@ describe('Backtest Lab worker on the engine (README § 4.3, § 6.4)', () => {
     }
   });
 
-  it('README § 6.4: without the last closed candle of an OPEN trade only that minute changes', () => {
-    const prior = opt.priorCounts(events);
+  it('PROMPT § 7.4: without the last closed candle of an OPEN trade only that minute changes', () => {
+    const prior = Opt.priorCounts(events);
     let checked = 0;
     for (const s of strategies) {
-      const all = opt.evaluate(s.rule, events, { prior }, LAB_COSTS, { futSrc: 'candles' }, 0);
+      const all = Opt.evaluate(s.rule, events, { prior }, LAB_COSTS, { futSrc: 'candles' }, 0);
       for (const t of all.trades.filter((x) => x.status === 'OPEN')) {
         const ev = events.find((e) => e.id === t.id)!;
         const c = ev.fut!.candles!;
         const cut = buildCandles(ev.bars, ev.firstMs, c.t[c.n - 1]!).path!;
-        const again = opt.evaluate(
+        const again = Opt.evaluate(
           s.rule,
           [{ ...ev, fut: { ...ev.fut!, candles: cut } }],
           { prior },
@@ -412,9 +447,9 @@ describe('Backtest Lab worker on the engine (README § 4.3, § 6.4)', () => {
   });
 
   it('never enters before the observation start, never on a minute that has not closed', () => {
-    const prior = opt.priorCounts(events);
+    const prior = Opt.priorCounts(events);
     for (const s of strategies) {
-      for (const t of opt.evaluate(s.rule, events, { prior }, LAB_COSTS, { futSrc: 'candles' }, 0)
+      for (const t of Opt.evaluate(s.rule, events, { prior }, LAB_COSTS, { futSrc: 'candles' }, 0)
         .trades) {
         const ev = events.find((e) => e.id === t.id)!;
         expect(t.tE).toBeGreaterThanOrEqual(ev.start);
@@ -426,7 +461,7 @@ describe('Backtest Lab worker on the engine (README § 4.3, § 6.4)', () => {
   });
 });
 
-describe('Backtest Lab trade detail (README § 5.2 open positions)', () => {
+describe('Backtest Lab trade detail (PROMPT § 5.7 open positions)', () => {
   const Sx = strategy('S');
   const tE = Date.parse('2026-12-10T10:00:00.000Z');
   const t = trade({
@@ -443,11 +478,18 @@ describe('Backtest Lab trade detail (README § 5.2 open positions)', () => {
       { f: 0.6, q: 0.1, t: tE + 3 * H, r: 'OPEN' },
     ],
     tpHits: [{ n: 1, q: 0.12, t: tE + H }],
+    tpCount: 3,
+    stopPath: [
+      { t: tE, q: -0.06, kind: 'SL' },
+      { t: tE + 30 * M, q: 0.003, kind: 'BE' },
+    ],
+    rMult: 1.6,
+    riskPct: 6.3,
     stop: { q: 0.003, t: tE + 30 * M, kind: 'BE' },
   });
 
   it('gives the prices of targets, stop and liquidation for a short', () => {
-    const d = tradeDetail(opt, Sx, t);
+    const d = tradeDetail(Sx, t);
     expect(
       d.targets.map((x) => [x.n, x.pct, x.fraction, Number(x.price.toFixed(8)), x.filledAt]),
     ).toEqual([
@@ -462,6 +504,16 @@ describe('Backtest Lab trade detail (README § 5.2 open positions)', () => {
     });
     expect(d.stop!.price).toBeCloseTo(99.7, 10);
     expect(d.liquidationPrice).toBeCloseTo(109.5, 10);
+    // PROMPT § 5.8 d): where the stop was over time, priced entry × (1 + d × q), d = −1 for a short.
+    expect(d.stopPath.map((x) => [x.at, x.kind, Number(x.price.toFixed(8))])).toEqual([
+      [new Date(tE).toISOString(), 'SL', 106],
+      [new Date(tE + 30 * M).toISOString(), 'BE', 99.7],
+    ]);
+    expect([d.tpCount, d.tpHits.map((h) => [h.n, h.at, Number(h.price.toFixed(8))])]).toEqual([
+      3,
+      [[1, new Date(tE + H).toISOString(), 88]],
+    ]);
+    expect([d.rMult, d.riskPct]).toEqual([1.6, 6.3]);
     expect(d.timeExitAt).toBe(new Date(tE + 12 * H).toISOString());
     expect(exitOf(t)).toEqual({ at: tE + 3 * H, price: priceAt('short', 100, 0.1) });
   });

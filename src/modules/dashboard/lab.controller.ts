@@ -1,39 +1,30 @@
-import {
-  Controller,
-  Get,
-  NotFoundException,
-  Param,
-  Query,
-  Res,
-  ServiceUnavailableException,
-} from '@nestjs/common';
-import type { Response } from 'express';
+import { Controller, Get, NotFoundException, Param, Query } from '@nestjs/common';
 
 import { ErrorCodes } from '../../common/dto/error-codes.js';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 
 import { RequirePermission } from '../auth/auth.guard.js';
-import { panelAsset } from '../backtest-lab/lab-panel.js';
 import { LabViewService } from '../backtest-lab/lab-view.service.js';
 
 import {
   type LabForwardQueryDto,
   LabForwardQuerySchema,
-  LabPanelFileSchema,
+  type LabTradeParamsDto,
+  LabTradeParamsSchema,
 } from './dto/lab.dto.js';
 
 /**
- * Backtest Lab tab (docs/backtest-lab.md, ADR-0022): the Lab's own page with its saved backtests, and
- * the stored forward paper test. PAPER ONLY, read-only; behind the dashboard sign-in (`lab:read`),
- * never with an API token.
+ * Backtest Lab tab (docs/backtest-lab.md, ADR-0022): the stored paper accounts of the Lab's frozen
+ * strategies. PAPER ONLY, read-only; behind the dashboard sign-in (`lab:read`), never with an API
+ * token.
  */
 @Controller('lab')
 export class LabController {
   constructor(private readonly view: LabViewService) {}
 
   /**
-   * Each strategy's continuous paper account (whole and forward phase), trades, days, equity
-   * curve and open positions, as the worker stored them (README § 5.1; field names are stable).
+   * Each strategy's continuous paper account (whole, backtest phase, forward phase), trades, days,
+   * equity curve and open positions, as the worker stored them (PROMPT § 6; field names are stable).
    */
   @RequirePermission('lab:read')
   @Get('forward')
@@ -42,29 +33,18 @@ export class LabController {
   }
 
   /**
-   * One file of the Lab's panel (README § 2.1), byte for byte as delivered (pinned), for the tab's
-   * sandboxed same-origin iframe. The page has its own CSP: its inline scripts by hash, this origin
-   * only, framed only by this origin.
+   * One rule trade's chart (PROMPT § 5.8): the trade with its levels, moving stop and hit targets,
+   * and its event's Futures 1-minute candles over the whole window, as the worker built them.
    */
   @RequirePermission('lab:read')
-  @Get('backtest/:file')
-  panel(@Param('file') file: string, @Res() res: Response): void {
-    const name = LabPanelFileSchema.safeParse(file);
-    if (!name.success)
+  @Get('trades/:strategy/:eventId/chart')
+  async chart(@Param(new ZodValidationPipe(LabTradeParamsSchema)) p: LabTradeParamsDto) {
+    const chart = await this.view.chart(p.strategy, p.eventId);
+    if (!chart)
       throw new NotFoundException({
-        message: 'Not a Backtest Lab panel file',
-        code: ErrorCodes.LAB_FILE_NOT_FOUND,
+        message: 'No stored trade of this strategy for this event',
+        code: ErrorCodes.LAB_TRADE_NOT_FOUND,
       });
-    let asset;
-    try {
-      asset = panelAsset(name.data);
-    } catch (err) {
-      throw new ServiceUnavailableException({
-        message: err instanceof Error ? err.message : 'Backtest Lab panel file unavailable',
-        code: ErrorCodes.LAB_FILE_CHANGED,
-      });
-    }
-    for (const [k, v] of Object.entries(asset.headers)) res.setHeader(k, v);
-    res.status(200).type(asset.contentType).send(asset.body);
+    return chart;
   }
 }

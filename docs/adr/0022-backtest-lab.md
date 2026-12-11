@@ -88,7 +88,8 @@ strategies. Reference: [docs/backtest-lab.md](../backtest-lab.md).
 ## Addendum 2026-12-10 (later): Strategy E
 
 The Lab sent a fifth strategy the same day (`vendor/backtest-lab/README_STRATEGY_E_EN.txt`): E, a
-long rule with 2 stars or more, frozen at 2026-12-10 15:38:33 UTC (hash `98941b78`). It was found by
+long rule with 2 stars or more, frozen at 2026-12-10 15:38:33 UTC (its stated hash was corrected by
+the Lab on 2026-12-11 to `2b8e0e07`, see the next addendum). It was found by
 a fresh search on the same 14 days and failed the Lab's hidden-block test. It is shown only to see,
 on new signals, whether it does better or worse than A.
 
@@ -114,3 +115,74 @@ on new signals, whether it does better or worse than A.
   default cut is now the minutes before 08:34 (the snapshot's newest candle minute is 08:33, as the
   Lab's saved reports say). With minutes before 08:35, the one trade still open (T) was marked a
   minute later than the Lab marked it.
+
+## Addendum 2026-12-11: native tab, the Lab's data in the database
+
+The Lab's second handoff (`docs/backtest-lab/PROMPT_EN.txt`) replaces the 12-10 handoff and the E
+add-on. Decisions:
+
+- **No embedded page** (PROMPT § 7.6). The Lab's page, its JSON files, `GET /api/lab/backtest/:file`,
+  its own CSP and the token field are removed, and the dashboard's CSP is back to
+  `frame-src https://www.tradingview-widget.com` only. Point 5 above no longer applies.
+- **Two views with the same features**: Backtest (signals up to each `frozenAt`) and Forward (after
+  it), on the same continuous account. The API adds `backtest` metrics and `daysByPhase` per
+  strategy, `id` / `text` / `costs` per strategy, and `rMult` / `leverage` per trade, and
+  `stopMoves` per open position; no field was renamed or removed.
+- **A native trade chart** (PROMPT § 5.8): `GET /api/lab/trades/:strategy/:eventId/chart` returns
+  the stored trade, its engine detail (now with `stopPath`, `tpCount`, `tpHits`, `rMult`, `riskPct`)
+  and the event's closed candles; the dashboard draws it as SVG. This changes what is stored per
+  trade, so `LAB_FORWARD_VERSION` is `lab-forward-2`.
+- **The Lab's data in the database** (M029): `lab_strategy` (the five strategies from
+  `data/strategies_5.json`) and `lab_golden` (the golden files), both read-only by trigger and filled
+  insert-only from pinned files. The worker and the views read the strategies from `lab_strategy`
+  only, checked against the original frozen files each time; the golden check reads `lab_golden`.
+- **E's hash is `2b8e0e07`** (the Lab's correction, which its frozen file's content reproduces). The
+  exception for an unverified hash is removed: every hash verifies, every strategy is
+  `hashVerified: true`, and an unverifiable one is refused. The rule and `frozenAt` of E did not
+  change, so its results do not change.
+- **Removed from the delivery**: `engine/api.js` (and `lab:golden --lab-adapter`), the panel files
+  and the two READMEs. The rules, texts and freeze times of A, B, C and S are byte-for-byte the same.
+- **Retention** (PROMPT § 1.4): checked, nothing deletes the Lab's inputs; no setting changed
+  (docs/backtest-lab.md § 2).
+- **Interval** (PROMPT § 4): unchanged, a 20 s check that recomputes when the candle job stores new
+  candles (every 5 minutes in a window's first 6 hours, 15 after); faster candles are the operator's
+  decision (V3 budget).
+- **Checks, 2026-12-11:** `test_sim` 64 / 0; the full § 7.2 golden check PASSED again on the
+  2026-12-10 production copy, reading the golden files from `lab_golden` (1,351 of 1,351 rows, all
+  totals); two `lab:run` give identical results.
+
+## Addendum 2026-12-11 (later): part of the app's own flow
+
+The operator asked for the Lab to be part of this project rather than a separate vendored folder:
+its events, signals and Futures data are all in this database already. Decisions (they replace
+point 1 above and the `lab_golden` part of the addendum before):
+
+- **The engine is TypeScript** (`src/modules/backtest-lab/engine/sim.ts`, `opt.ts`): the Lab's
+  `sim.js` and `opt.js` ported line for line, with the same floating-point steps; `test_sim.js` is
+  ported check for check (`engine/sim.spec.ts`). PROMPT § 0 allows a port "if the golden check
+  matches row by row before anything is shown". Before anything was shown: 377,320 side-by-side
+  comparisons with the Lab's files gave 0 differences (fuzzed inputs, every real event of the
+  2026-12-10 production copy, the Lab's whole optimizer search on it), the golden check PASSED with
+  the port (1,351 of 1,351 rows, all totals), and the five recomputed accounts equal the stored
+  ones byte for byte. `LAB_ENGINE_VERSION` (`lab-engine-ts-1`) and the SHA-256 of the files it was
+  ported from (`LAB_ENGINE_PORTED_FROM`) are the engine's fingerprint; any change to `engine/` is a
+  new version and a new golden check.
+- **The strategies are code** (`strategies.ts`): the five entries of `strategies_5.json` and the
+  original frozen files, every value and key order as delivered, without each frozen file's own
+  `hash` field (not hashed; E's held the corrected-away value). The code is the seed of the
+  read-only `backtest_strategy` table, which the app still reads them from (PROMPT § 1.1), each row
+  checked against its frozen file.
+- **The golden files stay files**, byte for byte, as test fixtures (`test/fixtures/backtest-lab/golden/`),
+  not a table: they are the answer key that verifies the engine code against one fixed snapshot,
+  nothing in the app reads them, and they never change. The check runs from a checkout against a
+  production copy (or with `--golden DIR`), before a deploy. This departs from PROMPT § 1.3's
+  "store them in a table"; its purpose, re-running the check at any time, is kept
+  (docs/backtest-lab.md § 12).
+- **Own tables** (M030): `lab_strategy` → `backtest_strategy`, `lab_forward_strategy` →
+  `backtest_account`, `lab_forward_trade` → `backtest_trade`, with their constraints, index, trigger,
+  function and sequence; `lab_golden` dropped; E's account stored under the corrected-away hash
+  deleted (its trades cascade), since PROMPT § 1.1 says that value must not appear anywhere.
+- **`vendor/backtest-lab/` is gone** (and the image no longer copies it). The handoff itself is kept
+  as `docs/backtest-lab/PROMPT_EN.txt`; the delivered JS files stay in the repository's history.
+- Unchanged: paper only, no rule change, the events, the worker, `LAB_FORWARD_VERSION`
+  (`lab-forward-2`), the routes and their field names (the view's `engine` block gains `version`).

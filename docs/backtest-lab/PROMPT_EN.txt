@@ -1,0 +1,307 @@
+PROMPT FOR CLAUDE: "BACKTEST LAB" TAB INSIDE THE predict.jahantalab.com PANEL
+Date: 2026-12-11. This replaces our earlier handoff (2026-12-10) and the Strategy E add-on.
+Give this whole file to Claude together with the folders data/ and engine/.
+
+You are working inside the existing predict.jahantalab.com code base (panel + backend + database).
+Build a tab named "Backtest Lab" as a normal part of THIS panel:
+- use its own framework, components, styles, routing, login and database;
+- do not embed or copy any outside HTML page (no iframe, no static HTML route);
+- read all market data directly from this project's own database (no Research API, no token).
+The tab shows 5 frozen PAPER strategies (A, B, C, S, E) in two views, "Backtest" and "Forward",
+running as one continuous paper account per strategy.
+
+If a "Backtest Lab" tab already exists:
+- keep what works (the forward worker and its numbers already match our reference);
+- remove the embedded page (Backtest_Lab.html / iframe / any static route to it), its token field
+  and API buttons;
+- then complete everything below.
+
+====================================================================================================
+0. HARD RULES
+====================================================================================================
+- PAPER ONLY. No real orders, no exchange keys, no order-placement code in this tab or its worker.
+  It is not part of the trade-bot; do not connect the two.
+- Do not change any strategy rule. A changed rule is a new version with a new hash and a new start
+  date; old results stay as they were.
+- Use the calculation engine in engine/ (sim.js, opt.js; plain JS, no packages, runs in Node).
+  It is only the calculation: no UI. If you port it to another language, the golden check
+  (section 7) must match row by row before anything is shown.
+- No look-ahead:
+  - entries only at or after observation_start;
+  - never use detected_at or crawl time;
+  - only use 1-minute candles that have already closed.
+- These strategies use Futures data only. Never fill a Futures gap with Spot prices.
+- No secret in any frontend file, log or commit.
+- Every number is labelled "paper, not confirmed". All 5 strategies are labelled NOT RELIABLE.
+
+====================================================================================================
+1. DATA TO STORE IN THE PANEL DATABASE (critical data; today it exists only on our side)
+====================================================================================================
+1.1 Strategies: data/strategies_5.json
+    - Create a read-only table (for example lab_strategies) with one row per strategy:
+      id (A, B, C, S, E), label, hash, frozenAt, text, rule (JSON), account (JSON),
+      assumptions (JSON), sourceFile.
+    - Load the 5 rows exactly as given. The app reads the strategies from this table only.
+    - Hashes: A 1dc563ed, B 0b76e18d, C 8b8b234e, S 63bc88a2, E 2b8e0e07.
+      E's hash was corrected on 2026-12-11; the old value 98941b78 must not appear anywhere.
+      The rule and frozenAt of E did not change.
+    - Show each hash as "verified" when it matches this table.
+
+1.2 Cost assumptions (ours, not exchange data), stored with each strategy:
+    - fee 0.1% per side;
+    - slippage 0.05% per side;
+    - funding 0;
+    - maintenance margin 0.5%, isolated;
+    - account: capital 1000 USDT; margin per position and max open as in each rule.
+
+1.3 Reference results for acceptance: data/golden/
+    - golden_summary.json;
+    - golden_trades_A/B/C/S/E.csv (one row per trade);
+    - snapshot_event_ids.txt (the 1,667 events of our snapshot, 2026-12-10 08:34 UTC).
+    Store them in a table (for example lab_golden) so the check in section 7 can be re-run at any time.
+
+1.4 Keep the raw data. This is the most important item.
+    - The accounts start at the first signal (27 Nov 2026), so the backtest needs ALL signal events
+      and their Futures 1-minute candles and reference prices from 27 Nov 2026 onward.
+    - Make sure no retention or cleanup job deletes them. Check the retention settings, for example
+      RETENTION_DETAIL_DAYS, and exclude this data or raise the limit.
+    - Tell us what you changed.
+
+1.5 Results tables written by the worker (section 4): lab_trades and lab_strategy_state.
+
+====================================================================================================
+2. THE 5 STRATEGIES (exact rules in lab_strategies; short summary)
+====================================================================================================
+  A  Long 10x, margin 10. 3 stars or more. Entry 1 min after start, only if the entry price is BELOW
+     the Futures reference. SL 5%, TP 20%, trailing 5% after +10%, time exit 4 h.
+  B  Long 5x, margin 10. 3 stars or more. Instant entry at the Futures reference. SL 10%,
+     TPs 10/20/30/40% (25% each), trailing 10% after +20%, time exit 4 h.
+  C  Long 10x, margin 55, at most 10 open. 3 stars or more. Entry 1 min after start, only if BELOW
+     the reference. SL 5%, TP 15%, trailing 5% after +10%, time exit 12 h.
+  S  Short 10x, margin 55, at most 10 open. 3 stars or more. Entry 1 min after start, only if ABOVE
+     the reference. SL 6%, TPs 12/18/24% (40/30/30%), break-even after 3%, trailing 10% after +20%,
+     time exit 12 h.
+  E  Long 10x, margin 10. 2 stars or more. Entry 1 min after start, only if BELOW the reference.
+     SL 6%, TP 24% (close 100%), break-even at +9% (stop to entry +0.3%), no trailing, time exit 4 h.
+
+  ONE CONTINUOUS ACCOUNT per strategy: 1000 USDT from the first usable signal (27 Nov 2026).
+  Never reset it, and never start a new 1000 USDT at the freeze. Open positions and locked margin
+  carry over across the freeze moment as normal.
+
+====================================================================================================
+3. BUILDING EVENTS FROM THE DATABASE
+====================================================================================================
+Event object the engine expects (times in UTC epoch ms; prices as Numbers, never strings):
+  {
+    id:    event id (string),
+    sym:   symbol,
+    cmc:   CoinMarketCap id (string); identifies "same coin",
+    stars: 1..3,
+    start: observation_start (window start), ms,
+    end:   start + 168 h, ms,
+    atSignal: { points: <signal points or null> },
+    fut: {
+      ref:     { t: <receipt time of the first valid lastPrice requested at/after start>, p: <that price> },
+      status:  Futures status (ACTIVE / CLOSED / ...),
+      candles: { n, dur: 60000, t: [...], o: [...], h: [...], l: [...], c: [...] },
+      quotes:  null
+    },
+    spot: null
+  }
+
+Usable event = it has Futures 1-minute candles AND a reference price > 0. Count the other events
+by reason.
+
+Candle rules:
+- t = the START of the minute (UTC ms), sorted ascending;
+- one candle per minute that really traded; no invented minutes and no Spot prices;
+- only closed minutes, never the current one that is still forming.
+
+Every event (each star signal) counts on its own, also when a coin has overlapping events. The
+account allows one open position per coin, so a repeat signal of a coin with an open position is
+skipped as SAME_COIN.
+
+====================================================================================================
+4. WORKER (server side)
+====================================================================================================
+Run for each strategy:
+  const Sim = require('./engine/sim.js'), Opt = require('./engine/opt.js');
+  const COSTS = strategy.assumptions; // { mmrPct: 0.5, feePct: 0.1, slipPct: 0.05, fundPct8h: 0, gapFill: true }
+  const res  = Opt.evaluate(rule, events, { prior: Opt.priorCounts(events) }, COSTS, { futSrc: 'candles' }, 0);
+  const acct = Opt.account(Opt.packTrades(res.trades), { capital: 1000, marginAmt: rule.margin, maxOpen: rule.maxOpen });
+
+- events = ALL usable events from 27 Nov 2026, sorted by start, then by id.
+- Recompute each strategy FROM SCRATCH every run, and replace its stored results in one transaction.
+- Speed: the shortest interval that does not load the server, ideally right after each 1-minute
+  candle closes. If that is too heavy, recompute every minute only the strategies that have open
+  positions or new events. Tell us the interval you chose.
+
+Phase tag: "backtest" if the event start is at or before the strategy's frozenAt, "forward" if it is
+after. The tag is for display only and does not change the calculation.
+
+Store, per trade (all rule trades, taken AND skipped):
+  strategy id, hash, phase, event_id, symbol, stars, side, leverage;
+  entry time and price; exit time and price; exit reason; retPct on margin; result in R;
+  USDT result; worstCase flag; status (OPEN / CLOSED); taken or skipped, and the skip reason
+  (MAX_OPEN / SAME_COIN / NO_MARGIN).
+  For the trade chart, also keep the engine's tpHits, tpCount, stopPath, legs and liqDistPct.
+
+Store, per strategy: equity, net, open count, skips by reason, last run time, data-through time.
+
+If candles are missing for more than 30 minutes inside an open trade, mark the trade "data gap".
+
+====================================================================================================
+5. THE TAB: TWO VIEWS WITH THE SAME FEATURES
+====================================================================================================
+A switch at the top: "Backtest" (trades tagged backtest) and "Forward" (trades tagged forward).
+Both views have EVERYTHING below. Only the trades they show differ. The UI is in English, simple,
+and in this panel's own style.
+
+  5.1 Banner: "Paper trading only - not confirmed - not advice. Futures 1-minute candles; same-minute
+      stop/target counted as stop first." Plus the data limits from section 8.
+
+  5.2 One card per strategy (A, B, C, S, E):
+      - name, rule text, hash (verified), frozenAt;
+      - equity, net USDT and %, trades, win %, max drawdown (USDT and %), worstCase count,
+        open now, skips by reason.
+      In Forward, show the whole continuous account and, under it, the forward phase alone
+      ("since freeze <frozenAt>").
+
+  5.3 A table comparing all 5 strategies, with sortable columns.
+
+  5.4 Trades table per strategy:
+      - filters: All rule trades / Taken / Skipped / Open;
+      - newest first; each row has a small backtest/forward tag;
+      - columns: entry (Iran time), coin and stars, side, entry price, exit (Iran time), exit price,
+        reason, result %, USDT, account (taken with margin, or the skip reason);
+      - OPEN trades marked;
+      - clicking a row opens its trade chart (5.8) directly under the row; clicking again closes it.
+
+  5.5 Profit by day: grouped by the Iran date (UTC+3:30) of the ENTRY, showing trades, USDT and % of
+      the starting capital. Clicking a day opens that day's trades. Each of them opens its chart.
+
+  5.6 Equity curve per strategy:
+      - one continuous line from 27 Nov 2026;
+      - a vertical line at frozenAt labelled "rule frozen here", visible on all 5 strategies;
+      - hover shows time and equity.
+      In the Backtest view the curve ends at frozenAt. In the Forward view it shows the whole line,
+      with the forward part after the marker.
+
+  5.7 Open positions, live (Forward view). For each one show:
+      - current price, and the unrealized result in % and USDT;
+      - where the stop is now (after trailing or break-even) and what set it;
+      - "Targets hit: n of m", and for each hit target its number and time
+        (for example "TP1 hit 12-10 18:05"), from tpHits / tpCount;
+      - the time left to the time exit.
+      Between closed minutes you may show the latest Futures price for viewing only. Stops, targets
+      and exits are decided ONLY on closed 1-minute candles by the engine.
+
+  5.8 Trade chart (opens from any trade row in any table, in both views, including skipped trades).
+      Draw it natively in the panel; a charting library is fine.
+      a) Title: symbol, Futures long/short and leverage, entry time -> exit time (Iran), exit reason,
+         net result %, result in R.
+      b) Price: the event's Futures 1-minute candles, the same ones the engine used. Show a line of
+         each minute's close, plotted at the end of the minute, and a light band for each minute's
+         high-low range.
+      c) Level lines, each with its price label at the right edge:
+         - entry (accent color);
+         - starting stop (dashed red);
+         - each target TP1..TPn: dashed green if not reached; solid green with a check mark if
+           reached, plus a green dot at the moment it was hit;
+         - liquidation price (red), when there is one.
+      d) The moving stop: a solid orange step line of where the stop actually was over time, from
+         stopPath = [{t, q, kind}], where kind is SL / BE / TRAIL / MOVE. The stop price is
+         entry x (1 + d x q), with d = +1 for long and -1 for short. Label it "stop now" (open) or
+         "last stop" (closed).
+      e) Markers: ENTRY (vertical dotted line and a dot at the entry price) and EXIT at the assumed
+         exit price, which is the price of the last leg. For an open trade show LAST instead of EXIT.
+      f) Info lines above the chart:
+         - entry time and price; the exit or last price; the stop and target prices;
+         - "Targets hit: n of m" with times; the stop now or last stop, what set it, and how many
+           times it moved;
+         - if the trade ended on a stop: the trigger candle (time, high, low, close) and the
+           sentence "Low crossed the active stop" ("High" for a short).
+      g) Controls:
+         - buttons: Zoom in +, Zoom out -, Trade view, Whole window, Levels in scale on/off;
+         - mouse wheel = zoom, drag = move left/right, double-click = back to the trade view;
+         - hover shows a vertical line and a tooltip with the time (Iran, candle end), close, high
+           and low.
+      h) First view: from 10 minutes before the entry to 6 hours after the exit (or the last candle,
+         for an open trade). "Whole window" shows the full 168 h of the event.
+      i) Below the chart, a short legend explaining the colors and lines.
+      j) For a skipped trade, add the line "Skipped by the account (<reason>): the chart shows what
+         the rule would have done."
+      k) For an open trade, redraw the chart when new candles arrive.
+
+  5.9 Times: shown in Iran time (UTC+3:30), stored in UTC.
+
+====================================================================================================
+6. ENDPOINT
+====================================================================================================
+GET /api/lab/forward (read-only, behind the panel login). Keep the existing endpoint and its field
+names, and add strategy E. Per strategy it returns:
+- id, hash, frozenAt, text;
+- the numbers for the whole account and for the forward phase alone;
+- the trade rows, lastRun and dataThrough.
+
+====================================================================================================
+7. ACCEPTANCE CHECKS (before showing the tab)
+====================================================================================================
+7.1 "node engine/test_sim.js" prints "passes 64 fails 0".
+
+7.2 Golden check:
+    - build the events for the ids in snapshot_event_ids.txt, using only data up to
+      2026-12-10 08:34 UTC, and run section 4 with them (no frozenAt cut);
+    - the trades must match golden_trades_*.csv row by row: event_id, entry time and price, exit
+      time, reason, and ret_pct_on_margin to 4 decimals;
+    - the totals must match golden_summary.json:
+        A  183 rule trades, 181 positions, net +240.88 USDT
+        B  410 rule trades, 401 positions, net +107.86 USDT
+        C  183 rule trades, 129 positions, net +1143.06 USDT
+        S  209 rule trades, 126 positions, net +785.17 USDT
+        E  366 rule trades, 340 positions, net +275.39 USDT
+    - if rows differ, the usual causes are:
+      - candle time is the minute end instead of the start;
+      - prices are still strings;
+      - the unfinished minute is included;
+      - the wrong reference price;
+      - events are not sorted;
+      - late candles were added after the snapshot.
+      Send us the differing event ids.
+
+7.3 Running the worker twice in a row gives identical stored results.
+
+7.4 No look-ahead: for an OPEN trade, delete the last closed candle and run again. Only that minute
+    may change, never an earlier exit.
+
+7.5 Continuity: each account starts at 1000 USDT on 27 Nov 2026 and is never reset. Phase tags
+    follow frozenAt.
+
+7.6 The UI:
+    - no embedded page anywhere;
+    - both views have every feature of section 5;
+    - all 5 hashes show "verified";
+    - the freeze line is visible on all 5 equity curves;
+    - every trade row opens its chart, with levels, the moving stop, hit targets, zoom, drag and the
+      hover tooltip.
+
+====================================================================================================
+8. DATA LIMITS TO SHOW IN THE TAB
+====================================================================================================
+- Futures 1-minute candles: the order of high and low inside a minute is unknown, so a same-minute
+  stop and target counts as a stop.
+- Fees, slippage, funding and maintenance margin are our assumptions, not exchange data.
+- Futures exists only for part of the signals (a biased subset).
+- Overlapping events of one coin share the same price path, so they are not independent.
+- Small forward samples mean nothing yet. We judge only after at least 150 closed positions and
+  21 days.
+
+====================================================================================================
+FILES
+====================================================================================================
+  PROMPT_EN.txt                this prompt
+  data/strategies_5.json       the 5 frozen strategies -> table lab_strategies
+  data/golden/                 reference results -> table lab_golden (acceptance check)
+  engine/sim.js, opt.js        calculation engine (no UI); test_sim.js = its test
+
+Questions or anything unclear: ask us before guessing. Thank you.

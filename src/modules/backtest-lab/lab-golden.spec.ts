@@ -1,9 +1,19 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { fixtureUrl, readFixture } from '../../common/testing/fixtures.js';
+
 import { type ComparableTrade, compareGolden, parseGoldenCsv, totalsMatch } from './lab-golden.js';
-import { LAB_DIR, LAB_GOLDEN_BEFORE, LAB_GOLDEN_SUMMARY_FILES } from './lab.constants.js';
+import {
+  LAB_GOLDEN_BEFORE,
+  LAB_GOLDEN_FILES,
+  LAB_GOLDEN_FIXTURES,
+  LAB_GOLDEN_SHA256,
+} from './lab.constants.js';
+
+/** A golden file as delivered (test/fixtures/backtest-lab/golden/). */
+const golden = (f: string) => readFixture(`${LAB_GOLDEN_FIXTURES}/${f}`);
 
 const HEADER =
   'event_id,symbol,side,entry_time_utc,entry_price,exit_time_utc,exit_reason,ret_pct_on_margin,worst_case_same_minute';
@@ -21,9 +31,15 @@ const mine = (o: Partial<ComparableTrade> & Pick<ComparableTrade, 'id'>): Compar
   ...o,
 });
 
-describe('Backtest Lab golden check (README § 6.2)', () => {
-  it('reads the golden trade files as delivered, with the README totals (E: its add-on README)', () => {
-    const dir = join(LAB_DIR, 'golden');
+describe('Backtest Lab golden check (PROMPT § 7.2)', () => {
+  it('keeps the golden files byte for byte as delivered (PROMPT § 1.3), with the totals of § 7.2', () => {
+    for (const f of LAB_GOLDEN_FILES)
+      expect(
+        createHash('sha256')
+          .update(readFileSync(fixtureUrl(`${LAB_GOLDEN_FIXTURES}/${f}`)))
+          .digest('hex'),
+        f,
+      ).toBe(LAB_GOLDEN_SHA256[f]);
     const want = {
       A: [183, 181, 240.88],
       B: [410, 401, 107.86],
@@ -31,26 +47,25 @@ describe('Backtest Lab golden check (README § 6.2)', () => {
       S: [209, 126, 785.17],
       E: [366, 340, 275.39],
     };
-    const strategies: Record<
-      string,
-      { signalsChecked: number; tradesFromRule: number; positionsTaken: number; netUsdt: number }
-    > = {};
-    for (const f of LAB_GOLDEN_SUMMARY_FILES) {
-      const summary = JSON.parse(readFileSync(join(dir, f), 'utf8')) as {
-        snapshot: string;
-        strategies: typeof strategies;
-      };
-      // One snapshot for all five: the same 1667 signals.
-      expect(summary.snapshot, f).toBe('2026-12-10T08:34Z');
-      Object.assign(strategies, summary.strategies);
-    }
-    expect(Object.keys(strategies).sort()).toEqual(Object.keys(want).sort());
+    const summary = JSON.parse(golden('golden_summary.json')) as {
+      snapshot: string;
+      signalsChecked: number;
+      strategies: Record<
+        string,
+        { tradesFromRule: number; positionsTaken: number; netUsdt: number }
+      >;
+    };
+    // One snapshot for all five: the same 1667 signals.
+    expect([summary.snapshot, summary.signalsChecked]).toEqual(['2026-12-10T08:34Z', 1667]);
+    const ids = golden('snapshot_event_ids.txt').trim().split('\n');
+    expect(new Set(ids).size).toBe(1667);
+    expect(Object.keys(summary.strategies).sort()).toEqual(Object.keys(want).sort());
     for (const [k, [n, taken, net]] of Object.entries(want)) {
-      const rows = parseGoldenCsv(readFileSync(join(dir, `golden_trades_${k}.csv`), 'utf8'));
+      const rows = parseGoldenCsv(golden(`golden_trades_${k}.csv`));
       expect(rows).toHaveLength(n!);
       expect(new Set(rows.map((r) => r.eventId)).size).toBe(n);
-      expect(strategies[k]).toMatchObject({
-        signalsChecked: 1667,
+      expect(rows.every((r) => ids.includes(r.eventId))).toBe(true);
+      expect(summary.strategies[k]).toEqual({
         tradesFromRule: n,
         positionsTaken: taken,
         netUsdt: net,
@@ -58,16 +73,9 @@ describe('Backtest Lab golden check (README § 6.2)', () => {
     }
   });
 
-  it('cuts the snapshot after the Lab’s newest candle minute (README: "data to 08:34")', () => {
-    // The Lab's saved reports of this snapshot name their newest candle minute; the check uses the
-    // minutes before the end of that minute. One minute later, the trade still open (T) differs.
-    for (const f of ['opt_v6s.json', 'opt_v6e.json']) {
-      const report = JSON.parse(readFileSync(join(LAB_DIR, 'panel', f), 'utf8')) as {
-        dataThrough: string;
-      };
-      expect(report.dataThrough, f).toBe('2026-12-10T08:33:00.000Z');
-      expect(Date.parse(LAB_GOLDEN_BEFORE), f).toBe(Date.parse(report.dataThrough) + 60_000);
-    }
+  it('uses only data before the snapshot minute (PROMPT § 7.2: "data up to 2026-12-10 08:34 UTC")', () => {
+    const summary = JSON.parse(golden('golden_summary.json')) as { snapshot: string };
+    expect(Date.parse(LAB_GOLDEN_BEFORE)).toBe(Date.parse(summary.snapshot.replace('Z', ':00Z')));
   });
 
   it('refuses a file with other columns', () => {

@@ -1,5 +1,5 @@
-// `GET /api/lab/forward` (docs/backtest-lab.md § 5): the stored PAPER forward test of the Lab's
-// frozen strategies (A, B, C, S, E). Field names are stable (the Lab may read them). Times are UTC ISO; prices
+// `GET /api/lab/forward` (docs/backtest-lab.md § 6, PROMPT § 6): the stored PAPER accounts of the
+// Lab's frozen strategies (A, B, C, S, E), backtest and forward phase. Field names are stable (the Lab may read them). Times are UTC ISO; prices
 // and USDT values are the engine's Numbers, for display only.
 
 export type LabSide = 'long' | 'short';
@@ -73,6 +73,9 @@ export interface LabTrade {
   gapMinutes: number;
   missingMinutes: number;
   dataGap: boolean;
+  /** Result in R (return on the initial risk), as the engine gives it. */
+  rMult: number | null;
+  leverage: number | null;
 }
 
 export interface LabQuote {
@@ -80,19 +83,30 @@ export interface LabQuote {
   at: string;
 }
 
+export interface LabStop {
+  kind: string;
+  pct: number;
+  price: number;
+  since: string;
+}
+
+export interface LabTarget {
+  n: number;
+  pct: number;
+  fraction: number;
+  price: number;
+  filledAt: string | null;
+}
+
 export interface LabOpenPosition extends LabTrade {
   currentPrice: number;
   currentAt: string;
   unrealizedPct: number;
   unrealizedUsdt: number;
-  stop: { kind: string; pct: number; price: number; since: string } | null;
-  targets: Array<{
-    n: number;
-    pct: number;
-    fraction: number;
-    price: number;
-    filledAt: string | null;
-  }>;
+  stop: LabStop | null;
+  /** How many times the stop moved after the entry (trailing, break-even). */
+  stopMoves: number;
+  targets: LabTarget[];
   liquidationPrice: number | null;
   timeExitAt: string;
   timeLeftMs: number;
@@ -101,16 +115,27 @@ export interface LabOpenPosition extends LabTrade {
   latestQuote: LabQuote | null;
 }
 
+export interface LabCosts {
+  mmrPct: number;
+  feePct: number;
+  slipPct: number;
+  fundPct8h: number;
+  gapFill: boolean;
+}
+
 export interface LabStrategy {
   key: string;
+  id: string;
   name: string;
   label: string;
   reliable: false;
   hash: string;
-  /** False: the Lab's frozen file does not reproduce `hash` (accepted as delivered; asked the Lab). */
+  /** The table's hash equals the Lab's hash of its original frozen file (PROMPT § 1.1). */
   hashVerified: boolean;
   frozenAt: string;
   ruleText: string;
+  text: string;
+  costs: LabCosts;
   side: LabSide;
   leverage: number;
   marginUsdt: number;
@@ -124,11 +149,14 @@ export interface LabStrategy {
   eventsChecked: number;
   eventsUsable: number;
   whole: LabMetrics | null;
+  /** The backtest phase alone (events started at or before frozenAt), from 1000 USDT. */
+  backtest: LabMetrics | null;
   forward: (LabMetrics & { since: string }) | null;
   /** [t ms, equity USDT]: realized after each exit; the last point includes open positions when `curveOpenTail`. */
   curve: Array<[number, number]>;
   curveOpenTail: boolean;
   days: LabDay[];
+  daysByPhase: { backtest: LabDay[]; forward: LabDay[] };
   open: LabOpenPosition[];
   trades: LabTrade[];
 }
@@ -146,11 +174,11 @@ export interface LabForward {
   dataThrough: string | null;
   firstSignalAt: string;
   capitalUsdt: number;
-  costs: { mmrPct: number; feePct: number; slipPct: number; fundPct8h: number; gapFill: boolean };
+  costs: LabCosts;
   displayUtcOffsetMinutes: number;
   dataGapMinutes: number;
   worker: { enabled: boolean; cron: string };
-  engine: { ok: boolean; problem: string | null; sha256: string | null };
+  engine: { ok: boolean; problem: string | null; sha256: string | null; version: string };
   strategies: LabStrategy[];
 }
 
@@ -161,4 +189,39 @@ export interface LabUnchanged {
   lastRun: string | null;
   dataThrough: string | null;
   live: Record<string, LabQuote>;
+}
+
+/** `GET /api/lab/trades/:strategy/:eventId/chart` (PROMPT § 5.8): one rule trade and its candles. */
+export interface LabTradeChart {
+  strategy: string;
+  hash: string;
+  frozenAt: string;
+  holdHours: number;
+  trade: LabTrade;
+  detail: {
+    lev: number;
+    legs: Array<{ fraction: number; pct: number; price: number; at: string; reason: string }>;
+    targets: LabTarget[];
+    stop: LabStop | null;
+    /** Where the stop was over time (SL / BE / TRAIL / MOVE); none on rows stored before lab-forward-2. */
+    stopPath?: Array<{ at: string; pct: number; price: number; kind: string }>;
+    tpCount?: number;
+    tpHits?: Array<{ n: number; pct: number; price: number; at: string }>;
+    rMult?: number | null;
+    riskPct?: number | null;
+    liquidationPrice: number | null;
+    liqDistPct: number | null;
+    timeExitAt: string;
+  };
+  window: { start: string; end: string };
+  /** The event's closed 1-minute candles as the engine read them; `t` = minute start (UTC ms). */
+  candles: {
+    t: number[];
+    o: number[];
+    h: number[];
+    l: number[];
+    c: number[];
+    through: string;
+  } | null;
+  candlesProblem: string | null;
 }

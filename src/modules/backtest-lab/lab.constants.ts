@@ -1,70 +1,37 @@
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+/**
+ * Backtest Lab (docs/backtest-lab.md, docs/adr/0022-backtest-lab.md): a paper forward test of the Lab
+ * team's frozen Futures strategies (`strategies.ts`) on this database's stored data. PAPER ONLY: nothing
+ * here places an order, holds an exchange key or talks to the trade-bot.
+ */
 
 /**
- * Backtest Lab (docs/backtest-lab.md, docs/adr/0022-backtest-lab.md): the Lab team's files, byte for
- * byte as delivered on 2026-12-10 (`vendor/backtest-lab/`: the main handoff and the Strategy E
- * add-on). PAPER ONLY: nothing here places an order, holds an exchange key or talks to the trade-bot.
+ * The engine (`engine/sim.ts`, `engine/opt.ts`): the Lab's `engine/sim.js` and `engine/opt.js` ported to
+ * TypeScript line for line, with the same floating-point steps. PROMPT § 0: a port must pass the golden
+ * check of § 7 row by row before anything is shown (docs/backtest-lab.md § 12). Any change to `engine/`
+ * is a new version, checked again; the version is part of every stored result's fingerprint.
  */
-export const LAB_DIR = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  '../../../vendor/backtest-lab',
-);
+export const LAB_ENGINE_VERSION = 'lab-engine-ts-1';
 
-/**
- * SHA-256 of every file that decides a result. A changed engine or rule file refuses to load; a new
- * Lab delivery is a deliberate change of these pins (and of the docs), never a silent one.
- */
-export const LAB_PINNED_SHA256: Readonly<Record<string, string>> = {
+/** SHA-256 of the Lab's files the engine and its test were ported from (PROMPT_EN.txt, 2026-12-11). */
+export const LAB_ENGINE_PORTED_FROM: Readonly<Record<string, string>> = {
   'engine/sim.js': 'e58d42cfe9f1df249976926fb424cdd6a573ba51563fd90c40f65f43744dcc54',
   'engine/opt.js': 'd74a151927b9c01bf98200cbefe25ebbcca5449d97c6f7911b8dab310a4af77d',
-  'engine/package.json': '8005a3491db7d92f36ac66369861589f9c47123d3a7c71e643fc2c06168cd45a',
-  'rules/strategies_4.json': '57e2f641f26080cb39a0e3a73222e9e8a486abc38105d7e62435ff88bd507887',
-  'rules/strategy_E.json': 'cdb53f41ac7f6eb4da402ca613248ad13490c3de7a32d937e83c47615a49f75d',
-  'rules/original_frozen_files/frozen_v6.json':
-    '930e2506464a5bd85f368a20e334f607980387c084bb0b25f8cb4262517eddfe',
-  'rules/original_frozen_files/frozen_v6b.json':
-    '24bb4b753c2bb394ca5fd6d43c1c77cd25f18a3a092f6eaf5444f6f8b53fbaf0',
-  'rules/original_frozen_files/frozen_v6c.json':
-    '508e62913d7c4eafcaedd3c4017cc61e5e6939e44709700d3915ece578e26571',
-  'rules/original_frozen_files/frozen_v6s.json':
-    '2f6b7c8d8be5325813df2562ec66e8e52103cdce4f15d22de4cbe09365d124f1',
-  'rules/original_frozen_files/frozen_e.json':
-    'd8d03ca651bdb45bc3691cac2d359d846ae3e9600ccbd6588bc4d0216f776447',
-};
-
-/**
- * The strategy lists, in display order: the main handoff's four, then the add-on's E (its README:
- * "just add its one entry to the list of strategies"). Both files have the same format.
- */
-export const LAB_RULE_FILES = ['rules/strategies_4.json', 'rules/strategy_E.json'] as const;
-
-/**
- * Frozen files whose stated hash does not come out of their content with the Lab's `Opt.hash` (the
- * other four do). Each is accepted only as delivered (its bytes are pinned above, and its declared
- * and computed hashes are both named here), and its strategy is flagged `hashVerified: false` until
- * the Lab answers (docs/backtest-lab.md § 9). frozen_e.json: its rule equals strategy_E.json's and
- * opt_v6e.json's; its text is reworded, unlike the other frozen files, which carry `Opt.ruleText`.
- */
-export const LAB_HASH_NOT_REPRODUCED: Readonly<
-  Record<string, { declared: string; computed: string }>
-> = {
-  'rules/original_frozen_files/frozen_e.json': { declared: '98941b78', computed: '2b8e0e07' },
-};
-
-/** Which frozen file each strategy entry names in `sourceFile`. */
-export const LAB_FROZEN_FILES: Readonly<Record<string, string>> = {
-  'frozen-v6': 'rules/original_frozen_files/frozen_v6.json',
-  'frozen-v6b': 'rules/original_frozen_files/frozen_v6b.json',
-  'frozen-v6c': 'rules/original_frozen_files/frozen_v6c.json',
-  'frozen-v6s': 'rules/original_frozen_files/frozen_v6s.json',
-  'frozen-e': 'rules/original_frozen_files/frozen_e.json',
+  'engine/test_sim.js': '0bc59e4164dc52c545c9c8d43d5b9e2fb475fca105310ca5883175d5dc6adec9',
 };
 
 export const LAB_STRATEGY_KEYS = ['A', 'B', 'C', 'S', 'E'] as const;
 export type LabStrategyKey = (typeof LAB_STRATEGY_KEYS)[number];
 
-/** The cost assumptions of README § 4.3 (the Lab's, not exchange data); every frozen file must carry them. */
+/** Display names (the Lab's own, from its 2026-12-10 files; strategies_5.json carries none). */
+export const LAB_DISPLAY_NAMES: Readonly<Record<LabStrategyKey, string>> = {
+  A: 'A - Long, low risk',
+  B: 'B - Long, instant, low risk',
+  C: 'C - Long, high risk',
+  S: 'S - Short',
+  E: 'E - Long, 2 stars+, wait 1 min, 4 h',
+};
+
+/** The cost assumptions of PROMPT § 1.2 (the Lab's, not exchange data); every strategy must carry them. */
 export const LAB_COSTS = {
   mmrPct: 0.5,
   feePct: 0.1,
@@ -73,11 +40,11 @@ export const LAB_COSTS = {
   gapFill: true,
 } as const;
 
-/** One paper account per strategy, from the first signal on, never reset (README § 3). */
+/** One paper account per strategy, from the first signal on, never reset (PROMPT § 2). */
 export const LAB_CAPITAL_USDT = 1000;
 
 /**
- * The first signal of the data (README § 4.1: "from 27 Nov 2026"). Events whose observation starts
+ * The first signal of the data (PROMPT § 1.4: "from 27 Nov 2026"). Events whose observation starts
  * before this are not part of the account.
  */
 export const LAB_FIRST_SIGNAL_AT = '2026-11-27T00:00:00.000Z';
@@ -86,12 +53,12 @@ export const LAB_FIRST_SIGNAL_AT = '2026-11-27T00:00:00.000Z';
  * Version of how this worker builds events and stores results (not a rule: the rules are the Lab's,
  * named by their hash). A change of the event build or of the stored view is a new version.
  */
-export const LAB_FORWARD_VERSION = 'lab-forward-1';
+export const LAB_FORWARD_VERSION = 'lab-forward-2';
 
 /**
- * The golden snapshot (README § 6.2: "data to 2026-12-10 08:34 UTC"; golden_summary.json
+ * The golden snapshot (PROMPT § 7.2: "data up to 2026-12-10 08:34 UTC"; golden_summary.json
  * "2026-12-10T08:34Z"): its newest candle minute is 08:33, ending at 08:34 (the Lab's saved reports
- * opt_v6s.json and opt_v6e.json: dataThrough 08:33:00), so minutes before 08:34. Checked on the
+ * of the 12-10 delivery: dataThrough 08:33:00), so minutes before 08:34. Checked on the
  * production copy of 2026-12-10 20:40 UTC: with this cut all 1,351 rows and all totals of the five
  * strategies are equal; with minutes before 08:35, the one trade still open (T) differs. Rows stored
  * by 08:40 (the Lab read after T's 08:33 candle was stored, at 08:37:14); a later store-time cut
@@ -100,30 +67,40 @@ export const LAB_FORWARD_VERSION = 'lab-forward-1';
 export const LAB_GOLDEN_BEFORE = '2026-12-10T08:34:00.000Z';
 export const LAB_GOLDEN_STORED_BY = '2026-12-10T08:40:00.000Z';
 
-/** The golden totals (same format, same snapshot): the main handoff's and the E add-on's. */
-export const LAB_GOLDEN_SUMMARY_FILES = ['golden_summary.json', 'golden_summary_E.json'] as const;
+/**
+ * The golden files (PROMPT § 1.3, § 7.2): the Lab's answer key for the 2026-12-10 08:34 UTC snapshot,
+ * byte for byte as delivered, kept as test fixtures in `test/fixtures/backtest-lab/golden/` (not in the
+ * database: they check the code, docs/backtest-lab.md § 12): the totals, one trade list per strategy
+ * and the snapshot's event ids.
+ */
+export const LAB_GOLDEN_FIXTURES = 'backtest-lab/golden';
+export const LAB_GOLDEN_FILES = [
+  'golden_summary.json',
+  'golden_trades_A.csv',
+  'golden_trades_B.csv',
+  'golden_trades_C.csv',
+  'golden_trades_S.csv',
+  'golden_trades_E.csv',
+  'snapshot_event_ids.txt',
+] as const;
+export type LabGoldenFile = (typeof LAB_GOLDEN_FILES)[number];
 
-/** A hole longer than this inside an open trade is shown as a data gap (README § 4.4). */
+/** SHA-256 of the golden files, checked whenever they are read. */
+export const LAB_GOLDEN_SHA256: Readonly<Record<LabGoldenFile, string>> = {
+  'golden_summary.json': '2ef172393cbe2b62d0803c6f848f4e6cd9250fe41f187d8a7352cc854f72d144',
+  'golden_trades_A.csv': '9cd0c6d4e01691a01707b265f90323108d9b17f5211ce97668f2807dfcda75a0',
+  'golden_trades_B.csv': 'da9e95780bfaee8fdda6f87a455bccd183d7ab5db8feb25d579f6a7ca4814196',
+  'golden_trades_C.csv': '241bd31a814a49237c35bcc3961d8de715601392c03e314cc81bae9a6bd93bf2',
+  'golden_trades_S.csv': '29bb06ffe2c2ba48c30a4b3dea5cc0f1435d93fbbe01341cb16b9583a32ea762',
+  'golden_trades_E.csv': 'c8d8a871ea6ca524bbb2787d52b117503c00dd84259a482a02403dc7a3173a1e',
+  'snapshot_event_ids.txt': '2c306551143c92ff076295c85c6baf83803c371fa3e4cc9621300ba4e035f719',
+};
+
+/** A hole longer than this inside an open trade is shown as a data gap (PROMPT § 4). */
 export const LAB_DATA_GAP_MINUTES = 30;
 
-/** The display clock of the tab (README § 5.2): Iran time, UTC+3:30, no daylight saving. */
+/** The display clock of the tab (PROMPT § 5.9): Iran time, UTC+3:30, no daylight saving. */
 export const LAB_IRAN_OFFSET_MS = 3.5 * 3_600_000;
 
 export const MINUTE_MS = 60_000;
 export const HOUR_MS = 3_600_000;
-
-/** The panel files served inside the tab (README § 2.1), and nothing else of the folder. */
-export const LAB_PANEL_FILES = [
-  'Backtest_Lab.html',
-  'opt_v6.json',
-  'opt_v6b.json',
-  'opt_v6c.json',
-  'opt_v6s.json',
-  'opt_v6e.json',
-  'buy_step1.json',
-  'buy_step2.json',
-  'buy_step3.json',
-  'buy_sell_check.json',
-  'hist_h2.json',
-  'hist_h2b.json',
-] as const;

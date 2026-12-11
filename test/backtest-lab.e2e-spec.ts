@@ -8,15 +8,16 @@ import { AppModule } from '../src/app.module.js';
 import { RedactingLogger } from '../src/common/logging/redacting.logger.js';
 import { configureHttpApp } from '../src/http-app.js';
 import { UsersService } from '../src/modules/auth/users.service.js';
-import { loadLabEngine } from '../src/modules/backtest-lab/engine.js';
+import { loadLabEngine } from '../src/modules/backtest-lab/lab-engine.js';
 import { LabForwardService } from '../src/modules/backtest-lab/lab-forward.service.js';
 import { LAB_BANNER, LabViewService } from '../src/modules/backtest-lab/lab-view.service.js';
+import { LAB_ENGINE_VERSION } from '../src/modules/backtest-lab/lab.constants.js';
 import { FUTURES_QUOTE_RULES_VERSION } from '../src/modules/lbank-observation/futures-quote-rules.js';
 
 import { makeApp, resetDb, testConfig } from './utils/helpers.js';
 
 /**
- * Backtest Lab forward paper test (docs/backtest-lab.md, README §§ 4–6): synthetic observations
+ * Backtest Lab forward paper test (docs/backtest-lab.md, PROMPT_EN §§ 1, 3–7): synthetic observations
  * seeded straight into the test database, the worker's runs, the stored results and the routes.
  * All prices and symbols here are synthetic.
  */
@@ -159,7 +160,7 @@ const E2 = t('2026-12-08T14:30:06.500Z');
 const E3 = t('2026-12-10T10:00:06.500Z');
 const NOW = new Date('2026-12-10T10:45:00.000Z');
 
-describe('Backtest Lab forward worker (README §§ 4, 6.3–6.5)', () => {
+describe('Backtest Lab forward worker (PROMPT § 4, § 7.3–7.5)', () => {
   let ctx: Awaited<ReturnType<typeof makeApp>>;
   let worker: LabForwardService;
   let view: LabViewService;
@@ -243,14 +244,14 @@ describe('Backtest Lab forward worker (README §§ 4, 6.3–6.5)', () => {
     (await ctx.db.query(
       `SELECT strategy, rules_hash, forward_version, engine_sha256, result_sig, equity_usdt, net_usdt,
               open_positions, skips, view, events_checked, events_usable, data_through, computed_at
-         FROM lab_forward_strategy ORDER BY strategy`,
+         FROM backtest_account ORDER BY strategy`,
     )) as Array<Record<string, unknown>>;
   const tradeRows = async () =>
     (await ctx.db.query(
       `SELECT strategy, rules_hash, observation_id, symbol, side, phase, event_start, entry_at, entry_price,
               exit_at, exit_price, mark_at, mark_price, reason, status, ret_pct, worst_case, liquidated, taken,
               skip_reason, margin_usdt, result_usdt, gap_minutes, missing_minutes, detail
-         FROM lab_forward_trade ORDER BY strategy, observation_id`,
+         FROM backtest_trade ORDER BY strategy, observation_id`,
     )) as Array<Record<string, unknown> & { strategy: string; observation_id: string }>;
   const brief = (rows: Awaited<ReturnType<typeof tradeRows>>) =>
     rows.map((r) => [r.strategy, r.symbol, r.phase, r.status, r.reason, r.taken]);
@@ -276,7 +277,7 @@ describe('Backtest Lab forward worker (README §§ 4, 6.3–6.5)', () => {
     );
     expect(
       s.every(
-        (x) => x.engine_sha256 === engine.fingerprint && x.forward_version === 'lab-forward-1',
+        (x) => x.engine_sha256 === engine.fingerprint && x.forward_version === 'lab-forward-2',
       ),
     ).toBe(true);
     const trades = await tradeRows();
@@ -298,7 +299,7 @@ describe('Backtest Lab forward worker (README §§ 4, 6.3–6.5)', () => {
         ['E', 'FFF', 'backtest', 'OPEN', 'OPEN', true],
       ].sort(),
     );
-    // README § 4.4 per trade: entry and exit (or the mark while open), USDT result on its margin.
+    // PROMPT § 4 per trade: entry and exit (or the mark while open), USDT result on its margin.
     for (const x of trades) {
       expect(x.entry_at).toBeInstanceOf(Date);
       expect(
@@ -318,7 +319,7 @@ describe('Backtest Lab forward worker (README §§ 4, 6.3–6.5)', () => {
     expect((a.data_through as Date).toISOString()).toBe('2026-12-10T10:40:00.000Z');
   });
 
-  it('README § 6.3: running twice in a row gives identical stored results', async () => {
+  it('PROMPT § 7.3: running twice in a row gives identical stored results', async () => {
     await worker.tick({ full: true });
     const s1 = await strategyRows();
     const t1 = await tradeRows();
@@ -331,7 +332,7 @@ describe('Backtest Lab forward worker (README §§ 4, 6.3–6.5)', () => {
     expect(await strategyRows()).toEqual(s1);
   });
 
-  it('README § 6.4: without the last closed candle of an OPEN trade only that minute changes', async () => {
+  it('PROMPT § 7.4: without the last closed candle of an OPEN trade only that minute changes', async () => {
     await worker.tick({ full: true });
     const before = await tradeRows();
     await ctx.db.query(
@@ -361,7 +362,7 @@ describe('Backtest Lab forward worker (README §§ 4, 6.3–6.5)', () => {
     expect(await tradeRows()).toEqual(before);
   });
 
-  it('README § 6.5: one account from 1000 USDT, forward phase shown on its own', async () => {
+  it('PROMPT § 7.5: one account from 1000 USDT, forward phase shown on its own', async () => {
     await worker.tick({ full: true });
     const v = await view.forward();
     if (v.unchanged) throw new Error('expected the whole view');
@@ -370,6 +371,7 @@ describe('Backtest Lab forward worker (README §§ 4, 6.3–6.5)', () => {
       reliable: false,
       banner: LAB_BANNER,
       capitalUsdt: 1000,
+      engine: { ok: true, problem: null, version: LAB_ENGINE_VERSION },
     });
     const byKey = Object.fromEntries(v.strategies.map((s) => [s.key, s]));
     for (const s of v.strategies) {
@@ -387,7 +389,7 @@ describe('Backtest Lab forward worker (README §§ 4, 6.3–6.5)', () => {
     const a = byKey.A!;
     const e1 = a.trades.find((x) => x.symbol === 'AAA')!;
     expect(a.forward!.capitalUsdt).toBeCloseTo(1000 + e1.resultUsdt!, 9);
-    // Open positions, live: stop, targets, time left to the time exit (README § 5.2).
+    // Open positions, live: stop, targets, time left to the time exit (PROMPT § 5.7).
     expect(a.open).toHaveLength(1);
     const o = a.open[0]!;
     expect(o).toMatchObject({
@@ -403,8 +405,24 @@ describe('Backtest Lab forward worker (README §§ 4, 6.3–6.5)', () => {
     expect(o.dataGapNow).toBe(false);
     // E (frozen 2026-12-10 15:38, after NOW): everything is backtest, nothing since its freeze yet.
     const e = byKey.E!;
-    expect([e.hashVerified, e.frozenAt]).toEqual([false, '2026-12-10T15:38:33.076Z']);
-    expect(v.strategies.filter((x) => !x.hashVerified).map((x) => x.key)).toEqual(['E']);
+    expect([e.hash, e.hashVerified, e.frozenAt]).toEqual([
+      '2b8e0e07',
+      true,
+      '2026-12-10T15:38:33.076Z',
+    ]);
+    expect(v.strategies.every((x) => x.hashVerified)).toBe(true);
+    // PROMPT § 6: id, hash, frozenAt and text per strategy.
+    expect(v.strategies.map((x) => [x.id, x.hash])).toEqual([
+      ['A', '1dc563ed'],
+      ['B', '0b76e18d'],
+      ['C', '8b8b234e'],
+      ['S', '63bc88a2'],
+      ['E', '2b8e0e07'],
+    ]);
+    expect(v.strategies.every((x) => x.text.length > 20)).toBe(true);
+    // The Backtest view: the backtest phase alone, from 1000 USDT; E's trades are all backtest.
+    expect(e.backtest!.capitalUsdt).toBe(1000);
+    expect(e.backtest!.positions).toBe(e.trades.filter((x) => x.taken).length);
     expect(e.trades.every((x) => x.phase === 'backtest')).toBe(true);
     expect(e.forward!.positions).toBe(0);
     const fff = e.open.find((x) => x.symbol === 'FFF')!;
@@ -417,9 +435,77 @@ describe('Backtest Lab forward worker (README §§ 4, 6.3–6.5)', () => {
     // A client holding the current results gets a short answer.
     expect(await view.forward(v.sig)).toMatchObject({ unchanged: true, sig: v.sig });
   });
+
+  it('PROMPT § 1.1: the strategies are stored read-only from the code, and read from the table', async () => {
+    await worker.tick({ full: true });
+    const st = (await ctx.db.query(
+      `SELECT id, hash, frozen_at, source_file FROM backtest_strategy ORDER BY frozen_at`,
+    )) as Array<{ id: string; hash: string; frozen_at: Date; source_file: string }>;
+    expect(st.map((r) => [r.id, r.hash, r.source_file])).toEqual([
+      ['A', '1dc563ed', 'frozen_v6.json'],
+      ['B', '0b76e18d', 'frozen_v6b.json'],
+      ['C', '8b8b234e', 'frozen_v6c.json'],
+      ['S', '63bc88a2', 'frozen_v6s.json'],
+      ['E', '2b8e0e07', 'frozen_e.json'],
+    ]);
+    // The golden files are the engine check's answer key in the test fixtures, not a table (M030).
+    expect(
+      await ctx.db.query(`SELECT to_regclass('lab_golden') AS t, to_regclass('lab_strategy') AS s`),
+    ).toEqual([{ t: null, s: null }]);
+    await expect(
+      ctx.db.query(`UPDATE backtest_strategy SET text = 'changed' WHERE id = 'A'`),
+    ).rejects.toThrow(/read-only/);
+    await expect(ctx.db.query(`DELETE FROM backtest_strategy WHERE id = 'E'`)).rejects.toThrow(
+      /read-only/,
+    );
+    await expect(
+      ctx.db.query(
+        `INSERT INTO backtest_strategy (id, hash, label, frozen_at, text, rule, account, assumptions, source_file)
+         VALUES ('X', '00000000', 'x', now(), 'x', '{}', '{}', '{}', 'x')`,
+      ),
+    ).rejects.toThrow(/backtest_strategy_key/);
+    // A stored row that no longer verifies is refused when read (never run as it is).
+    await ctx.db.query(`ALTER TABLE backtest_strategy DISABLE TRIGGER backtest_strategy_read_only`);
+    try {
+      await ctx.db.query(
+        `UPDATE backtest_strategy SET rule = jsonb_set(rule::jsonb, '{sl}', '7')::json WHERE id = 'A'`,
+      );
+      await expect(worker.tick({ full: true })).rejects.toThrow(/strategy A: rule differs/);
+    } finally {
+      await ctx.db.query(
+        `ALTER TABLE backtest_strategy ENABLE TRIGGER backtest_strategy_read_only`,
+      );
+    }
+  });
+
+  it('PROMPT § 5.8: one trade chart with its levels, moving stop, hit targets and the candles the engine used', async () => {
+    await worker.tick({ full: true });
+    const c = await view.chart('A', ids.E1!);
+    expect(c).not.toBeNull();
+    expect(c!).toMatchObject({
+      strategy: 'A',
+      hash: '1dc563ed',
+      holdHours: 4,
+      candlesProblem: null,
+      window: { start: iso(E1), end: iso(E1 + 168 * H) },
+    });
+    expect(c!.trade).toMatchObject({ symbol: 'AAA', status: 'CLOSED', reason: 'TP', taken: true });
+    const d = c!.detail;
+    expect([d.tpCount, d.tpHits!.map((h) => h.n)]).toEqual([1, [1]]);
+    expect(d.stopPath![0]).toMatchObject({ kind: 'SL', pct: -5 });
+    expect(typeof c!.trade.rMult).toBe('number');
+    // Candles: closed minutes from the first whole minute after the start, in time order.
+    const k = c!.candles!;
+    expect(k.t[0]).toBe(Math.ceil(E1 / MIN) * MIN);
+    expect(k.t.every((x, i) => i === 0 || x > k.t[i - 1]!)).toBe(true);
+    expect(k.t.at(-1)! + MIN).toBeLessThanOrEqual(Date.parse(k.through));
+    expect(Date.parse(k.through)).toBeLessThanOrEqual(Math.floor(NOW.getTime() / MIN) * MIN);
+    // A skipped or unknown trade: none stored for that strategy and event.
+    expect(await view.chart('S', ids.E1!)).toBeNull();
+  });
 });
 
-describe('Backtest Lab over HTTP (README § 2, § 5.1)', () => {
+describe('Backtest Lab over HTTP (PROMPT § 6, § 7.6)', () => {
   let app: NestExpressApplication;
   let base: string;
   const cookies: Record<string, string> = {};
@@ -465,7 +551,7 @@ describe('Backtest Lab over HTTP (README § 2, § 5.1)', () => {
       };
     };
     expect(body.data.paperOnly).toBe(true);
-    expect(body.data.strategies.filter((s) => !s.hashVerified).map((s) => s.key)).toEqual(['E']);
+    expect(body.data.strategies.every((s) => s.hashVerified)).toBe(true);
     expect(body.data.banner).toBe(LAB_BANNER);
     expect(body.data.strategies.map((s) => [s.key, s.state])).toEqual([
       ['A', 'NOT_COMPUTED'],
@@ -477,7 +563,7 @@ describe('Backtest Lab over HTTP (README § 2, § 5.1)', () => {
     expect((await call('/api/lab/forward', { cookie: cookies.analyzer! })).status).toBe(200);
     expect((await call('/api/lab/forward', { cookie: cookies.reviewer! })).status).toBe(403);
     expect((await call('/api/lab/forward')).status).toBe(401);
-    // Not an API-token route (README § 0: nothing of the tab outside the panel sign-in).
+    // Not an API-token route (PROMPT § 0: nothing of the tab outside the panel sign-in).
     const bearer = await call('/api/lab/forward', { authorization: 'Bearer cpt_any-token' });
     expect([
       bearer.status,
@@ -488,38 +574,31 @@ describe('Backtest Lab over HTTP (README § 2, § 5.1)', () => {
     );
   });
 
-  it('serves the Lab page with its own CSP for the same-origin frame, and nothing else of the folder', async () => {
-    const page = await call('/api/lab/backtest/Backtest_Lab.html', { cookie: cookies.owner! });
-    expect(page.status).toBe(200);
-    expect(page.headers.get('content-type')).toMatch(/^text\/html/);
-    expect(page.headers.get('x-frame-options')).toBe('SAMEORIGIN');
-    const csp = page.headers.get('content-security-policy')!;
-    expect(csp).toMatch(/script-src 'sha256-[^']+'( 'sha256-[^']+'){5}; /);
-    expect(csp).toContain("frame-ancestors 'self'");
-    expect(csp).toContain("connect-src 'self'");
-    expect(page.text).toContain('<html');
-    expect(page.text).not.toContain('fonts.googleapis.com');
-    const data = await call('/api/lab/backtest/opt_v6.json', { cookie: cookies.analyzer! });
-    expect(data.status).toBe(200);
-    expect(data.headers.get('x-frame-options')).toBe('DENY');
-    expect(() => JSON.parse(data.text) as unknown).not.toThrow();
+  it('serves one trade chart to lab:read only, 404 for no stored trade, and no embedded page', async () => {
+    const id = '00000000-0000-4000-8000-0000000000aa';
+    const none = await call(`/api/lab/trades/A/${id}/chart`, { cookie: cookies.owner! });
+    expect([
+      none.status,
+      (JSON.parse(none.text) as { errors: Array<{ code: string }> }).errors[0]!.code,
+    ]).toEqual([404, 'LAB_TRADE_NOT_FOUND']);
     expect(
-      (await call('/api/lab/backtest/opt_v6.json', { cookie: cookies.reviewer! })).status,
+      (await call(`/api/lab/trades/A/${id}/chart`, { cookie: cookies.reviewer! })).status,
     ).toBe(403);
-    expect((await call('/api/lab/backtest/opt_v6.json')).status).toBe(401);
-    // The E add-on's saved report, which the page loads next to itself.
-    expect((await call('/api/lab/backtest/opt_v6e.json', { cookie: cookies.owner! })).status).toBe(
-      200,
+    expect((await call(`/api/lab/trades/A/${id}/chart`)).status).toBe(401);
+    expect(
+      (await call(`/api/lab/trades/A/${id}/chart`, { authorization: 'Bearer cpt_any-token' }))
+        .status,
+    ).toBe(403);
+    expect((await call(`/api/lab/trades/Q/${id}/chart`, { cookie: cookies.owner! })).status).toBe(
+      400,
     );
-    for (const bad of [
-      'README_FOR_DEVELOPER_EN.txt',
-      'README_STRATEGY_E_EN.txt',
-      '..%2Fengine%2Fsim.js',
-      'strategies_4.json',
-      'strategy_E.json',
-    ]) {
-      const r = await call(`/api/lab/backtest/${bad}`, { cookie: cookies.owner! });
-      expect(r.status, bad).toBe(404);
+    expect(
+      (await call('/api/lab/trades/A/not-a-uuid/chart', { cookie: cookies.owner! })).status,
+    ).toBe(400);
+    // PROMPT § 7.6: no embedded page anywhere: the Lab's page and its files are not served.
+    for (const gone of ['Backtest_Lab.html', 'opt_v6.json', 'opt_v6e.json']) {
+      const r = await call(`/api/lab/backtest/${gone}`, { cookie: cookies.owner! });
+      expect(r.status, gone).toBe(404);
     }
   });
 });

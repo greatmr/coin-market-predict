@@ -1,4 +1,4 @@
-/* Backtest Lab tab (docs/backtest-lab.md): the paper forward test and the Lab's own page. */
+/* Backtest Lab tab (docs/backtest-lab.md): the paper accounts, Backtest and Forward views. */
 
 .lab-banner {
   display: flex;
@@ -315,12 +315,202 @@ tr.lab-skipped td {
   stroke-width: 3px;
 }
 
-.lab-frame {
+.lab-tag.ok {
+  border-color: var(--yes);
+  color: var(--yes);
+}
+.lab-hash {
+  font-size: 13.5px;
+  color: var(--text-2);
+}
+.lab-card-rule {
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.lab-card-skips {
+  font-size: 13px;
+  color: var(--text-2);
+}
+.lab-since .lab-facts {
+  margin-top: 6px;
+}
+
+/* Rows that open something under them (a trade's chart, a day's trades). */
+tr.lab-click {
+  cursor: pointer;
+}
+tr.lab-click:hover td,
+tr.lab-click.on td {
+  background: var(--accent-soft);
+}
+tr.lab-click:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+tr.lab-sub > td {
+  padding: 12px 8px 18px;
+  background: var(--glass-strong);
+  white-space: normal;
+}
+.lab-open.wide {
+  grid-column: 1 / -1;
+}
+.lab-open-chart {
+  margin-top: 10px;
+}
+
+/* Trade chart (PROMPT § 5.8). */
+.lab-tc {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.lab-tc-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  font-size: 15px;
+}
+.lab-tc-info {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.lab-tc-tools {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lab-tc-box {
+  height: 360px;
+}
+.lab-tc-svg {
   display: block;
-  width: 100%;
-  height: calc(100vh - 260px);
-  min-height: 640px;
-  border: 1px solid var(--edge);
-  border-radius: var(--r-md);
-  background: var(--bg-1);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.lab-tc-svg:active {
+  cursor: grabbing;
+}
+.lab-tc-band {
+  fill: var(--text);
+  fill-opacity: 0.22;
+}
+.lab-tc-close {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.4;
+}
+.lab-tc-level {
+  stroke-width: 1.3;
+}
+.lab-tc-level.entry {
+  stroke: var(--accent);
+}
+.lab-tc-level.stop0 {
+  stroke: var(--bad);
+  stroke-dasharray: 6 4;
+}
+.lab-tc-level.tp {
+  stroke: var(--yes);
+  stroke-dasharray: 6 4;
+}
+.lab-tc-level.tp.hit {
+  stroke-dasharray: none;
+}
+.lab-tc-level.liq {
+  stroke: var(--bad);
+  stroke-width: 2;
+}
+.lab-tc-stop {
+  fill: none;
+  stroke: #e8833a;
+  stroke-width: 2.2;
+}
+.lab-tc-marker {
+  stroke: var(--text-2);
+  stroke-dasharray: 2 3;
+}
+.lab-tc-hover {
+  stroke: var(--muted);
+}
+.lab-tc-dot.entry {
+  fill: var(--accent);
+}
+.lab-tc-dot.exit,
+.lab-tc-dot.last {
+  fill: var(--text);
+}
+.lab-tc-dot.tp {
+  fill: var(--yes);
+}
+.lab-tc-mark {
+  fill: var(--text);
+  font: 600 12px var(--font);
+  paint-order: stroke;
+  stroke: var(--bg-1);
+  stroke-width: 3px;
+}
+.lab-tc-label {
+  font-size: 12px;
+  fill: var(--text-2);
+}
+.lab-tc-label.entry {
+  fill: var(--accent);
+}
+.lab-tc-label.stop0,
+.lab-tc-label.liq {
+  fill: var(--bad);
+}
+.lab-tc-label.tp {
+  fill: var(--yes);
+}
+.lab-tc-label.stopnow {
+  fill: #e8833a;
+}
+.lab-tc-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.lab-tc-legend .sw {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  margin-right: 6px;
+  vertical-align: middle;
+  border-top: 2px solid var(--text);
+}
+.lab-tc-legend .sw.band {
+  height: 10px;
+  border: 0;
+  background: var(--text);
+  opacity: 0.25;
+}
+.lab-tc-legend .sw.entry {
+  border-top-color: var(--accent);
+}
+.lab-tc-legend .sw.stop0 {
+  border-top: 2px dashed var(--bad);
+}
+.lab-tc-legend .sw.stopnow {
+  border-top-color: #e8833a;
+}
+.lab-tc-legend .sw.tp {
+  border-top: 2px dashed var(--yes);
+}
+.lab-tc-legend .sw.liq {
+  border-top: 3px solid var(--bad);
+}
+.lab-chart-wait {
+  padding: 12px 0;
 }

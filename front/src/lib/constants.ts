@@ -148,5 +148,5 @@ export const PERMISSION_TEXT: Record<Permission, string> = {
   'agent:use': 'Ask the Claude agent for its view on a coin (limited runs)',
   'chat:use': 'Chat with the Claude analyst desk (limited messages per conversation)',
   'tokens:manage': 'Create and revoke read-only API tokens for external research clients',
-  'lab:read': 'See the Backtest Lab: saved backtests and the paper forward test (paper only)',
+  'lab:read': 'See the Backtest Lab: the paper accounts, Backtest and Forward views (paper only)',
 };

@@ -1,21 +1,22 @@
-import type { AccountPosition, AccountResult, LabStrategy, OptApi, SimTrade } from './engine.js';
+import * as Opt from './engine/opt.js';
+import type { PortfolioPosition, PortfolioResult, SimTrade } from './engine/sim.js';
+import type { LabStrategy } from './lab-engine.js';
 import { type LabEventSkip, longestHole } from './lab-events.js';
 import {
   HOUR_MS,
   LAB_CAPITAL_USDT,
-  LAB_COSTS,
   LAB_DATA_GAP_MINUTES,
   LAB_IRAN_OFFSET_MS,
   MINUTE_MS,
 } from './lab.constants.js';
 
 /**
- * One strategy's continuous paper account from the engine's per-event results (README § 4.3–4.4,
+ * One strategy's continuous paper account from the engine's per-event results (PROMPT § 4,
  * § 5.1). Pure: the trades come from `Opt.evaluate`, the account from `Opt.account`, the days from
  * `Opt.spread`; this file only labels phases, splits the forward view and shapes stored rows.
  */
 
-/** A trade as the worker keeps it (no candle arrays; README § 4.4 fields plus display detail). */
+/** A trade as the worker keeps it (no candle arrays; PROMPT § 4 fields plus display detail). */
 export interface LabTrade {
   id: string;
   sym: string;
@@ -40,8 +41,15 @@ export interface LabTrade {
   holdH: number;
   legs: Array<{ f: number; q: number; t: number; r: string }>;
   tpHits: Array<{ n: number; q: number; t: number }>;
+  /** Number of targets of the rule (tpHits says which were hit). */
+  tpCount: number;
+  /** Where the stop was over time (SL / BE / TRAIL / MOVE), as the engine moved it. */
+  stopPath: Array<{ t: number; q: number; kind: string }>;
   /** The stop in force after the last candle (after trailing / break-even). */
   stop: { q: number; t: number; kind: string } | null;
+  /** Result in R (return on the initial risk), as the engine gives it. */
+  rMult: number | null;
+  riskPct: number | null;
   /** Longest run of minutes without a candle while open (OPEN: up to the candle read-through). */
   gap: { minutes: number; missing: number };
 }
@@ -93,13 +101,17 @@ export function compactTrade(t: SimTrade, gap: { minutes: number; missing: numbe
     holdH: t.holdH,
     legs: t.legs.map((l) => ({ f: l.f, q: l.q, t: l.t, r: l.r })),
     tpHits: t.tpHits.map((h) => ({ n: h.n, q: h.q, t: h.t })),
+    tpCount: t.tpCount,
+    stopPath: t.stopPath.map((x) => ({ t: x.t, q: x.q, kind: x.kind })),
     stop: last ? { q: last.q, t: last.t, kind: last.kind } : null,
+    rMult: t.rMult,
+    riskPct: t.riskPct,
     gap,
   };
 }
 
 /**
- * The data gap of an engine trade (README § 4.4): minutes of [entry, exit) without a candle; an open
+ * The data gap of an engine trade (PROMPT § 4): minutes of [entry, exit) without a candle; an open
  * trade up to the candle read-through (the view adds the minutes since then).
  */
 export function tradeGap(
@@ -117,7 +129,7 @@ export const priceAt = (side: 'long' | 'short', pE: number, q: number) =>
 
 export type Phase = 'backtest' | 'forward';
 
-/** README § 4.1: backtest when the event started at or before frozenAt (exact, in microseconds). */
+/** PROMPT § 3: backtest when the event started at or before frozenAt (exact, in microseconds). */
 export function phaseOf(startUs: string | null, frozenAtMs: number): Phase {
   if (startUs === null) return 'forward';
   return BigInt(startUs) <= BigInt(frozenAtMs) * 1000n ? 'backtest' : 'forward';
@@ -181,11 +193,15 @@ export interface LabDay {
 
 export interface LabStrategyResult {
   whole: LabMetrics;
+  /** The backtest phase alone (events started at or before frozenAt), on the starting 1000 USDT. */
+  backtest: LabMetrics;
   forward: LabMetrics;
   /** Realized equity after each exit, [t ms, USDT]; the last point includes open positions when any. */
   curve: Array<[number, number]>;
   curveOpenTail: boolean;
   days: LabDay[];
+  /** Profit by day of each phase's own positions (the Backtest and Forward views). */
+  daysByPhase: { backtest: LabDay[]; forward: LabDay[] };
   rows: LabTradeRow[];
   eventsChecked: number;
   eventsUsable: number;
@@ -209,16 +225,16 @@ const emptySkips = (): LabSkips => ({
 
 const isGap = (g: { minutes: number }) => g.minutes > LAB_DATA_GAP_MINUTES;
 
-/** One strategy's account, phases and views from its outcomes (README § 4.3: account from scratch). */
-export function assembleStrategy(opt: OptApi, input: StrategyInput): LabStrategyResult {
+/** One strategy's account, phases and views from its outcomes (PROMPT § 4: account from scratch). */
+export function assembleStrategy(input: StrategyInput): LabStrategyResult {
   const s = input.strategy;
   const trades: LabTrade[] = [];
   const phaseById = new Map<string, Phase>();
   const startById = new Map<string, number>();
-  const skips = { whole: emptySkips(), forward: emptySkips() };
+  const skips = { whole: emptySkips(), backtest: emptySkips(), forward: emptySkips() };
   const bump = (phase: Phase, f: (k: LabSkips) => void) => {
     f(skips.whole);
-    if (phase === 'forward') f(skips.forward);
+    f(skips[phase]);
   };
   for (const u of input.unusable) {
     bump(phaseOf(u.startUs, s.frozenAtMs), (k) => {
@@ -239,13 +255,16 @@ export function assembleStrategy(opt: OptApi, input: StrategyInput): LabStrategy
     else bump(phase, (k) => k.unknown++);
   }
 
-  // README § 4.3, as written: the account of the rule's trades.
-  const acct: AccountResult = opt.account(opt.packTrades(trades as unknown as SimTrade[]), {
-    capital: LAB_CAPITAL_USDT,
-    marginAmt: s.rule.margin,
-    maxOpen: s.rule.maxOpen,
-  });
-  const taken = new Map<string, AccountPosition>();
+  // PROMPT § 4, as written: the account of the rule's trades.
+  const acct: PortfolioResult<Opt.AccountTrade> = Opt.account(
+    Opt.packTrades(trades as unknown as SimTrade[]),
+    {
+      capital: LAB_CAPITAL_USDT,
+      marginAmt: s.rule.margin,
+      maxOpen: s.rule.maxOpen,
+    },
+  );
+  const taken = new Map<string, PortfolioPosition<Opt.AccountTrade>>();
   for (const p of acct.positions) taken.set(p.tr.id, p);
   const skipped = new Map<string, 'MAX_OPEN' | 'SAME_COIN' | 'NO_MARGIN'>();
   for (const x of acct.skippedList) skipped.set(x.tr.id, x.why);
@@ -268,7 +287,6 @@ export function assembleStrategy(opt: OptApi, input: StrategyInput): LabStrategy
   });
 
   const positions = rows.filter((r) => r.taken);
-  const fwdPositions = positions.filter((r) => r.phase === 'forward');
   const closedCount = (list: LabTradeRow[]) => list.filter((r) => r.trade.status !== 'OPEN').length;
   const winCount = (list: LabTradeRow[]) =>
     list.filter((r) => r.trade.status !== 'OPEN' && r.resultUsdt! > 0).length;
@@ -297,45 +315,51 @@ export function assembleStrategy(opt: OptApi, input: StrategyInput): LabStrategy
     skips: skips.whole,
   };
 
-  // Forward phase alone: its own trades on top of the continuous account's realized equity at the freeze.
+  // One phase alone: its own positions on a starting equity. Backtest: the starting 1000 USDT.
+  // Forward: the continuous account's realized equity at the freeze.
+  const phaseMetrics = (phase: Phase, capital: number): LabMetrics => {
+    const mine = positions.filter((r) => r.phase === phase);
+    const net = mine.reduce((sum, r) => sum + r.resultUsdt!, 0);
+    const realized = mine
+      .filter((r) => r.trade.status !== 'OPEN')
+      .reduce((sum, r) => sum + r.resultUsdt!, 0);
+    const dd = drawdown(
+      capital,
+      mine
+        .filter((r) => r.trade.status !== 'OPEN')
+        .map((r) => ({ x: r.trade.tX, tE: r.trade.tE, id: r.trade.id, pnl: r.resultUsdt! })),
+      mine.some((r) => r.trade.status === 'OPEN') ? net - realized : null,
+    );
+    const closed = closedCount(mine);
+    const wins = winCount(mine);
+    return {
+      capitalUsdt: capital,
+      equityUsdt: capital + net,
+      netUsdt: net,
+      netPct: pctOf(net, capital),
+      realizedUsdt: realized,
+      unrealizedUsdt: net - realized,
+      ruleTrades: rows.filter((r) => r.phase === phase).length,
+      positions: mine.length,
+      closed,
+      open: mine.length - closed,
+      wins,
+      winPct: pctOf(wins, closed),
+      maxDrawdownUsdt: dd.usdt,
+      maxDrawdownPct: dd.pct,
+      worstCase: mine.filter((r) => r.trade.worstCase).length,
+      liquidated: mine.filter((r) => r.trade.liquidated).length,
+      dataGaps: mine.filter((r) => isGap(r.trade.gap)).length,
+      skips: skips[phase],
+    };
+  };
   const atFreeze =
     acct.capital +
     acct.positions
       .filter((p) => !p.unreal && p.x <= s.frozenAtMs)
       .reduce((sum, p) => sum + p.pnl, 0);
-  const fwdNet = fwdPositions.reduce((sum, r) => sum + r.resultUsdt!, 0);
-  const fwdRealized = fwdPositions
-    .filter((r) => r.trade.status !== 'OPEN')
-    .reduce((sum, r) => sum + r.resultUsdt!, 0);
-  const dd = drawdown(
-    atFreeze,
-    fwdPositions
-      .filter((r) => r.trade.status !== 'OPEN')
-      .map((r) => ({ x: r.trade.tX, tE: r.trade.tE, id: r.trade.id, pnl: r.resultUsdt! })),
-    fwdPositions.some((r) => r.trade.status === 'OPEN') ? fwdNet - fwdRealized : null,
-  );
-  const fwdClosed = closedCount(fwdPositions);
-  const fwdWins = winCount(fwdPositions);
-  const forward: LabMetrics = {
-    capitalUsdt: atFreeze,
-    equityUsdt: atFreeze + fwdNet,
-    netUsdt: fwdNet,
-    netPct: pctOf(fwdNet, atFreeze),
-    realizedUsdt: fwdRealized,
-    unrealizedUsdt: fwdNet - fwdRealized,
-    ruleTrades: rows.filter((r) => r.phase === 'forward').length,
-    positions: fwdPositions.length,
-    closed: fwdClosed,
-    open: fwdPositions.length - fwdClosed,
-    wins: fwdWins,
-    winPct: pctOf(fwdWins, fwdClosed),
-    maxDrawdownUsdt: dd.usdt,
-    maxDrawdownPct: dd.pct,
-    worstCase: fwdPositions.filter((r) => r.trade.worstCase).length,
-    liquidated: fwdPositions.filter((r) => r.trade.liquidated).length,
-    dataGaps: fwdPositions.filter((r) => isGap(r.trade.gap)).length,
-    skips: skips.forward,
-  };
+  const backtest = phaseMetrics('backtest', acct.capital);
+  const forward = phaseMetrics('forward', atFreeze);
 
   const firstStart = input.events.length ? input.events[0]!.start : null;
   const curve: Array<[number, number]> = [];
@@ -343,39 +367,46 @@ export function assembleStrategy(opt: OptApi, input: StrategyInput): LabStrategy
   for (const c of acct.curve) if (acct.positions.length) curve.push([c.t, c.e]);
 
   const iranDay = (ms: number) => new Date(ms + LAB_IRAN_OFFSET_MS).toISOString().slice(0, 10);
-  const spread = opt.spread(
-    acct.positions.map((p) => ({
-      t: Number.isFinite(p.x) ? p.x : p.tr.tX,
-      td: p.tr.tE,
-      pnl: p.pnl,
-      open: p.unreal,
-    })),
-    LAB_IRAN_OFFSET_MS,
-    acct.capital,
-  );
-  const fwdByDay = new Map<string, number>();
-  for (const r of fwdPositions) {
-    const k = iranDay(r.trade.tE);
-    fwdByDay.set(k, (fwdByDay.get(k) ?? 0) + 1);
-  }
-  const days: LabDay[] = spread.days.map((d) => {
-    const day = new Date(d.local).toISOString().slice(0, 10);
-    return {
-      day,
-      positions: d.n,
-      forward: fwdByDay.get(day) ?? 0,
-      open: d.open,
-      pnlUsdt: d.pnl,
-      pct: d.pct,
-    };
-  });
+  const daysOf = (only: Phase | null): LabDay[] => {
+    const list = acct.positions.filter((p) => only === null || phaseById.get(p.tr.id) === only);
+    const spread = Opt.spread(
+      list.map((p) => ({
+        t: Number.isFinite(p.x) ? p.x : p.tr.tX,
+        td: p.tr.tE,
+        pnl: p.pnl,
+        open: p.unreal,
+      })),
+      LAB_IRAN_OFFSET_MS,
+      acct.capital,
+    );
+    const fwdByDay = new Map<string, number>();
+    for (const p of list)
+      if (phaseById.get(p.tr.id) === 'forward') {
+        const k = iranDay(p.tr.tE);
+        fwdByDay.set(k, (fwdByDay.get(k) ?? 0) + 1);
+      }
+    return spread.days.map((d) => {
+      const day = new Date(d.local).toISOString().slice(0, 10);
+      return {
+        day,
+        positions: d.n,
+        forward: fwdByDay.get(day) ?? 0,
+        open: d.open,
+        pnlUsdt: d.pnl,
+        pct: d.pct,
+      };
+    });
+  };
+  const days = daysOf(null);
 
   return {
     whole,
+    backtest,
     forward,
     curve,
     curveOpenTail: acct.nOpen > 0,
     days,
+    daysByPhase: { backtest: daysOf('backtest'), forward: daysOf('forward') },
     rows,
     eventsChecked: input.events.length + input.unusable.length,
     eventsUsable: input.events.length,
@@ -410,8 +441,8 @@ export function drawdown(
   return { usdt, pct };
 }
 
-/** Display detail of one trade (README § 5.2 open positions): prices of legs, targets, stop, exits. */
-export function tradeDetail(opt: OptApi, s: LabStrategy, t: LabTrade) {
+/** Display detail of one trade (PROMPT § 5.7 open positions): prices of legs, targets, stop, exits. */
+export function tradeDetail(s: LabStrategy, t: LabTrade) {
   const at = (ms: number) => new Date(ms).toISOString();
   const price = (q: number) => priceAt(t.side, t.pE, q);
   const hits = new Map(t.tpHits.map((h) => [h.n, h.t]));
@@ -426,7 +457,7 @@ export function tradeDetail(opt: OptApi, s: LabStrategy, t: LabTrade) {
       reason: l.r,
     })),
     // Sim.simulate numbers the targets in ascending order of distance.
-    targets: [...opt.tpsOf(s.rule, LAB_COSTS.mmrPct)]
+    targets: [...Opt.tpsOf(s.rule, s.assumptions.mmrPct)]
       .sort((a, b) => a.pct - b.pct)
       .map((x, i) => ({
         n: i + 1,
@@ -438,6 +469,17 @@ export function tradeDetail(opt: OptApi, s: LabStrategy, t: LabTrade) {
     stop: t.stop
       ? { kind: t.stop.kind, pct: t.stop.q * 100, price: price(t.stop.q), since: at(t.stop.t) }
       : null,
+    // PROMPT § 5.8 d): where the stop actually was over time; price = entry × (1 + d × q).
+    stopPath: t.stopPath.map((x) => ({
+      at: at(x.t),
+      pct: x.q * 100,
+      price: price(x.q),
+      kind: x.kind,
+    })),
+    tpCount: t.tpCount,
+    tpHits: t.tpHits.map((h) => ({ n: h.n, pct: h.q * 100, price: price(h.q), at: at(h.t) })),
+    rMult: t.rMult,
+    riskPct: t.riskPct,
     liquidationPrice: liq,
     liqDistPct: t.liqDistPct,
     timeExitAt: at(t.tE + s.rule.holdH * HOUR_MS),

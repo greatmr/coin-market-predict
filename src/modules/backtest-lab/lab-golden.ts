@@ -1,5 +1,5 @@
 /**
- * README § 6.2 golden check: the engine's trades for the snapshot's events against the Lab's
+ * PROMPT § 7.2 golden check: the engine's trades for the snapshot's events against the Lab's
  * golden_trades_*.csv, row by row (event id, entry time and price, exit time, reason, return on
  * margin to 4 decimals), and its totals against golden_summary.json. Pure.
  */

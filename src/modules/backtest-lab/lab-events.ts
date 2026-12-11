@@ -1,10 +1,10 @@
 import { FUTURES_QUOTE_RULES_VERSION } from '../lbank-observation/futures-quote-rules.js';
 
-import type { LabEvent, LabPath } from './engine.js';
+import type { PricePath, PricePoint, SimEvent } from './engine/sim.js';
 import { MINUTE_MS } from './lab.constants.js';
 
 /**
- * Lab events from the stored LBank observation (README § 4.2), the same data the Research API path
+ * Lab events from the stored LBank observation (PROMPT § 3), the same data the Research API path
  * serves (price-path.service.ts): the Futures ENTRY reference of the observed-quote rule and the
  * contract's MARKET 1-minute candles of the window's whole minutes up to the candle read-through.
  * Futures only: no Spot value, no CMC price, no detection or crawl time is ever read.
@@ -33,7 +33,7 @@ export interface LabObsRow {
   syncUntilMs: number | null;
 }
 
-/** Why an observation is not a usable Lab event (README § 4.1: counted by reason). */
+/** Why an observation is not a usable Lab event (PROMPT § 3: counted by reason). */
 export const LAB_EVENT_SKIPS = [
   'NO_WINDOW',
   'NO_FUTURES_ROW',
@@ -106,6 +106,18 @@ export function planEvent(
   };
 }
 
+/** An engine event as this worker builds it (PROMPT § 3): Futures only, so Spot is always null. */
+export interface LabEvent extends SimEvent {
+  atSignal: { points: number | null };
+  fut: {
+    ref: PricePoint | null;
+    status: string;
+    candles: PricePath | null;
+    quotes: null;
+  } | null;
+  spot: null;
+}
+
 /** A stored candle minute (prices as stored text). */
 export interface LabBar {
   ms: number;
@@ -116,16 +128,16 @@ export interface LabBar {
 }
 
 export interface LabCandles {
-  path: LabPath | null;
+  path: PricePath | null;
   /** Minutes of [first, until) with no stored candle at all (not read or never served). */
   missing: number[];
 }
 
 /**
  * The engine's candles of [firstMs, untilMs): one per minute that really traded, at its minute START,
- * ascending (README § 4.2). As the Lab's adapter (api.js `toEvent`) builds them, but by minute: a
- * candle's open is the previous traded minute's close (its own close for the first), and its high /
- * low include that open and the close. No candle is invented for a minute without trades or without
+ * ascending (PROMPT § 3 "Candle rules"). A candle's open is the previous traded minute's close (its
+ * own close for the first; the stored bar's open is LBank's carried open), and its high / low include
+ * that open and the close. No candle is invented for a minute without trades or without
  * data, and nothing is filled from Spot.
  */
 export function buildCandles(
@@ -162,7 +174,7 @@ export function buildCandles(
     c.push(c1);
     prev = c1;
   }
-  const path: LabPath | null = t.length
+  const path: PricePath | null = t.length
     ? {
         n: t.length,
         dur: MINUTE_MS,
@@ -176,8 +188,8 @@ export function buildCandles(
   return { path, missing };
 }
 
-/** The engine event of one plan and its candles (README § 4.2). */
-export function toLabEvent(plan: LabEventPlan, candles: LabPath | null): LabEvent {
+/** The engine event of one plan and its candles (PROMPT § 3). */
+export function toLabEvent(plan: LabEventPlan, candles: PricePath | null): LabEvent {
   const r = plan.row;
   const points = r.points === null ? NaN : Number(r.points);
   return {
@@ -193,13 +205,13 @@ export function toLabEvent(plan: LabEventPlan, candles: LabPath | null): LabEven
   };
 }
 
-/** Engine order (README § 4.3): by start, then by id. */
+/** Engine order (PROMPT § 4): by start, then by id. */
 export function byStartThenId(a: { start: number; id: string }, b: { start: number; id: string }) {
   return a.start - b.start || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
 /**
- * The longest run of whole minutes in [fromMs, toMs) without an engine candle (README § 4.4 "data
+ * The longest run of whole minutes in [fromMs, toMs) without an engine candle (PROMPT § 4 "data
  * gap"), and how many of them had no stored candle at all.
  */
 export function longestHole(

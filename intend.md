@@ -94,6 +94,19 @@ observation. Later the same day the Lab added a fifth strategy, **E** (long, 2 s
 10 Dec 2026 15:38 UTC; it failed their hidden-block test and is there only to compare with A on new
 signals). It runs the same way, from 27 Nov, and is also NOT RELIABLE.
 
+Changed 2026-12-11 (the Lab's second handoff, `docs/backtest-lab/PROMPT_EN.txt`; ADR-0022
+addendum): the tab is now native, with no embedded page: a Backtest view and a Forward view with the
+same features, and a chart for every trade (its candles, levels, moving stop and hit targets). The
+Lab's strategies are stored read-only in this database and read from there; E's hash is corrected
+and all five verify. No rule, result or signal changes.
+
+Changed 2026-12-11, later (ADR-0022 second addendum): the Lab is part of this app's own flow, since
+its events, signals and Futures data are all here. Its engine is ported to TypeScript line for line
+(checked equal to theirs, and their golden check passes with it), its five strategies are code that
+seeds the read-only strategy table, its tables are `backtest_strategy`, `backtest_account` and
+`backtest_trade`, and the separate vendored folder is gone. Their golden files stay files, as the test
+answer key of the engine, not a table. No rule, result or signal changes.
+
 Changed 2026-11-24 (`docs/adr/0008-storage-scope.md`, D4): the Eligible, Needs review and Excluded
 pages and exports are gone. Every coin is still screened each hour and kept in the coin registry,
 but only what the strategy found (the Review Queue) is stored per coin; everything else is counted

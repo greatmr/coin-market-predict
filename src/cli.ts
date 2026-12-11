@@ -123,12 +123,12 @@ const HELP = `Coins Predicts CLI — Two-Tier VMC strategy (docs/strategy-two-ti
                                account (whole and since its freeze), last run, data-through
   lab:run                      One forward run now under its lease, every event simulated again
                                from scratch (the scheduled runs reuse closed trades' results)
-  lab:golden [--before ISO] [--stored-by ISO] [--ids FILE] [--golden DIR] [--partial] [--lab-adapter] [--json]
-                               README § 6.2: the snapshot's events from the candle minutes before
+  lab:golden [--before ISO] [--stored-by ISO] [--ids FILE] [--golden DIR] [--partial] [--json]
+                               PROMPT § 7.2: the snapshot's events from the candle minutes before
                                --before (default 2026-12-10T08:34Z) stored by --stored-by (08:40Z),
-                               every rule at once (A, B, C, S, E), row by row and totals; --partial
-                               on an older copy of the data; --lab-adapter builds events with the
-                               Lab's api.js
+                               every rule at once (A, B, C, S, E), row by row and totals, against the
+                               Lab's golden files (test/fixtures/backtest-lab/golden of a checkout, or
+                               --golden DIR); --partial on an older copy of the data
   observation:update           Run the observation job now (evidence, LBank candles, results)
   observation:cadence [--from ISO] [--to ISO] [--at ISO] [--json]
                                Read-only: Spot runs (minute cycles, sweeps) and Futures polls in a
@@ -593,7 +593,6 @@ async function main() {
           idsFile: arg('--ids'),
           goldenDir: arg('--golden'),
           partial: process.argv.includes('--partial'),
-          labAdapter: process.argv.includes('--lab-adapter'),
         });
         out(process.argv.includes('--json') ? r : goldenText(r));
         if (!r.passed) process.exitCode = 1;

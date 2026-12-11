@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import type { DataSource } from 'typeorm';
 
 import { redact } from '../../common/security/redact.js';
+import { fixtureUrl } from '../../common/testing/fixtures.js';
 import { type Clock, systemClock } from '../../common/utils/time.js';
 
 import { APP_CONFIG, type AppConfig } from '../../config/index.js';
@@ -23,16 +24,12 @@ import { APP_CONFIG, type AppConfig } from '../../config/index.js';
 import { CANDLE_PRICE_TYPE } from '../lbank-observation/futures-candle.js';
 import { LeaseService } from '../pipeline/lease.service.js';
 
-import {
-  type LabEngine,
-  type LabEvent,
-  type LabStrategy,
-  type SimTrade,
-  loadLabEngine,
-  requireLabAdapter,
-} from './engine.js';
+import * as Opt from './engine/opt.js';
+import type { SimTrade } from './engine/sim.js';
+import { type LabEngine, type LabStrategy, loadLabEngine } from './lab-engine.js';
 import {
   type LabBar,
+  type LabEvent,
   type LabEventPlan,
   type LabEventSkip,
   type LabObsRow,
@@ -60,13 +57,14 @@ import {
   parseGoldenCsv,
   totalsMatch,
 } from './lab-golden.js';
+import { LabStrategyStore } from './lab-store.service.js';
 import {
   HOUR_MS,
-  LAB_COSTS,
-  LAB_DIR,
   LAB_FIRST_SIGNAL_AT,
   LAB_FORWARD_VERSION,
-  LAB_GOLDEN_SUMMARY_FILES,
+  LAB_GOLDEN_FIXTURES,
+  LAB_GOLDEN_SHA256,
+  type LabGoldenFile,
   MINUTE_MS,
 } from './lab.constants.js';
 
@@ -137,14 +135,13 @@ export interface LabGoldenStrategy {
   hash: string;
   comparison: GoldenComparison;
   totals: { mine: GoldenTotals; golden: GoldenTotals | null; problems: string[] };
-  /** The worker's one-event-at-a-time evaluation gave exactly the same trades as README § 4.3. */
+  /** The worker's one-event-at-a-time evaluation gave exactly the same trades as PROMPT § 4. */
   perEventEqual: boolean;
 }
 
 export interface LabGoldenReport {
   at: string;
   storedBy: string;
-  mode: 'aligned' | 'lab-adapter';
   partial: boolean;
   ids: number;
   found: number;
@@ -157,7 +154,7 @@ export interface LabGoldenReport {
 }
 
 /**
- * Backtest Lab forward paper test worker (README § 4, docs/backtest-lab.md). PAPER ONLY: it places no
+ * Backtest Lab forward paper test worker (PROMPT § 4, docs/backtest-lab.md). PAPER ONLY: it places no
  * order, holds no exchange key and has no connection to the trade-bot. Every LAB_FORWARD_CRON it reads
  * the observations' Futures inputs; when they changed it recomputes every strategy from scratch
  * (every event, the continuous 1000 USDT account) and replaces a strategy's stored result in one
@@ -184,6 +181,7 @@ export class LabForwardService
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
     private readonly registry: SchedulerRegistry,
     private readonly leases: LeaseService,
+    private readonly labStore: LabStrategyStore,
   ) {}
 
   onApplicationBootstrap() {
@@ -251,7 +249,7 @@ export class LabForwardService
 
   private async run(opts: { full?: boolean }): Promise<LabRunReport> {
     const t0 = Date.now();
-    const engine = loadLabEngine();
+    const engine = await this.labStore.engine();
     const now = this.clock.now();
     const rows = await this.readRows({});
     const inputSig = sha256(JSON.stringify([LAB_FORWARD_VERSION, engine.fingerprint, rows]));
@@ -401,7 +399,7 @@ export class LabForwardService
     );
   }
 
-  /** Every strategy's result from the rows (README § 4.3–4.4), without writing anything. */
+  /** Every strategy's result from the rows (PROMPT § 4), without writing anything. */
   async compute(
     engine: LabEngine,
     rows: readonly LabObsRow[],
@@ -414,7 +412,7 @@ export class LabForwardService
     fullReads: number;
     memoMismatches: number;
   }> {
-    const { opt, strategies } = engine;
+    const { strategies } = engine;
     const nowMs = now.getTime();
     const plans: LabEventPlan[] = [];
     const unusable: Array<{ reason: LabEventSkip; startUs: string | null }> = [];
@@ -424,8 +422,8 @@ export class LabForwardService
       else plans.push(p.plan);
     }
     plans.sort((a, b) => byStartThenId(evKey(a), evKey(b)));
-    // README § 4.3 passes the prior counts; none of the rules selects on them (checked at load).
-    const prior = opt.priorCounts(plans.map((p) => evKey(p) as unknown as LabEvent));
+    // PROMPT § 4 passes the prior counts; none of the rules selects on them (checked at load).
+    const prior = Opt.priorCounts(plans.map(evKey));
     const horizon = this.horizonMs(engine);
     const fps = plans.map(fingerprint);
     const outcomes: Array<Array<LabOutcome | null>> = strategies.map(() => plans.map(() => null));
@@ -464,7 +462,7 @@ export class LabForwardService
       const path = c.path;
       strategies.forEach((s, si) => {
         if (only ? !only.has(si) : outcomes[si]![i] !== null) return;
-        const res = opt.evaluate(s.rule, [ev], { prior }, LAB_COSTS, { futSrc: 'candles' }, 0);
+        const res = Opt.evaluate(s.rule, [ev], { prior }, s.assumptions, { futSrc: 'candles' }, 0);
         simulated++;
         const o = outcomeOf(res, (t) => tradeGap(t, path.t, c.missing, p.untilMs));
         const final = isFinal(o, p, truncated);
@@ -527,7 +525,7 @@ export class LabForwardService
     for (const i of usable) dataThroughMs = Math.max(dataThroughMs ?? 0, plans[i]!.untilMs);
 
     const items = strategies.map((s, si) => {
-      const result = assembleStrategy(opt, {
+      const result = assembleStrategy({
         strategy: s,
         events: usable.map((i) => {
           const o = outcomes[si]![i];
@@ -555,15 +553,17 @@ export class LabForwardService
   ): ComputedStrategy {
     const view = {
       whole: result.whole,
+      backtest: result.backtest,
       forward: result.forward,
       curve: result.curve,
       curveOpenTail: result.curveOpenTail,
       days: result.days,
+      daysByPhase: result.daysByPhase,
       eventsChecked: result.eventsChecked,
       eventsUsable: result.eventsUsable,
       dataThrough: dataThroughMs === null ? null : iso(dataThroughMs),
     };
-    const trades = result.rows.map((r) => storedTrade(engine, s, r));
+    const trades = result.rows.map((r) => storedTrade(s, r));
     const resultSig = sha256(
       JSON.stringify([LAB_FORWARD_VERSION, engine.fingerprint, s.hash, view, trades]),
     );
@@ -582,7 +582,7 @@ export class LabForwardService
 
   private async storedSigs(engine: LabEngine): Promise<Map<string, string>> {
     const rows = (await this.db.query(
-      `SELECT strategy, rules_hash, result_sig FROM lab_forward_strategy
+      `SELECT strategy, rules_hash, result_sig FROM backtest_account
         WHERE (strategy, rules_hash) IN (SELECT * FROM unnest($1::text[], $2::text[]))`,
       [engine.strategies.map((s) => s.key), engine.strategies.map((s) => s.hash)],
     )) as Array<{ strategy: string; rules_hash: string; result_sig: string }>;
@@ -591,21 +591,21 @@ export class LabForwardService
 
   private async touch(engine: LabEngine, now: Date) {
     await this.db.query(
-      `UPDATE lab_forward_strategy SET checked_at = $3
+      `UPDATE backtest_account SET checked_at = $3
         WHERE (strategy, rules_hash) IN (SELECT * FROM unnest($1::text[], $2::text[]))`,
       [engine.strategies.map((s) => s.key), engine.strategies.map((s) => s.hash), now],
     );
     this.lastTouchAt = now.getTime();
   }
 
-  /** Replaces each strategy's stored result, all in one transaction (README § 4.4). */
+  /** Replaces each strategy's stored result, all in one transaction (PROMPT § 4). */
   async store(items: readonly ComputedStrategy[], now: Date): Promise<void> {
     await this.db.transaction(async (m) => {
       for (const x of items) {
         const s = x.strategy;
         const w = x.result.whole;
         await m.query(
-          `INSERT INTO lab_forward_strategy
+          `INSERT INTO backtest_account
              (strategy, rules_hash, name, frozen_at, forward_version, engine_sha256, result_sig,
               equity_usdt, net_usdt, open_positions, skips, view, events_checked, events_usable,
               data_through, computed_at, checked_at)
@@ -629,7 +629,11 @@ export class LabForwardService
             w.equityUsdt,
             w.netUsdt,
             w.open,
-            JSON.stringify({ whole: w.skips, forward: x.result.forward.skips }),
+            JSON.stringify({
+              whole: w.skips,
+              backtest: x.result.backtest.skips,
+              forward: x.result.forward.skips,
+            }),
             JSON.stringify(x.view),
             x.result.eventsChecked,
             x.result.eventsUsable,
@@ -637,7 +641,7 @@ export class LabForwardService
             now,
           ],
         );
-        await m.query(`DELETE FROM lab_forward_trade WHERE strategy = $1 AND rules_hash = $2`, [
+        await m.query(`DELETE FROM backtest_trade WHERE strategy = $1 AND rules_hash = $2`, [
           s.key,
           s.hash,
         ]);
@@ -648,11 +652,11 @@ export class LabForwardService
     this.lastTouchAt = now.getTime();
   }
 
-  // ── Golden check (README § 6.2) ─────────────────────────────────────────────────────────
+  // ── Golden check (PROMPT § 7.2) ─────────────────────────────────────────────────────────
 
   /**
    * Builds the snapshot's events from the minutes before `at` that were stored by `storedBy` (and the
-   * references stored by then), runs README § 4.3 over all of them at once and compares with the
+   * references stored by then), runs PROMPT § 4 over all of them at once and compares with the
    * golden files. `partial`: an older copy of the data; only trades that had closed before its
    * candles end are compared.
    */
@@ -661,13 +665,14 @@ export class LabForwardService
     storedBy?: Date;
     idsFile?: string;
     goldenDir?: string;
-    labAdapter?: boolean;
     partial?: boolean;
   }): Promise<LabGoldenReport> {
-    const engine = loadLabEngine();
-    const { opt, strategies } = engine;
-    const goldenDir = o.goldenDir ?? join(LAB_DIR, 'golden');
-    const ids = readFileSync(o.idsFile ?? join(goldenDir, 'snapshot_event_ids.txt'), 'utf8')
+    const engine = await this.labStore.engine();
+    const { strategies } = engine;
+    // PROMPT § 1.3: the answer key as delivered (test fixtures of a checkout, or a folder).
+    const golden = (f: LabGoldenFile) => readGolden(f, o.goldenDir);
+    const idsText = o.idsFile ? readFileSync(o.idsFile, 'utf8') : golden('snapshot_event_ids.txt');
+    const ids = idsText
       .split(/\r?\n/)
       .map((x) => x.trim())
       .filter(Boolean);
@@ -681,7 +686,6 @@ export class LabForwardService
       if ('skip' in p) unusable[p.skip] = (unusable[p.skip] ?? 0) + 1;
       else plans.push(p.plan);
     }
-    const adapter = o.labAdapter ? requireLabAdapter() : null;
     const horizon = this.horizonMs(engine);
     const built = new Map<string, { ev: LabEvent; truncated: boolean }>();
     const build = async (list: LabEventPlan[], whole: boolean) => {
@@ -695,15 +699,13 @@ export class LabForwardService
           storedBy,
         );
         chunk.forEach((p, j) => {
-          const ev = adapter
-            ? adapterEvent(adapter, p, bars[j]!, to(p))
-            : toLabEvent(p, buildCandles(bars[j]!, p.firstMs, to(p)).path);
+          const ev = toLabEvent(p, buildCandles(bars[j]!, p.firstMs, to(p)).path);
           built.set(p.row.id, { ev, truncated: to(p) < p.untilMs });
         });
       }
     };
     await build(plans, false);
-    // README § 6.2: all the snapshot's events (one without candles is the engine's NO_FUTURES_PATH).
+    // PROMPT § 7.2: all the snapshot's events (one without candles is the engine's NO_FUTURES_PATH).
     const events = () => [...built.values()].map((b) => b.ev).sort(byStartThenId);
     const run = () =>
       strategies.map((s) => {
@@ -711,11 +713,11 @@ export class LabForwardService
         return {
           s,
           list,
-          res: opt.evaluate(
+          res: Opt.evaluate(
             s.rule,
             list,
-            { prior: opt.priorCounts(list) },
-            LAB_COSTS,
+            { prior: Opt.priorCounts(list) },
+            s.assumptions,
             { futSrc: 'candles' },
             0,
           ),
@@ -726,12 +728,19 @@ export class LabForwardService
       const extend = new Set<string>();
       for (const { s, list, res } of run()) {
         const traded = new Set(res.trades.map((t) => t.id));
-        const prior = opt.priorCounts(list);
+        const prior = Opt.priorCounts(list);
         for (const t of res.trades)
           if (t.status === 'OPEN' && built.get(t.id)?.truncated) extend.add(t.id);
         for (const ev of list) {
           if (traded.has(ev.id) || !built.get(ev.id)?.truncated || !ev.fut?.candles) continue;
-          const one = opt.evaluate(s.rule, [ev], { prior }, LAB_COSTS, { futSrc: 'candles' }, 0);
+          const one = Opt.evaluate(
+            s.rule,
+            [ev],
+            { prior },
+            s.assumptions,
+            { futSrc: 'candles' },
+            0,
+          );
           if (
             Object.keys(one.skips).some((k) => k === 'NO_DATA_AT_ENTRY' || k === 'NO_FUTURES_PATH')
           )
@@ -757,27 +766,20 @@ export class LabForwardService
       coverEnd = Math.max(coverEnd, c.t[c.n - 1]! + MINUTE_MS);
       through = Math.max(through, c.t[c.n - 1]!);
     }
-    // The main handoff's totals and the E add-on's (same format, same snapshot).
-    const summary: { strategies: Record<string, GoldenTotals> } = { strategies: {} };
-    for (const f of LAB_GOLDEN_SUMMARY_FILES) {
-      const part = JSON.parse(readFileSync(join(goldenDir, f), 'utf8')) as {
-        strategies: Record<string, GoldenTotals>;
-      };
-      for (const [k, v] of Object.entries(part.strategies)) {
-        if (summary.strategies[k]) throw new Error(`Golden totals of ${k} are in two files`);
-        summary.strategies[k] = v;
-      }
-    }
+    const summary = JSON.parse(golden('golden_summary.json')) as {
+      strategies: Record<string, GoldenTotals>;
+    };
+    const csv = new Map<string, string>();
+    for (const { s } of final)
+      csv.set(s.key, golden(`golden_trades_${s.key}.csv` as LabGoldenFile));
     const out: LabGoldenStrategy[] = final.map(({ s, list: evs, res }) => {
-      const golden = parseGoldenCsv(
-        readFileSync(join(goldenDir, `golden_trades_${s.key}.csv`), 'utf8'),
-      );
+      const goldenRows = parseGoldenCsv(csv.get(s.key)!);
       const comparison = compareGolden(
-        golden,
+        goldenRows,
         res.trades,
         o.partial ? { exitBeforeMs: coverEnd } : {},
       );
-      const acct = opt.account(opt.packTrades(res.trades), {
+      const acct = Opt.account(Opt.packTrades(res.trades), {
         capital: 1000,
         marginAmt: s.rule.margin,
         maxOpen: s.rule.maxOpen,
@@ -788,10 +790,11 @@ export class LabForwardService
         netUsdt: acct.netPnl,
       };
       const want = summary.strategies[s.key] ?? null;
-      // The worker evaluates one event at a time: it must give exactly README § 4.3's trades.
-      const prior = opt.priorCounts(evs);
+      // The worker evaluates one event at a time: it must give exactly PROMPT § 4's trades.
+      const prior = Opt.priorCounts(evs);
       const perEvent: SimTrade[] = evs.flatMap(
-        (ev) => opt.evaluate(s.rule, [ev], { prior }, LAB_COSTS, { futSrc: 'candles' }, 0).trades,
+        (ev) =>
+          Opt.evaluate(s.rule, [ev], { prior }, s.assumptions, { futSrc: 'candles' }, 0).trades,
       );
       const key6 = (t: SimTrade) =>
         [t.id, t.tE, t.pE, t.tX, t.reason, t.retPct, t.status].join('|');
@@ -821,7 +824,6 @@ export class LabForwardService
     return {
       at: o.at.toISOString(),
       storedBy: storedBy.toISOString(),
-      mode: adapter ? 'lab-adapter' : 'aligned',
       partial: !!o.partial,
       ids: ids.length,
       found: rows.length,
@@ -872,8 +874,8 @@ function isFinal(o: LabOutcome, p: LabEventPlan, truncated: boolean): boolean {
   return !truncated && p.untilMs >= floorMin(p.endMs);
 }
 
-/** One trade row as stored (README § 4.4). */
-function storedTrade(engine: LabEngine, s: LabStrategy, r: LabTradeRow): Record<string, unknown> {
+/** One trade row as stored (PROMPT § 4). */
+function storedTrade(s: LabStrategy, r: LabTradeRow): Record<string, unknown> {
   const t = r.trade;
   const closed = t.status !== 'OPEN';
   const x = exitOf(t);
@@ -904,12 +906,31 @@ function storedTrade(engine: LabEngine, s: LabStrategy, r: LabTradeRow): Record<
     result_usdt: r.resultUsdt,
     gap_minutes: t.gap.minutes,
     missing_minutes: t.gap.missing,
-    detail: tradeDetail(engine.opt, s, t),
+    detail: tradeDetail(s, t),
   };
 }
 
+/**
+ * A golden file (PROMPT § 1.3) byte for byte as delivered, checked against its pin: from `dir`, else
+ * from the repository's test fixtures (a checkout; the server image carries no golden files).
+ */
+function readGolden(file: LabGoldenFile, dir?: string): string {
+  let body: Buffer;
+  try {
+    body = readFileSync(dir ? join(dir, file) : fixtureUrl(`${LAB_GOLDEN_FIXTURES}/${file}`));
+  } catch {
+    throw new Error(
+      `Backtest Lab golden file ${file} not found in ${dir ?? `test/fixtures/${LAB_GOLDEN_FIXTURES}`} (run the check from a checkout, or pass --golden DIR)`,
+    );
+  }
+  const got = createHash('sha256').update(body).digest('hex');
+  if (got !== LAB_GOLDEN_SHA256[file])
+    throw new Error(`Backtest Lab golden file ${file}: SHA-256 ${got} is not the pinned one`);
+  return body.toString('utf8');
+}
+
 const INSERT_TRADES = `
-  INSERT INTO lab_forward_trade
+  INSERT INTO backtest_trade
     (strategy, rules_hash, observation_id, symbol, cmc_id, stars, side, phase, event_start, entry_at,
      entry_price, exit_at, exit_price, mark_at, mark_price, reason, status, ret_pct, worst_case,
      liquidated, taken, skip_reason, margin_usdt, result_usdt, gap_minutes, missing_minutes, detail)
@@ -924,62 +945,11 @@ const INSERT_TRADES = `
       taken boolean, skip_reason text, margin_usdt double precision, result_usdt double precision,
       gap_minutes integer, missing_minutes integer, detail jsonb)`;
 
-/**
- * The Lab's own adapter on the Research API's candle columns (golden check `--lab-adapter`): shows
- * whether a difference comes from how api.js `toEvent` reads minutes after one with no candle.
- */
-function adapterEvent(
-  adapter: { toEvent(row: Record<string, unknown>, path: Record<string, unknown>): LabEvent },
-  p: LabEventPlan,
-  bars: readonly LabBar[],
-  toMs: number,
-): LabEvent {
-  const at = new Map(bars.map((b) => [b.ms, b]));
-  const cols = {
-    m0: iso(p.firstMs),
-    kinds: '',
-    highs: [] as string[],
-    lows: [] as string[],
-    closes: [] as string[],
-  };
-  for (let m = p.firstMs; m < toMs; m += MINUTE_MS) {
-    const b = at.get(m);
-    if (!b) {
-      cols.kinds += 'M';
-      continue;
-    }
-    cols.kinds += b.traded ? 'T' : 'Z';
-    cols.highs.push(b.h);
-    cols.lows.push(b.l);
-    cols.closes.push(b.c);
-  }
-  const r = p.row;
-  return adapter.toEvent(
-    {
-      id: r.id,
-      symbol: r.symbol,
-      cmcId: Number(r.cmcId),
-      stars: r.stars,
-      points: r.points === null ? null : Number(r.points),
-      window: { start: iso(p.startMs), end: iso(p.endMs) },
-      futuresSampled: { contract: p.contract, status: r.fStatus },
-    },
-    {
-      futures: {
-        candles: cols,
-        reference: { price: String(p.ref.p), at: iso(p.ref.t) },
-        points: null,
-        status: r.fStatus,
-      },
-    },
-  );
-}
-
 /** The golden check as the CLI prints it: per strategy, then the differing event ids. */
 export function goldenText(r: LabGoldenReport): string {
   const L: string[] = [];
   L.push(
-    `Backtest Lab golden check (README § 6.2), ${r.mode} events, minutes before ${r.at}, stored by ${r.storedBy}${r.partial ? ', PARTIAL (older data copy)' : ''}`,
+    `Backtest Lab golden check (PROMPT § 7.2), minutes before ${r.at}, stored by ${r.storedBy}${r.partial ? ', PARTIAL (older data copy)' : ''}`,
   );
   L.push(
     `events: ${r.ids} ids, ${r.found} found, ${r.usable} with Futures candles; not usable: ${JSON.stringify(r.unusable)}`,
@@ -1000,7 +970,7 @@ export function goldenText(r: LabGoldenReport): string {
         (t.problems.length ? `  ✗ ${t.problems.join('; ')}` : r.partial ? '' : '  ✓'),
     );
     L.push(
-      `   one-event-at-a-time evaluation equals README § 4.3: ${s.perEventEqual ? 'yes' : 'NO'}`,
+      `   one-event-at-a-time evaluation equals PROMPT § 4: ${s.perEventEqual ? 'yes' : 'NO'}`,
     );
     for (const d of c.differ)
       L.push(

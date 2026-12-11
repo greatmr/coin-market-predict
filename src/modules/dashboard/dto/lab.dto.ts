@@ -1,9 +1,9 @@
 import { z } from 'zod';
 
-import { LAB_PANEL_FILES } from '../../backtest-lab/lab.constants.js';
+import { LAB_STRATEGY_KEYS } from '../../backtest-lab/lab.constants.js';
 
 /**
- * `GET /api/lab/forward` (docs/backtest-lab.md § 5): `unless` = the `sig` the tab already holds;
+ * `GET /api/lab/forward` (docs/backtest-lab.md § 6): `unless` = the `sig` the tab already holds;
  * while it still matches only `{ unchanged: true, … }` (times and live quotes) returns.
  */
 export const LabForwardQuerySchema = z.object({
@@ -14,5 +14,9 @@ export const LabForwardQuerySchema = z.object({
 });
 export type LabForwardQueryDto = z.infer<typeof LabForwardQuerySchema>;
 
-/** `GET /api/lab/backtest/:file`: one of the Lab's panel files, nothing else of its folder. */
-export const LabPanelFileSchema = z.enum(LAB_PANEL_FILES);
+/** `GET /api/lab/trades/:strategy/:eventId/chart`: one rule trade of one strategy. */
+export const LabTradeParamsSchema = z.object({
+  strategy: z.enum(LAB_STRATEGY_KEYS),
+  eventId: z.string().uuid(),
+});
+export type LabTradeParamsDto = z.infer<typeof LabTradeParamsSchema>;

@@ -355,24 +355,26 @@ export const GUIDES: Record<GuideKey, Guide> = {
   lab: {
     title: 'How the Backtest Lab works',
     intro:
-      'The Lab team’s five frozen strategies (A, B, C, S and E), run as PAPER accounts on LBank Futures 1-minute candles: their saved backtests, and the same rules on every signal since 27 Nov 2026. Paper only: no order is placed, nothing is confirmed, nothing here is advice. All five are NOT RELIABLE yet.',
+      'The Lab team’s five frozen strategies (A, B, C, S and E), run as PAPER accounts on LBank Futures 1-minute candles on every signal since 27 Nov 2026. Paper only: no order is placed, nothing is confirmed, nothing here is advice. All five are NOT RELIABLE yet.',
     sections: [
       {
-        h: 'Forward test',
+        h: 'Backtest and Forward',
         items: [
           'One paper account of 1,000 USDT per strategy from the first usable signal (27 Nov 2026), never reset. Margin is locked while a position is open; a signal is skipped when the coin already has an open position, when the strategy’s maximum of open positions is reached, or when free margin is too low.',
-          'Each strategy’s rule is frozen with a hash and a time. Signals that started at or before that time are tagged “backtest”, later ones “forward”. The cards show the whole account and, under it, the forward phase alone (“since freeze”), starting from the account’s realized equity at the freeze.',
-          'The worker runs the Lab’s own engine (unchanged) over every usable signal from scratch and stores the result in one step. A signal is usable when it has LBank Futures 1-minute candles and a Futures reference price (the first valid price requested at or after the observation start). Spot prices are never used.',
+          'Each strategy’s rule is frozen with a hash (shown as “verified” when it matches the Lab’s frozen file) and a time. Signals that started at or before that time are tagged “backtest”, later ones “forward”. The switch at the top shows one or the other; both views have the same cards, comparison, open positions, equity curve, profit by day and trades.',
+          'Backtest view: the backtest phase alone, from 1,000 USDT to the freeze; the equity curve ends at the freeze. Forward view: the whole account and, under it, the forward phase alone (“since freeze”), starting from the account’s realized equity at the freeze.',
+          'The worker runs the Lab’s own engine (ported to TypeScript line for line, and checked trade by trade against the Lab’s reference results) over every usable signal from scratch and stores the result in one step. A signal is usable when it has LBank Futures 1-minute candles and a Futures reference price (the first valid price requested at or after the observation start). Spot prices are never used.',
           'Stops, targets and exits are decided only on closed 1-minute candles. When a minute touches both the stop and a target, the stop is counted (worst case, flagged). Entry “1 min after start” is the open of the first candle starting at or after start + 1 min; B enters at the reference price.',
           'Results update when new candles are stored: about every 5 minutes for the first 6 hours of a signal, every 15 minutes after that. Late data is filled in by the next run, so older results can change slightly.',
-          'Open positions show the last closed candle the engine used, the stop now, which targets filled and the time left to the time exit. The latest Futures price between candles is for viewing only. A trade with more than 30 minutes without candles is marked “data gap”.',
+          'Open positions show the last closed candle the engine used, the stop now and what set it, “Targets hit: n of m” with their times, and the time left to the time exit. The latest Futures price between candles is for viewing only. A trade with more than 30 minutes without candles is marked “data gap”.',
           'Times are Iran time (UTC+3:30); profit by day groups trades by the Iran date of their entry.',
         ],
       },
       {
-        h: 'Backtest results',
+        h: 'Trade chart',
         items: [
-          'The Lab’s own page with its saved results, exactly as delivered (checked by hash), inside this tab. Its optional Data section can read this server’s research API.',
+          'Click any trade row (or a day, then a trade) to open its chart under it: the minute closes (at each minute’s end) with a light high-low band, the entry, the starting stop (dashed red), each target (dashed green, solid with ✓ and a dot when hit), liquidation, and the stop over time (orange).',
+          'Wheel to zoom, drag to move, double-click (or Trade view) to return; Whole window shows the full 168 h; Levels in scale keeps every level in view. A skipped trade’s chart shows what the rule would have done.',
         ],
       },
       {

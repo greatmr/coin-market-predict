@@ -1,30 +1,32 @@
 {
   "snapshot": "2026-12-10T08:34Z",
-  "note": "All signals of the snapshot, rule applied as frozen; account 1000 USDT with margin locking (Opt.account). Positions taken may be fewer than rule trades because of maxOpen / one position per coin / free margin.",
+  "signalsChecked": 1667,
+  "note": "All signals of the snapshot, each rule applied as frozen; account 1000 USDT with margin locking (Opt.account). Positions taken can be fewer than rule trades because of maxOpen, one position per coin, and free margin.",
   "strategies": {
     "A": {
-      "signalsChecked": 1667,
       "tradesFromRule": 183,
       "positionsTaken": 181,
       "netUsdt": 240.88
     },
     "B": {
-      "signalsChecked": 1667,
       "tradesFromRule": 410,
       "positionsTaken": 401,
       "netUsdt": 107.86
     },
     "C": {
-      "signalsChecked": 1667,
       "tradesFromRule": 183,
       "positionsTaken": 129,
       "netUsdt": 1143.06
     },
     "S": {
-      "signalsChecked": 1667,
       "tradesFromRule": 209,
       "positionsTaken": 126,
       "netUsdt": 785.17
+    },
+    "E": {
+      "tradesFromRule": 366,
+      "positionsTaken": 340,
+      "netUsdt": 275.39
     }
   }
 }
