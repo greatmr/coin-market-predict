@@ -15,6 +15,7 @@ import {
   type Range,
   STOP_EXITS,
   chartBounds,
+  endMarkPlace,
   firstEndingAfter,
   nearestCandle,
   pan,
@@ -444,6 +445,7 @@ function Svg({
   const hits = det.tpHits ?? [];
   const entryX = x(entryMs);
   const endX = x(endMs);
+  const endMark = endMarkPlace(endX, right);
   const hv = hover === null ? null : hover;
   const multiDay = view.b - view.a > 20 * 3_600_000;
 
@@ -530,7 +532,7 @@ function Svg({
         ENTRY
       </text>
       {endPrice !== null && endX >= PAD.l && endX <= right ? (
-        <text className="lab-tc-mark" x={endX + 6} y={y(endPrice) - 6}>
+        <text className="lab-tc-mark" x={endMark.x} y={y(endPrice) - 6} textAnchor={endMark.anchor}>
           {open ? 'LAST' : 'EXIT'}
         </text>
       ) : null}

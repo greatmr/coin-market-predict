@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  END_MARK_ROOM,
   HOUR,
   MINUTE,
   MIN_SPAN,
   chartBounds,
+  endMarkPlace,
   nearestCandle,
   pan,
   priceRange,
@@ -120,5 +122,14 @@ describe('Backtest Lab trade chart helpers (PROMPT § 5.8)', () => {
     expect(new Date(ticks[0]!).toISOString()).toBe('2026-12-10T10:30:00.000Z');
     expect(spreadLabels([100, 104, 300], 15, 10, 200)).toEqual([100, 115, 200]);
     expect(spreadLabels([195, 198], 15, 10, 200)).toEqual([185, 200]);
+  });
+
+  it('writes LAST / EXIT left of its dot near the right edge, clear of the level labels', () => {
+    // Plot from x 76 to 1042 (as in the browser); the level labels start at right + 4.
+    expect(endMarkPlace(500, 1042)).toEqual({ x: 506, anchor: 'start' });
+    expect(endMarkPlace(1042 - END_MARK_ROOM, 1042)).toEqual({ x: 1008, anchor: 'start' });
+    expect(endMarkPlace(1042 - END_MARK_ROOM + 1, 1042)).toEqual({ x: 995, anchor: 'end' });
+    // An open trade's first view ends at its last candle: the LAST dot is at the right edge.
+    expect(endMarkPlace(1042, 1042)).toEqual({ x: 1034, anchor: 'end' });
   });
 });

@@ -206,3 +206,16 @@ export function spreadLabels(
   }
   return out;
 }
+
+/** Room (px) LAST / EXIT takes right of its dot: a 6 px gap and ~28 px of 12 px semibold text. */
+export const END_MARK_ROOM = 40;
+
+/**
+ * Where the LAST / EXIT text goes: right of its dot, or left of it when the dot is near the plot's
+ * right edge, where the level labels are (an open trade's first view ends at its last candle).
+ */
+export const endMarkPlace = (
+  endX: number,
+  right: number,
+): { x: number; anchor: 'start' | 'end' } =>
+  endX > right - END_MARK_ROOM ? { x: endX - 8, anchor: 'end' } : { x: endX + 6, anchor: 'start' };
