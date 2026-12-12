@@ -9,6 +9,7 @@ import { RedactingLogger } from '../src/common/logging/redacting.logger.js';
 import { configureHttpApp } from '../src/http-app.js';
 import { UsersService } from '../src/modules/auth/users.service.js';
 import { BackfillStoreService } from '../src/modules/lbank-backfill/backfill-store.service.js';
+import { BackfillService } from '../src/modules/lbank-backfill/backfill.service.js';
 
 import { resetDb, testConfig } from './utils/helpers.js';
 
@@ -295,6 +296,86 @@ describe('LBank backfill over HTTP (docs/lbank-backfill.md § 7)', () => {
     expect(p.archive.futures).toMatchObject({ days: 1, bars: 6 });
     expect(p.archive.spot.compressedBytes).toBeGreaterThan(0);
     expect(p.storageBytes).toBeGreaterThan(0);
+  });
+
+  it('follows the present: archives only whole synced days, reopens a finished series when behind', async () => {
+    const db = app.get(DataSource);
+    const store = app.get(BackfillStoreService);
+    const pair = 'flw_usdt';
+    const put = async (t: string) =>
+      db.query(
+        `INSERT INTO lbank_bf_spot_candle (pair_symbol, open_time, open, high, low, close, volume, fetched_at)
+         VALUES ($1, $2, 1, 1.5, 0.5, 1, 5, now())`,
+        [pair, t],
+      );
+    for (const t of ['2026-12-20T23:58:00Z', '2026-12-20T23:59:00Z', '2026-12-21T00:00:00Z'])
+      await put(t);
+    const far = Date.now() + 60_000;
+    // Synced through 21 Dec 00:01: only 20 Dec is a whole day; 21 Dec stays raw.
+    expect(
+      await store.archiveSeries('spot', pair, far, new Date(), Date.parse('2026-12-21T00:01:00Z')),
+    ).toMatchObject({ days: 1, deleted: 2, mismatched: [] });
+    // A late row of an already archived day is never re-archived (archives are immutable): it stays
+    // raw, and readers merge both.
+    await put('2026-12-20T23:57:00Z');
+    expect(
+      await store.archiveSeries('spot', pair, far, new Date(), Date.parse('2026-12-22T00:00:00Z')),
+    ).toMatchObject({ days: 1, deleted: 1, mismatched: [] });
+    const bars = await store.spotBars(
+      pair,
+      Date.parse('2026-12-20T00:00:00Z'),
+      Date.parse('2026-12-22T00:00:00Z'),
+    );
+    expect(bars.map((b) => new Date(b.openMs).toISOString())).toEqual([
+      '2026-12-20T23:57:00.000Z',
+      '2026-12-20T23:58:00.000Z',
+      '2026-12-20T23:59:00.000Z',
+      '2026-12-21T00:00:00.000Z',
+    ]);
+    const [{ n }] = (await db.query(
+      `SELECT count(*)::int AS n FROM lbank_bf_spot_candle WHERE pair_symbol = $1`,
+      [pair],
+    )) as [{ n: number }];
+    expect(n).toBe(1);
+
+    // A finished series LBANK_BACKFILL_FOLLOW_MINUTES (15) behind gets the last closed minute as
+    // its new end and is downloaded again; an unsupported one is left alone.
+    const svc = app.get(BackfillService) as unknown as {
+      reopenForFollow(now: Date): Promise<void>;
+      addCurrentSeries(now: Date): Promise<void>;
+    };
+    await db.query(
+      `INSERT INTO lbank_bf_spot_series (pair_symbol, roles, from_minute, until_minute, synced_until, done_at, unsupported_at)
+       VALUES ('gone_usdt', '{legacy}', '2026-11-03T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', now(), now())`,
+    );
+    const now = new Date('2026-12-12T15:00:20Z');
+    await svc.reopenForFollow(now);
+    const rows = (await db.query(
+      `SELECT pair_symbol, until_minute, done_at FROM lbank_bf_spot_series ORDER BY pair_symbol`,
+    )) as Array<{ pair_symbol: string; until_minute: Date; done_at: Date | null }>;
+    const by = new Map(rows.map((r) => [r.pair_symbol, r]));
+    expect(by.get(PAIR)!.done_at).toBeNull();
+    // Exclusive end: at 15:00:20 the 14:59 bar is the last closed one.
+    expect(by.get(PAIR)!.until_minute.toISOString()).toBe('2026-12-12T15:00:00.000Z');
+    expect(by.get('gone_usdt')!.done_at).not.toBeNull();
+    // Caught up within the lag: not reopened again.
+    await db.query(
+      `UPDATE lbank_bf_spot_series SET synced_until = until_minute, done_at = now() WHERE pair_symbol = $1`,
+      [PAIR],
+    );
+    await svc.reopenForFollow(new Date('2026-12-12T15:10:20Z'));
+    const [again] = (await db.query(
+      `SELECT done_at FROM lbank_bf_spot_series WHERE pair_symbol = $1`,
+      [PAIR],
+    )) as Array<{ done_at: Date | null }>;
+    expect(again!.done_at).not.toBeNull();
+    // No current observation in this database: adding their series is a no-op (and valid SQL).
+    await svc.addCurrentSeries(now);
+    expect(
+      (await db.query(`SELECT count(*)::int AS n FROM lbank_bf_spot_series`)) as Array<{
+        n: number;
+      }>,
+    ).toEqual([{ n: 2 }]);
   });
 
   it('answers /api/observations/:id/pre only for a live observation', async () => {

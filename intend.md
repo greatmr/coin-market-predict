@@ -115,7 +115,9 @@ from 1-minute candles with a reconstructed reference, because no quote can be re
 shown on the forward-test page, labelled "rebuilt after the fact", with the CMC numbers kept as an
 archive one click away. They are served read-only through the Research API, with the 7 days before
 each start. Data only: no strategy, simulation or trade result. It does not appear in the Backtest
-Lab, and no live job, table or rule changes.
+Lab, and no live job, table or rule changes. Later the same day: the downloaded 1-minute data is
+kept up to date (topped up every 15 minutes, new signals' pairs included), so nothing is missed after
+the run; the progress is on the Data page.
 
 Changed 2026-11-24 (`docs/adr/0008-storage-scope.md`, D4): the Eligible, Needs review and Excluded
 pages and exports are gone. Every coin is still screened each hour and kept in the coin registry,

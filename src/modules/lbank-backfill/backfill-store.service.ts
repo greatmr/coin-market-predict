@@ -157,15 +157,25 @@ export class BackfillStoreService {
     key: string,
     deadline: number,
     at: Date,
+    throughMs: number = Number.POSITIVE_INFINITY,
   ): Promise<{ days: number; deleted: number; mismatched: string[]; finished: boolean }> {
     const spot = venue === 'spot';
     const raw = spot ? 'lbank_bf_spot_candle' : 'lbank_bf_futures_candle';
     const archive = spot ? 'lbank_bf_spot_candle_archive' : 'lbank_bf_futures_candle_archive';
     const col = spot ? 'pair_symbol' : 'contract';
+    // Only whole UTC days the series is synced past (`throughMs`, exclusive), and never a day that
+    // already has its archive: a series that keeps following the present must not seal today early.
+    // Rows of a day archived before this rule (a partial day) stay raw; readers merge both.
+    const dayEnd = Number.isFinite(throughMs)
+      ? new Date(Math.floor(throughMs / DAY_MS) * DAY_MS)
+      : null;
     const days = (await this.db.query(
-      `SELECT DISTINCT to_char(open_time AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d FROM ${raw}
-        WHERE ${col} = $1 ORDER BY 1`,
-      [key],
+      `SELECT DISTINCT to_char(c.open_time AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d FROM ${raw} c
+        WHERE c.${col} = $1 ${dayEnd ? 'AND c.open_time < $2' : ''}
+          AND NOT EXISTS (SELECT 1 FROM ${archive} a WHERE a.${col} = c.${col}
+                             AND a.utc_date = (c.open_time AT TIME ZONE 'UTC')::date)
+        ORDER BY 1`,
+      dayEnd ? [key, dayEnd] : [key],
     )) as Array<{ d: string }>;
     let archived = 0;
     let deleted = 0;

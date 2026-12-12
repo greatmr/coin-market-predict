@@ -18,11 +18,11 @@ this cohort and stay deleted. The backfill never reads or writes them.
 
 ## 2. Data downloaded (own tables, `lbank_bf_*`, M032 and M033)
 
-| Data | Endpoint | Range | Table |
-| --- | --- | --- | --- |
-| Spot 1-minute candles | `GET /v2/kline.do` (≤ 2,000 bars from `time`) | 2026-11-03 00:00 UTC → the run's last closed minute | `lbank_bf_spot_candle` |
-| Spot trades, only minutes the Spot rules ask for | `GET /v2/supplement/trades.do` (≤ 600 trades strictly after `time`) | those minutes | `lbank_bf_spot_trade`, `lbank_bf_trade_minute` |
-| Futures 1-minute candles, `type: market` (traded price) | V3 `POST /api/v3/market/kline` (≤ 1,000 bars ending at `startTime`) | same range | `lbank_bf_futures_candle` (MARKET only, CHECK) |
+| Data                                                    | Endpoint                                                            | Range                                               | Table                                          |
+| ------------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------- | ---------------------------------------------- |
+| Spot 1-minute candles                                   | `GET /v2/kline.do` (≤ 2,000 bars from `time`)                       | 2026-11-03 00:00 UTC → the run's last closed minute | `lbank_bf_spot_candle`                         |
+| Spot trades, only minutes the Spot rules ask for        | `GET /v2/supplement/trades.do` (≤ 600 trades strictly after `time`) | those minutes                                       | `lbank_bf_spot_trade`, `lbank_bf_trade_minute` |
+| Futures 1-minute candles, `type: market` (traded price) | V3 `POST /api/v3/market/kline` (≤ 1,000 bars ending at `startTime`) | same range                                          | `lbank_bf_futures_candle` (MARKET only, CHECK) |
 
 Pairs: every Spot pair of a legacy event (`resolveSpotPair`, the live rule) and every current
 observation's pair (for `/pre`). Contracts: every legacy event's mapped contract (§ 3) and every
@@ -45,9 +45,15 @@ archiving never changes a served value. Deleted rows leave space that PostgreSQL
 download still running. After the run, `VACUUM (FULL) lbank_bf_spot_candle, lbank_bf_futures_candle`
 returns it to the disk (both are backfill-only tables).
 
-The range ends at the run, not on 2026-12-11. That is the operator's decision 2026-12-12 for `/pre`
-of current signals: one download up to the day it runs, no new live job. Later signals answer `/pre`
-with whatever exists, and a coverage note says so (§ 7).
+**Following the present** (operator decision 2026-12-12, replacing the first "one download up to the
+run"). The history runs from 2026-11-03 to the plan's first minute. Once a series has it, the job keeps
+it up to date: whenever a series is `LBANK_BACKFILL_FOLLOW_MINUTES` (15) behind the last closed minute,
+that minute becomes its new end and it is downloaded again from where it stopped (≈ 20 Spot and 15 V3
+calls a minute, still paused while a live job struggles). The Spot pair and Futures contract of every
+signal published later get a series of their own, from 7 days (and an hour) before its window start,
+so `/pre` is complete for new signals too. Only whole UTC days a series is synced past are archived,
+and a day that already has an archive is never archived again: rows of a day archived before this
+rule (12 Dec 2026, up to 11:09 UTC) stay raw after it, and readers merge both.
 
 ## 3. Futures contract
 
@@ -59,15 +65,15 @@ the backfill takes **the first list after the signal** and flags `FUTURES_LIST_A
 (operator decision 2026-12-12). Whether LBank served the contract at that time is then decided by
 its candles. If there are none in the window, the status is `HISTORY_UNAVAILABLE`.
 
-| Mapping | Futures status | Reasons |
-| --- | --- | --- |
-| no list stored | `MAPPING_UNKNOWN` | `FUTURES_LIST_UNKNOWN`, `NO_CMC_FUTURES_LIST` |
-| two or more contracts | `MAPPING_AMBIGUOUS` | `MULTIPLE_FUTURES_CONTRACTS` |
-| none | `NO_CONTRACT` | `NO_FUTURES_CONTRACT` |
-| LBank does not know the contract, no candles | `HISTORY_UNAVAILABLE` | `FUTURES_CONTRACT_UNSUPPORTED` |
-| no candle in the window | `HISTORY_UNAVAILABLE` | `NO_FUTURES_CANDLES_IN_WINDOW` |
-| no candle at the start minute | `NO_REFERENCE` (extremes shown without %) | `NO_CANDLE_AT_START_MINUTE` |
-| otherwise | `CLOSED` | `FUTURES_CANDLES_INCOMPLETE` when minutes are missing |
+| Mapping                                      | Futures status                            | Reasons                                               |
+| -------------------------------------------- | ----------------------------------------- | ----------------------------------------------------- |
+| no list stored                               | `MAPPING_UNKNOWN`                         | `FUTURES_LIST_UNKNOWN`, `NO_CMC_FUTURES_LIST`         |
+| two or more contracts                        | `MAPPING_AMBIGUOUS`                       | `MULTIPLE_FUTURES_CONTRACTS`                          |
+| none                                         | `NO_CONTRACT`                             | `NO_FUTURES_CONTRACT`                                 |
+| LBank does not know the contract, no candles | `HISTORY_UNAVAILABLE`                     | `FUTURES_CONTRACT_UNSUPPORTED`                        |
+| no candle in the window                      | `HISTORY_UNAVAILABLE`                     | `NO_FUTURES_CANDLES_IN_WINDOW`                        |
+| no candle at the start minute                | `NO_REFERENCE` (extremes shown without %) | `NO_CANDLE_AT_START_MINUTE`                           |
+| otherwise                                    | `CLOSED`                                  | `FUTURES_CANDLES_INCOMPLETE` when minutes are missing |
 
 `npm run cli -- backfill:problems` lists unsupported and failing pairs and contracts.
 
@@ -88,7 +94,7 @@ checks. The reference is the first verified trade at or after the start. The hig
 verified trades in the window. Candles only locate candidates, and the statuses are the live ones.
 Two inputs did not exist in November and are stated as such: LBank's own Spot list was not stored, so
 `spotListed` is unknown and the candles are the evidence. No Futures listing snapshots exist near the
-signal, so the Futures *listing* is `UNKNOWN` (`FUTURES_SNAPSHOT_MISSING`) and eligibility follows from
+signal, so the Futures _listing_ is `UNKNOWN` (`FUTURES_SNAPSHOT_MISSING`) and eligibility follows from
 that. The spike-context fetch of the live job is not run.
 
 **Futures.** No observed quote can be rebuilt, so the normal reference is empty. Instead:
@@ -130,7 +136,7 @@ same rate limits and CORS as the live routes ([api-tokens.md](api-tokens.md)).
 - `GET /api/legacy-observations/:id`: one row. `:id` is the backfill id or the old forward event id.
 - `GET /api/legacy-observations/:id/path`: the `/path` shape, plus
   `reconstructedReference` and `pre` = `{ from, to, spot, futures }`. Each venue has `{ key, candles:
-  { m0, kinds, opens, highs, lows, closes, volumes }, startMinute, coverage, note }`, covering the 7
+{ m0, kinds, opens, highs, lows, closes, volumes }, startMinute, coverage, note }`, covering the 7
   days of 1-minute candles before the start minute. `kinds` has one letter per minute: T traded,
   Z no trade, M no stored bar. `startMinute` is the candle containing the start.
 - `GET /api/observations/:id/pre`: the same `pre` block for a current (live) observation, from the
@@ -149,8 +155,10 @@ request. A tick pauses (`paused_reason` on the plan) while a live LBank client s
 stored health: a Retry-After still running, an open or suspended circuit, a 429 within 5 minutes, or
 failures within 5 minutes that have not recovered.
 
-Phases: `plan` → `candles` (Spot and Futures in parallel, legacy pairs first; finished series are archived beside them) → `verify` (trade
-checks the Spot rules ask for, then each pair's events are built) → `done`.
+Phases: `plan` → `candles` (Spot and Futures in parallel, legacy pairs first; whole synced days are
+archived beside them) → `verify` (every series follows the present; the trade checks the Spot rules ask
+for run once the Spot series are caught up, then each pair's events are built) → `done` (the series keep
+following the present: the job keeps running).
 
 ```bash
 npm run cli -- backfill:status        # phase, series, trade minutes, observations by status, storage
@@ -161,4 +169,6 @@ npm run cli -- backfill:rebuild       # rebuild every observation from stored da
 
 The same progress is on the dashboard's **Data** page (§ 7, `/progress`).
 
-When the status says `done`, set `LBANK_BACKFILL_ENABLED=false` again.
+Leave the job on after `done`: it keeps the 1-minute data up to date. `LBANK_BACKFILL_ENABLED=false`
+stops it (data stops at that minute; switching it on again catches up), and
+`LBANK_BACKFILL_FOLLOW_MINUTES=0` stops only the following.

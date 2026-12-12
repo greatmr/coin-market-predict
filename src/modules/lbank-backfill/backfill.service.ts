@@ -174,7 +174,7 @@ export class BackfillService implements OnApplicationBootstrap, BeforeApplicatio
     try {
       const r = await this.tick();
       if ('skipped' in r) return;
-      if (r.phase === 'done' && !r.built) {
+      if (r.phase === 'done' && !r.built && !this.cfg.LBANK_BACKFILL_FOLLOW_MINUTES) {
         // Nothing left: stop asking every minute.
         if (this.registry.doesExist('cron', CRON_NAME))
           void this.registry.getCronJob(CRON_NAME).stop();
@@ -182,6 +182,7 @@ export class BackfillService implements OnApplicationBootstrap, BeforeApplicatio
         return;
       }
       if (r.paused) this.log.log(`LBank backfill paused: ${r.paused}`);
+      else if (r.phase === 'done' && !r.built && !r.spot.requests && !r.futures.requests) return;
       else
         this.log.log(
           `LBank backfill ${r.phase}: Spot ${r.spot.requests} req (${r.spot.seriesLeft} series left), Futures ${r.futures.requests} req (${r.futures.seriesLeft} left), trades ${r.trades.requests} req / ${r.trades.minutes} min, ${r.built} built`,
@@ -227,7 +228,8 @@ export class BackfillService implements OnApplicationBootstrap, BeforeApplicatio
       notes: [],
     };
     const plans = this.db.getRepository(BfPlan);
-    if (plan.phase !== 'done' && !opts.force) {
+    // The live jobs come first, also while following the present after the history is done.
+    if (!opts.force) {
       const g = gate(await this.liveHealth(), now.getTime());
       if (!g.run) {
         report.paused = g.reason;
@@ -239,6 +241,8 @@ export class BackfillService implements OnApplicationBootstrap, BeforeApplicatio
         return report;
       }
     }
+    // Pairs and contracts of signals published since the plan get their own series (7 days before).
+    await this.addCurrentSeries(now);
     if (plan.phase === 'candles') {
       // Archiving is database work only: it runs beside the downloads, never in front of them.
       const [s, f] = await Promise.all([
@@ -248,8 +252,15 @@ export class BackfillService implements OnApplicationBootstrap, BeforeApplicatio
       ]);
       if (s && f) await this.setPhase('verify', now);
     } else {
-      await this.archiveDone(deadline, report);
-      if (plan.phase === 'verify' || plan.phase === 'build') {
+      // After the history: every series follows the present (LBANK_BACKFILL_FOLLOW_MINUTES), and the
+      // Spot trade checks run once the Spot series are caught up (they share the Spot client).
+      await this.reopenForFollow(now);
+      const [s] = await Promise.all([
+        this.spotCandles(plan, deadline, report),
+        this.futuresCandles(plan, deadline, report),
+        this.archiveDone(deadline, report),
+      ]);
+      if (s && (plan.phase === 'verify' || plan.phase === 'build')) {
         const done = await this.verifyAndBuild(deadline, report);
         if (done) await this.setPhase('done', new Date());
       }
@@ -275,24 +286,99 @@ export class BackfillService implements OnApplicationBootstrap, BeforeApplicatio
    * until the deadline. Readers merge archives and raw rows, so this never changes a value.
    */
   private async archiveDone(deadline: number, r: TickReport): Promise<void> {
-    for (const [venue, series, raw, col] of [
-      ['spot', 'lbank_bf_spot_series', 'lbank_bf_spot_candle', 'pair_symbol'],
-      ['futures', 'lbank_bf_futures_series', 'lbank_bf_futures_candle', 'contract'],
+    for (const [venue, series, raw, archive, col] of [
+      [
+        'spot',
+        'lbank_bf_spot_series',
+        'lbank_bf_spot_candle',
+        'lbank_bf_spot_candle_archive',
+        'pair_symbol',
+      ],
+      [
+        'futures',
+        'lbank_bf_futures_series',
+        'lbank_bf_futures_candle',
+        'lbank_bf_futures_candle_archive',
+        'contract',
+      ],
     ] as const) {
+      // Whole UTC days a series is synced past, whether its download is still running or it follows
+      // the present: those days can no longer change.
       const keys = (await this.db.query(
-        `SELECT s.${col} AS key FROM ${series} s
-          WHERE s.done_at IS NOT NULL AND EXISTS (SELECT 1 FROM ${raw} c WHERE c.${col} = s.${col})
-          ORDER BY s.done_at`,
-      )) as Array<{ key: string }>;
-      for (const { key } of keys) {
+        `SELECT s.${col} AS key, s.synced_until FROM ${series} s
+          WHERE s.synced_until IS NOT NULL
+            AND EXISTS (SELECT 1 FROM ${raw} c WHERE c.${col} = s.${col}
+                           AND c.open_time < date_trunc('day', s.synced_until AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+                           AND NOT EXISTS (SELECT 1 FROM ${archive} a WHERE a.${col} = c.${col}
+                                              AND a.utc_date = (c.open_time AT TIME ZONE 'UTC')::date))
+          ORDER BY s.synced_until`,
+      )) as Array<{ key: string; synced_until: Date }>;
+      for (const { key, synced_until } of keys) {
         if (Date.now() >= deadline) return;
-        const a = await this.store.archiveSeries(venue, key, deadline, new Date());
+        const a = await this.store.archiveSeries(
+          venue,
+          key,
+          deadline,
+          new Date(),
+          synced_until.getTime(),
+        );
         r.archive.days += a.days;
         r.archive.deletedRows += a.deleted;
         r.archive.mismatched.push(...a.mismatched);
         if (a.finished) r.archive.series++;
       }
     }
+  }
+
+  /**
+   * Follow the present (operator decision 2026-12-12): a series whose download is done and that is at
+   * least LBANK_BACKFILL_FOLLOW_MINUTES behind the last closed minute gets that minute as its new end
+   * and is downloaded again from where it stopped. Unsupported series are left alone.
+   */
+  private async reopenForFollow(now: Date): Promise<void> {
+    const lag = this.cfg.LBANK_BACKFILL_FOLLOW_MINUTES;
+    if (!lag) return;
+    const closed = new Date(floorMin(now.getTime() - CLOSED_BAR_MARGIN_MS));
+    const behind = new Date(closed.getTime() - lag * MINUTE_MS);
+    for (const table of ['lbank_bf_spot_series', 'lbank_bf_futures_series'])
+      await this.db.query(
+        `UPDATE ${table} SET until_minute = $1, done_at = NULL
+          WHERE done_at IS NOT NULL AND unsupported_at IS NULL AND synced_until IS NOT NULL
+            AND synced_until <= $2 AND until_minute < $1`,
+        [closed, behind],
+      );
+  }
+
+  /**
+   * A series for every Spot pair and Futures contract of a current observation that has none yet,
+   * from 7 days (and an hour) before its first window start, so `/pre` has its 7 days. Reads the live
+   * tables, never writes them.
+   */
+  private async addCurrentSeries(now: Date): Promise<void> {
+    const closed = new Date(floorMin(now.getTime() - CLOSED_BAR_MARGIN_MS));
+    const back = `interval '7 days 1 hour'`;
+    await this.db.query(
+      `INSERT INTO lbank_bf_spot_series (pair_symbol, roles, from_minute, until_minute)
+       SELECT o.pair_symbol, '{current}', date_trunc('minute', min(o.observation_start)) - ${back}, $2
+         FROM lbank_observation o
+        WHERE o.provider_id = $1 AND o.observation_start IS NOT NULL AND o.pair_symbol IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM lbank_bf_spot_series s WHERE s.pair_symbol = o.pair_symbol)
+        GROUP BY o.pair_symbol
+       HAVING date_trunc('minute', min(o.observation_start)) - ${back} < $2
+       ON CONFLICT (pair_symbol) DO NOTHING`,
+      [this.providerId, closed],
+    );
+    await this.db.query(
+      `INSERT INTO lbank_bf_futures_series (contract, roles, from_minute, until_minute)
+       SELECT f.contract, '{current}', date_trunc('minute', min(o.observation_start)) - ${back}, $2
+         FROM lbank_futures_observation f JOIN lbank_observation o ON o.id = f.observation_id
+        WHERE o.provider_id = $1 AND o.observation_start IS NOT NULL AND f.contract IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM lbank_bf_futures_series s WHERE s.contract = f.contract)
+        GROUP BY f.contract
+       HAVING date_trunc('minute', min(o.observation_start)) - ${back} < $2
+       ON CONFLICT (contract) DO NOTHING`,
+      [this.providerId, closed],
+    );
   }
 
   private async setPhase(phase: string, at: Date) {
@@ -1008,14 +1094,37 @@ export class BackfillService implements OnApplicationBootstrap, BeforeApplicatio
    */
   async progress() {
     const plan = await this.db.getRepository(BfPlan).findOneBy({ cohort: BACKFILL_COHORT });
+    // History done = synced through the plan's end (following the present clears done_at again).
+    // Through = how far the supported series reach now: the least and the most advanced one.
     const series = async (table: string) => {
       const [x] = (await this.db.query(
-        `SELECT count(*)::int AS total, count(*) FILTER (WHERE done_at IS NOT NULL)::int AS done,
+        `SELECT count(*)::int AS total,
+                count(*) FILTER (WHERE unsupported_at IS NOT NULL OR done_at IS NOT NULL
+                                    OR synced_until >= $1)::int AS done,
                 count(*) FILTER (WHERE unsupported_at IS NOT NULL)::int AS unsupported,
-                count(*) FILTER (WHERE last_error IS NOT NULL AND done_at IS NULL)::int AS failing
+                count(*) FILTER (WHERE last_error IS NOT NULL AND done_at IS NULL)::int AS failing,
+                min(synced_until) FILTER (WHERE unsupported_at IS NULL) AS oldest,
+                max(synced_until) FILTER (WHERE unsupported_at IS NULL) AS newest
            FROM ${table}`,
-      )) as Array<{ total: number; done: number; unsupported: number; failing: number }>;
-      return x ?? { total: 0, done: 0, unsupported: 0, failing: 0 };
+        [plan?.untilMinute ?? new Date(0)],
+      )) as Array<{
+        total: number;
+        done: number;
+        unsupported: number;
+        failing: number;
+        oldest: Date | null;
+        newest: Date | null;
+      }>;
+      return {
+        total: x?.total ?? 0,
+        done: x?.done ?? 0,
+        unsupported: x?.unsupported ?? 0,
+        failing: x?.failing ?? 0,
+        through: {
+          oldest: x?.oldest?.toISOString() ?? null,
+          newest: x?.newest?.toISOString() ?? null,
+        },
+      };
     };
     const archive = async (table: string) => {
       const [x] = (await this.db.query(
@@ -1046,6 +1155,7 @@ export class BackfillService implements OnApplicationBootstrap, BeforeApplicatio
     return {
       cohort: BACKFILL_COHORT,
       enabled: this.cfg.LBANK_BACKFILL_ENABLED,
+      followMinutes: this.cfg.LBANK_BACKFILL_FOLLOW_MINUTES,
       started: !!plan,
       phase: plan?.phase ?? null,
       phaseAt: plan?.phaseAt?.toISOString() ?? null,

@@ -73,3 +73,15 @@ archive uses the live `csv-gzip-v1` format, and Futures adds quantity and amount
 are deleted only in the same transaction that has read the archive back and found every row in it
 with the same digits. Readers merge archives and raw rows, so no served value changes, and the
 archives stay inside PostgreSQL and its backups. Total about 350 MB instead of about 4 GB.
+
+## Addendum 2026-12-12: following the present
+
+The operator asked that the downloaded 1-minute data not stop at the run's start (12 Dec 2026 11:09
+UTC) and that it stay up to date so no data is missed. After the history, every Spot and Futures
+series is topped up whenever it is `LBANK_BACKFILL_FOLLOW_MINUTES` behind (operator's choice: 15
+minutes, about 20 Spot and 15 V3 calls a minute on the backfill's own clients; the monthly budget per
+client is raised to 1.5 million). New signals' pairs and contracts get a series from 7 days before
+their start. The job keeps its own clients, lease and pause rule, so the live jobs still come first.
+Archiving changes to whole synced UTC days without an archive, so a series that is still being
+filled never has a day sealed early. The legacy observations do not change: their windows ended
+before the history's end.

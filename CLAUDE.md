@@ -137,7 +137,8 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   ADR-0023, M032, rules `lbank-spot-obs-2-backfill` / `lbank-futures-candle-backfill-1`, cohort
   `legacy-2026-11`): DATA ONLY. The 2,373 forward-test events are rebuilt with the live rules
   (`assess`, `actionableTiming`, `minuteRange`) on LBank data downloaded once into `lbank_bf_*`
-  (immutable candles / trades; finished series moved into gzip day archives, M033). Futures has no quote: `reconstructedReference` = OPEN of the start
+  (immutable candles / trades; whole synced days moved into gzip day archives, M033), then kept up to
+  date (`LBANK_BACKFILL_FOLLOW_MINUTES`, 15; new signals' pairs from 7 days before). Futures has no quote: `reconstructedReference` = OPEN of the start
   minute's MARKET candle. Own job (`LBANK_BACKFILL_*`, off by default), lease and clients
   (`lbank_spot_backfill`, `lbank_v3_backfill`). It pauses while a live LBank client shows contention.
   Read-only `GET /api/legacy-observations` (+ `/:id/path` with `pre`) and

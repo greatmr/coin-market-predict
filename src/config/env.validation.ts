@@ -198,17 +198,21 @@ const schema = z
     LAB_FORWARD_ENABLED: bool.default(true),
     LAB_FORWARD_CRON: z.string().default('*/20 * * * * *'),
     /**
-     * LBank backfill of the legacy signals (docs/lbank-backfill.md, ADR-0023): DATA ONLY, one-time.
+     * LBank backfill of the legacy signals (docs/lbank-backfill.md, ADR-0023): DATA ONLY.
      * Off by default; switched on for the run. Its own clients (providers `lbank_spot_backfill`,
      * `lbank_v3_backfill`), paces and budgets, never the live ones; it pauses while a live LBank client
      * shows contention (rate limit, Retry-After, open circuit, recent failures). ≈ 8 000 Spot candle
-     * calls, 2 000 – 24 000 trade calls and 13 000 V3 calls in all.
+     * calls, 2 000 – 24 000 trade calls and 13 000 V3 calls for the history. Afterwards every pair and
+     * contract is kept up to date (operator decision 2026-12-12): topped up whenever it is
+     * LBANK_BACKFILL_FOLLOW_MINUTES behind (0 = never), ≈ 20 Spot and 15 V3 calls a minute at 15,
+     * which the monthly budget (per client) covers.
      */
     LBANK_BACKFILL_ENABLED: bool.default(false),
     LBANK_BACKFILL_CRON: z.string().default('30 * * * * *'),
     LBANK_BACKFILL_SPOT_REQUESTS_PER_MINUTE: z.coerce.number().int().min(1).max(300).default(60),
     LBANK_BACKFILL_V3_REQUESTS_PER_MINUTE: z.coerce.number().int().min(1).max(300).default(60),
-    LBANK_BACKFILL_MONTHLY_REQUEST_BUDGET: z.coerce.number().int().min(100).default(100_000),
+    LBANK_BACKFILL_MONTHLY_REQUEST_BUDGET: z.coerce.number().int().min(100).default(1_500_000),
+    LBANK_BACKFILL_FOLLOW_MINUTES: z.coerce.number().int().min(0).max(1440).default(15),
     /**
      * Shared raw 1-minute candles older than this many days, once no unfinished observation of their
      * pair needs them, are archived per pair and UTC day (gzip CSV + SHA-256, kept) and then deleted.

@@ -14,6 +14,7 @@ interface Series {
   done: number;
   unsupported: number;
   failing: number;
+  through: { oldest: string | null; newest: string | null };
 }
 interface Archive {
   days: number;
@@ -24,6 +25,7 @@ interface Archive {
 export interface BackfillProgressView {
   cohort: string;
   enabled: boolean;
+  followMinutes: number;
   started: boolean;
   phase: string | null;
   phaseAt: string | null;
@@ -46,7 +48,7 @@ const PHASES: Record<string, string> = {
   candles: 'Step 1 of 2 · downloading 1-minute candles',
   verify: 'Step 2 of 2 · checking Spot trades and building the observations',
   build: 'Step 2 of 2 · building the observations',
-  done: 'Done',
+  done: 'History done · keeping every pair up to date',
 };
 
 const pct = (a: number, b: number) => (b > 0 ? `${Math.floor((a / b) * 100)} %` : '—');
@@ -81,6 +83,14 @@ const seriesNote = (s: Series) =>
     .filter(Boolean)
     .join(' · ');
 
+/** How far a venue's series reach: the least advanced one, and the most when they differ. */
+const through = (s: Series) =>
+  !s.through.oldest
+    ? '—'
+    : s.through.newest && s.through.newest !== s.through.oldest
+      ? `${fmtTime(s.through.oldest)} – ${fmtTime(s.through.newest)}`
+      : fmtTime(s.through.oldest);
+
 export default function BackfillProgress() {
   const { dataVersion } = useApp();
   const [p, setP] = useState<BackfillProgressView | null>(null);
@@ -98,7 +108,8 @@ export default function BackfillProgress() {
   useEffect(() => {
     void load();
   }, [dataVersion, load]);
-  const running = !!p && p.started && p.phase !== 'done';
+  // Refreshed while the job runs: the history first, then following the present.
+  const running = !!p && p.started && p.enabled;
   useEffect(() => {
     if (!running) return;
     const t = window.setInterval(() => void load(), 60_000);
@@ -141,13 +152,13 @@ export default function BackfillProgress() {
           ) : null}
           <div className="grid-2">
             <Bar
-              label="Spot pairs downloaded"
+              label="Spot pairs: history downloaded"
               done={p.spot.done}
               total={p.spot.total}
               note={seriesNote(p.spot)}
             />
             <Bar
-              label="Futures contracts downloaded"
+              label="Futures contracts: history downloaded"
               done={p.futures.done}
               total={p.futures.total}
               note={seriesNote(p.futures)}
@@ -169,8 +180,9 @@ export default function BackfillProgress() {
             pairs={[
               p.range && [
                 'Range',
-                `${fmtTime(p.range.from, { year: true })} → ${fmtTime(p.range.until, { year: true })}`,
+                `${fmtTime(p.range.from, { year: true })} → ${fmtTime(p.range.until, { year: true })}${p.followMinutes ? `, then kept up to date (topped up every ${p.followMinutes} min)` : ''}`,
               ],
+              ['Data through', `Spot ${through(p.spot)} · Futures ${through(p.futures)}`],
               [
                 'Requests',
                 `Spot ${fmtInt(p.requests.spot)} · Futures ${fmtInt(p.requests.futures)}`,
