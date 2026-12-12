@@ -123,6 +123,10 @@ same rate limits and CORS as the live routes ([api-tokens.md](api-tokens.md)).
   `cmcId`, `from`, `to`, `search`). `limit` ≤ 500. Returns `{ rows, total }` with rows in the
   `/api/observations` shape (§ 5). Prices are exact decimal strings.
 - `GET /api/legacy-observations/summary`: counts per Spot and Futures status.
+- `GET /api/legacy-observations/progress`: the run's progress (phase, pause and its reason, Spot pairs and
+  Futures contracts downloaded, trade minutes checked, events built, archive sizes). Session only (no
+  token). The **Data** page shows it as the "LBank backfill of the legacy signals" panel, refreshed every
+  minute until the run is done.
 - `GET /api/legacy-observations/:id`: one row. `:id` is the backfill id or the old forward event id.
 - `GET /api/legacy-observations/:id/path`: the `/path` shape, plus
   `reconstructedReference` and `pre` = `{ from, to, spot, futures }`. Each venue has `{ key, candles:
@@ -154,5 +158,7 @@ npm run cli -- backfill:run [--force] [--max-ms N]   # one tick now (--force: ig
 npm run cli -- backfill:problems      # unsupported or failing pairs / contracts, late first candles
 npm run cli -- backfill:rebuild       # rebuild every observation from stored data (no requests)
 ```
+
+The same progress is on the dashboard's **Data** page (§ 7, `/progress`).
 
 When the status says `done`, set `LBANK_BACKFILL_ENABLED=false` again.

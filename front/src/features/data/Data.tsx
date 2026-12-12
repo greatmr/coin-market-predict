@@ -15,6 +15,7 @@ import ObservationInsights from '../observation/ObservationInsights';
 import Quality, { qualityMeta } from '../overview/Quality';
 import type { ScanCountsDetail } from '../overview/types';
 
+import BackfillProgress from './BackfillProgress';
 import BuildInfo from './BuildInfo';
 import StoragePanel from './StoragePanel';
 
@@ -68,6 +69,7 @@ export default function Data() {
       </div>
       <ObservationInsights />
       <ForwardInsights />
+      <BackfillProgress />
       {can('health:read') ? <StoragePanel /> : null}
       <BuildInfo />
     </>

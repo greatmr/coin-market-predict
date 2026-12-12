@@ -8,6 +8,7 @@ import { APP_CONFIG, type AppConfig } from '../../config/index.js';
 import { AllowBearer } from '../auth/auth.guard.js';
 import { BackfillPathService } from '../lbank-backfill/backfill-path.service.js';
 import { BackfillReadService } from '../lbank-backfill/backfill-read.service.js';
+import { BackfillService } from '../lbank-backfill/backfill.service.js';
 import { ContextReadService } from '../market-context/context-read.service.js';
 
 import { UuidSchema } from './dto/common.dto.js';
@@ -34,6 +35,7 @@ export class LegacyObservationController {
     private readonly read: BackfillReadService,
     private readonly paths: BackfillPathService,
     private readonly context: ContextReadService,
+    private readonly backfill: BackfillService,
   ) {}
 
   @AllowBearer()
@@ -59,6 +61,12 @@ export class LegacyObservationController {
   @Get('summary')
   async summary() {
     return this.read.counts();
+  }
+
+  /** The run's progress (phase, pause, downloads, trade checks, events built), for the Data page. */
+  @Get('progress')
+  async progress() {
+    return this.backfill.progress();
   }
 
   @Get(':id')

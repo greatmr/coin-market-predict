@@ -270,6 +270,33 @@ describe('LBank backfill over HTTP (docs/lbank-backfill.md § 7)', () => {
     ).rejects.toThrow(/immutable/);
   });
 
+  it('reports the run progress for the Data page: not started, then phase, pause and counts', async () => {
+    const empty = await get('/api/legacy-observations/progress');
+    expect(empty.status).toBe(200);
+    expect(empty.body.data).toMatchObject({ started: false, phase: null, enabled: false });
+    const db = app.get(DataSource);
+    await db.query(
+      `INSERT INTO lbank_bf_plan (cohort, from_minute, until_minute, phase, phase_at, notes, paused_reason, paused_at)
+       VALUES ('legacy-2026-11', '2026-11-03T00:00:00Z', '2026-12-12T11:09:00Z', 'verify', now(),
+               '{"legacyEvents": 2373}', 'lbank_spot: circuit open', now())`,
+    );
+    const p = (await get('/api/legacy-observations/progress')).body.data;
+    expect(p).toMatchObject({
+      started: true,
+      phase: 'verify',
+      pausedReason: 'lbank_spot: circuit open',
+      spot: { total: 1, done: 1, unsupported: 0, failing: 0 },
+      futures: { total: 1, done: 1, unsupported: 0, failing: 0 },
+      events: { total: 2373, built: 1 },
+      range: { from: '2026-11-03T00:00:00.000Z', until: '2026-12-12T11:09:00.000Z' },
+    });
+    // The previous test archived one day per venue.
+    expect(p.archive.spot).toMatchObject({ days: 1, bars: 6 });
+    expect(p.archive.futures).toMatchObject({ days: 1, bars: 6 });
+    expect(p.archive.spot.compressedBytes).toBeGreaterThan(0);
+    expect(p.storageBytes).toBeGreaterThan(0);
+  });
+
   it('answers /api/observations/:id/pre only for a live observation', async () => {
     expect((await get(`/api/observations/${ids.obsId}/pre`)).status).toBe(404);
   });

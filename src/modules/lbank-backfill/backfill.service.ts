@@ -1001,6 +1001,74 @@ export class BackfillService implements OnApplicationBootstrap, BeforeApplicatio
     };
   }
 
+  /**
+   * The run's progress for the Data page (`GET /api/legacy-observations/progress`): phase, pause,
+   * series downloaded, trade checks and events built, archives. Cheap queries only (the archive
+   * sizes come from the stored sizes, never from reading the archives).
+   */
+  async progress() {
+    const plan = await this.db.getRepository(BfPlan).findOneBy({ cohort: BACKFILL_COHORT });
+    const series = async (table: string) => {
+      const [x] = (await this.db.query(
+        `SELECT count(*)::int AS total, count(*) FILTER (WHERE done_at IS NOT NULL)::int AS done,
+                count(*) FILTER (WHERE unsupported_at IS NOT NULL)::int AS unsupported,
+                count(*) FILTER (WHERE last_error IS NOT NULL AND done_at IS NULL)::int AS failing
+           FROM ${table}`,
+      )) as Array<{ total: number; done: number; unsupported: number; failing: number }>;
+      return x ?? { total: 0, done: 0, unsupported: 0, failing: 0 };
+    };
+    const archive = async (table: string) => {
+      const [x] = (await this.db.query(
+        `SELECT count(*)::int AS days, coalesce(sum(bars), 0)::bigint::text AS bars,
+                coalesce(sum(pg_column_size(content)), 0)::bigint::text AS bytes,
+                coalesce(sum(raw_bytes), 0)::bigint::text AS raw_bytes
+           FROM ${table}`,
+      )) as Array<{ days: number; bars: string; bytes: string; raw_bytes: string }>;
+      return {
+        days: x?.days ?? 0,
+        bars: Number(x?.bars ?? 0),
+        compressedBytes: Number(x?.bytes ?? 0),
+        uncompressedBytes: Number(x?.raw_bytes ?? 0),
+      };
+    };
+    const [trades] = (await this.db.query(
+      `SELECT count(*)::int AS minutes, count(*) FILTER (WHERE status = 'VERIFIED')::int AS verified
+         FROM lbank_bf_trade_minute`,
+    )) as Array<{ minutes: number; verified: number }>;
+    const [built] = (await this.db.query(
+      `SELECT count(*)::int AS n FROM lbank_bf_observation`,
+    )) as Array<{ n: number }>;
+    const [size] = (await this.db.query(
+      `SELECT coalesce(sum(pg_total_relation_size(c.oid)), 0)::bigint::text AS bytes
+         FROM pg_class c WHERE c.relkind = 'r' AND c.relname LIKE 'lbank_bf_%'`,
+    )) as Array<{ bytes: string }>;
+    const notes = (plan?.notes ?? {}) as { legacyEvents?: number };
+    return {
+      cohort: BACKFILL_COHORT,
+      enabled: this.cfg.LBANK_BACKFILL_ENABLED,
+      started: !!plan,
+      phase: plan?.phase ?? null,
+      phaseAt: plan?.phaseAt?.toISOString() ?? null,
+      pausedReason: plan?.pausedReason ?? null,
+      pausedAt: plan?.pausedAt?.toISOString() ?? null,
+      lastTickAt: plan?.lastTickAt?.toISOString() ?? null,
+      createdAt: plan?.createdAt?.toISOString() ?? null,
+      range: plan
+        ? { from: plan.fromMinute.toISOString(), until: plan.untilMinute.toISOString() }
+        : null,
+      requests: { spot: plan?.spotRequests ?? 0, futures: plan?.v3Requests ?? 0 },
+      spot: await series('lbank_bf_spot_series'),
+      futures: await series('lbank_bf_futures_series'),
+      trades: { minutes: trades?.minutes ?? 0, verified: trades?.verified ?? 0 },
+      events: { total: notes.legacyEvents ?? null, built: built?.n ?? 0 },
+      archive: {
+        spot: await archive('lbank_bf_spot_candle_archive'),
+        futures: await archive('lbank_bf_futures_candle_archive'),
+      },
+      storageBytes: Number(size?.bytes ?? 0),
+    };
+  }
+
   /** Series that answered "unsupported", or that ended with a gap error (the mapping report). */
   async problems() {
     return {
