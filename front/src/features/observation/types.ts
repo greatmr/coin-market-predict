@@ -790,10 +790,13 @@ export interface FuturesPoints {
 export interface FuturesPath {
   available: boolean;
   reason: string | null;
-  method: 'OBSERVED_QUOTE' | 'LEGACY_TURNOVER_BRACKET' | null;
+  /** CANDLE_BACKFILL: a rebuilt legacy event (GET /api/legacy-observations/:id/path), no quotes. */
+  method: 'OBSERVED_QUOTE' | 'LEGACY_TURNOVER_BRACKET' | 'CANDLE_BACKFILL' | null;
   rulesVersion: string | null;
   status: FuturesStatus | null;
   closed: boolean;
+  /** Backfill only: OPEN of the 1-minute candle containing the window start (never a quote). */
+  reconstructedReference?: { price: string; at: string; method: string } | null;
   contract: string | null;
   observedThrough: string | null;
   reference: (PathMarker & { sentAt: string; source: string; pollId: string }) | null;

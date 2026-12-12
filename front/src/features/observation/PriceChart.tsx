@@ -314,8 +314,44 @@ function spotSeries(p: PricePath): Series | null {
   return out;
 }
 
+/**
+ * A backfilled event's Futures line (no observed quotes exist): one point per whole minute at its end,
+ * the 1-minute MARKET candle's close (kind K), broken where a minute has no stored candle.
+ */
+function candleCloseSeries(p: PricePath): Series | null {
+  const c = p.futures.candles;
+  if (!p.futures.available || !c || !c.kinds.length) return null;
+  const n = c.closes.length;
+  const out: Series = {
+    t: new Float64Array(n),
+    y: new Float64Array(n),
+    s: c.closes.slice(),
+    brk: new Uint8Array(n),
+    kind: '',
+    extra: new Float64Array(n),
+    hi: c.highs.slice(),
+    lo: c.lows.slice(),
+  };
+  let gap = false;
+  for (let k = 0, i = 0; k < c.kinds.length; k++) {
+    if (c.kinds[k] === 'M') {
+      gap = true;
+      continue;
+    }
+    out.t[i] = c.m0 + (k + 1) * MIN;
+    out.y[i] = Number(c.closes[i]);
+    out.extra[i] = c.m0 + k * MIN;
+    out.brk[i] = i === 0 || gap ? 1 : 0;
+    out.kind += 'K';
+    gap = false;
+    i++;
+  }
+  return out;
+}
+
 function futuresSeries(p: PricePath): Series | null {
   const f = p.futures;
+  if (f.method === 'CANDLE_BACKFILL') return candleCloseSeries(p);
   const c = f.points;
   if (!f.available || !c || !c.t.length || !p.window) return null;
   const start = Date.parse(p.window.start);
@@ -1744,7 +1780,9 @@ function Legend({
   children?: ReactNode;
 }) {
   const isSpot = venueKey === 'spot';
-  const ref = (isSpot ? path.spot : path.futures).reference?.price;
+  const ref = isSpot
+    ? path.spot.reference?.price
+    : (path.futures.reference?.price ?? path.futures.reconstructedReference?.price);
   const source = (i: number | null) =>
     i === null || !sr ? '' : (QUOTE_SOURCE_SHORT[SRC[sr.kind[i] ?? ''] ?? ''] ?? '');
   let what = '';
@@ -1788,6 +1826,12 @@ function Legend({
         : r.source === 'CANDLE_CLOSE'
           ? `${minute} · LBank candle close`
           : `${minute} · no trade (previous close)`;
+  } else if (r.type === 'futures-quote' && sr && sr.kind[r.index] === 'K') {
+    // Backfill: a 1-minute candle close (minute end), against the reconstructed reference.
+    what = `${r.latest ? 'Latest' : 'Hovered'} minute close`;
+    value = sr.s[r.index]!;
+    pct = vsRef(value, ref);
+    detail = `minute ${fmtClock(iso(r.sentAt))}–${fmtClock(iso(r.receivedAt))} · LBank Futures 1-minute candle close (backfill)`;
   } else if (r.type === 'futures-quote' && sr) {
     what = `${r.latest ? 'Latest' : 'Hovered'} observed quote`;
     value = sr.s[r.index]!;
@@ -2641,7 +2685,9 @@ function Methodology({
                   : k === 'C'
                     ? 'candle close (minute end)'
                     : 'no trade in the minute (unchanged)'
-              : `observed quote · request sent ${clockExact(sr.extra[i]!, false)} · ${QUOTE_SOURCE_SHORT[SRC[k] ?? 'TICK'] ?? k}`,
+              : k === 'K'
+                ? 'Futures 1-minute candle close (minute end, backfill)'
+                : `observed quote · request sent ${clockExact(sr.extra[i]!, false)} · ${QUOTE_SOURCE_SHORT[SRC[k] ?? 'TICK'] ?? k}`,
         });
       }
     }
@@ -2798,7 +2844,12 @@ function domainOf(p: Pick<PricePath, 'available'> | null): View | null {
   return { from, to };
 }
 
-function ChartView({ row }: { row: ObservationRow }) {
+/**
+ * `legacy`: a backfilled legacy event (GET /api/legacy-observations/:id/path): whole path each
+ * time, no later-signal markers (those are of the live observations only).
+ */
+function ChartView({ row, legacy = false }: { row: ObservationRow; legacy?: boolean }) {
+  const base = legacy ? 'legacy-observations' : 'observations';
   const [path, setPath] = useState<PricePath | null>(null);
   const [error, setError] = useState('');
   const held = useRef<PricePath | null>(null);
@@ -2818,7 +2869,9 @@ function ChartView({ row }: { row: ObservationRow }) {
         q.set('have', haveOf(cur));
       }
       const res = await api<PricePath | PricePathUnchanged>(
-        `observations/${row.id}/path${cur ? `?${q.toString()}` : ''}`,
+        legacy
+          ? `${base}/${row.id}/path`
+          : `${base}/${row.id}/path${cur ? `?${q.toString()}` : ''}`,
       );
       if ('unchanged' in res) return;
       let next = res;
@@ -2828,7 +2881,7 @@ function ChartView({ row }: { row: ObservationRow }) {
           res.delta.spotFrom === (cur.spot.line?.kinds.length ?? 0) &&
           res.delta.futuresFrom === (cur.futures.points?.t.length ?? 0) &&
           res.delta.candlesFrom === (cur.futures.candles?.kinds.length ?? 0);
-        next = holds ? appendTail(cur, res) : await api<PricePath>(`observations/${row.id}/path`);
+        next = holds ? appendTail(cur, res) : await api<PricePath>(`${base}/${row.id}/path`);
       }
       held.current = next;
       setPath(next);
@@ -2846,7 +2899,7 @@ function ChartView({ row }: { row: ObservationRow }) {
         void load();
       }
     }
-  }, [row.id]);
+  }, [row.id, base, legacy]);
 
   // Later signals of the coin: re-read on the same change notices (a new publication or a reference
   // becoming available), independent of either venue's price data. Only the newest request's answer
@@ -2856,6 +2909,7 @@ function ChartView({ row }: { row: ObservationRow }) {
   const sigSeq = useRef(0);
   const loadSignals = useCallback(async () => {
     const mine = ++sigSeq.current;
+    if (legacy) return;
     try {
       const s = await api<SubsequentSignals>(`observations/${row.id}/subsequent`);
       if (mine !== sigSeq.current || s.base.observationId !== row.id) return;
@@ -2864,7 +2918,7 @@ function ChartView({ row }: { row: ObservationRow }) {
     } catch (e) {
       if (mine === sigSeq.current) setSigError(errorMessage(e));
     }
-  }, [row.id]);
+  }, [row.id, legacy]);
 
   useEffect(() => {
     void load();
@@ -2990,8 +3044,20 @@ function ChartView({ row }: { row: ObservationRow }) {
       const ms = (v.to - v.from) * frac;
       return clamp(v.from + ms, v.to + ms, domain);
     });
+  const rebuilt = legacy ? path.futures.reconstructedReference : null;
   return (
     <div className="pc">
+      {legacy ? (
+        <p className="pc-backfill small">
+          <b>LBank backfill (rebuilt after the fact)</b>
+          {
+            ' · Spot from LBank 1-minute candles and verified trades (rules lbank-spot-obs-2-backfill); Futures from 1-minute MARKET candles only (no observed quotes exist for these events)'
+          }
+          {rebuilt
+            ? ` · reconstructed Futures reference ${rebuilt.price} = OPEN of the ${fmtClock(rebuilt.at)} candle (the minute containing the start)`
+            : ' · no reconstructed Futures reference'}
+        </p>
+      ) : null}
       <div className="pc-head">
         <span className="pc-coin">
           <Stars n={row.stars} /> <b>{row.symbol}</b> <span className="muted">{row.name}</span>
@@ -3186,6 +3252,14 @@ function SignalBar({
     </div>
   );
 }
+
+/** A backfilled legacy event's chart (LBank backfill, rebuilt after the fact). */
+export const openLegacyChart = (r: ObservationRow) =>
+  void infoDialog(
+    `${r.symbol} ${r.stars}★ · price path · LBank backfill (rebuilt after the fact)`,
+    <ChartView key={`bf-${r.id}`} row={r} legacy />,
+    { xl: true },
+  );
 
 export const openObservationChart = (r: ObservationRow) =>
   // Keyed by the event: opening another event's chart in this dialog starts from nothing of this one.

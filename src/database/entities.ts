@@ -27,6 +27,7 @@ import { CmcAsset } from '../modules/ingestion/entities/cmc-asset.entity.js';
 import { CrawlBatch } from '../modules/ingestion/entities/crawl-batch.entity.js';
 import { DiscoveryRun } from '../modules/ingestion/entities/discovery-run.entity.js';
 import { MarketSnapshot } from '../modules/ingestion/entities/market-snapshot.entity.js';
+import { BACKFILL_ENTITIES } from '../modules/lbank-backfill/entities/index.js';
 import { CandleArchive } from '../modules/lbank-observation/entities/candle-archive.entity.js';
 import {
   ObsCohortDeletion,
@@ -160,4 +161,6 @@ export const ENTITIES = [
   ...MARKET_CONTEXT_ENTITIES,
   // Backtest Lab paper accounts and strategies (docs/adr/0022-backtest-lab.md)
   ...BACKTEST_ENTITIES,
+  // LBank backfill of the legacy signals (docs/adr/0023-lbank-backfill.md)
+  ...BACKFILL_ENTITIES,
 ];

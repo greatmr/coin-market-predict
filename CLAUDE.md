@@ -133,6 +133,16 @@ never real orders. Spec: `docs/strategy-two-tier-vmc.md`. Purpose and open decis
   the phases add up to the account. `lab:check` (PROMPT § 7.1–7.4, after each deploy; the API image
   holds the golden files) records each run in insert-only `backtest_check` (M031); the tab shows the
   latest. Never a rule, signal or observation input.
+- **LBank backfill of the legacy signals** (`src/modules/lbank-backfill/`, `docs/lbank-backfill.md`,
+  ADR-0023, M032, rules `lbank-spot-obs-2-backfill` / `lbank-futures-candle-backfill-1`, cohort
+  `legacy-2026-11`): DATA ONLY. The 2,373 forward-test events are rebuilt with the live rules
+  (`assess`, `actionableTiming`, `minuteRange`) on LBank data downloaded once into `lbank_bf_*`
+  (immutable candles / trades; finished series moved into gzip day archives, M033). Futures has no quote: `reconstructedReference` = OPEN of the start
+  minute's MARKET candle. Own job (`LBANK_BACKFILL_*`, off by default), lease and clients
+  (`lbank_spot_backfill`, `lbank_v3_backfill`). It pauses while a live LBank client shows contention.
+  Read-only `GET /api/legacy-observations` (+ `/:id/path` with `pre`) and
+  `GET /api/observations/:id/pre`. Shown only on `/forward` (CMC numbers = `?src=cmc` archive). Never
+  write a live table from it, never pool it with live rows, never feed the Backtest Lab.
 - **Storage scope** (`docs/adr/0008-storage-scope.md`, D4): every coin is screened hourly and kept
   in the registry, but only ranks 1–1200 are stored as snapshots and only Review Queue rows as
   `scan_result`; other coins are counted on `scan_run.counts` and traced on request
@@ -204,6 +214,7 @@ npm run cli -- observation:cutover      # show (or --at <future UTC midnight> se
 npm run cli -- context:status          # BTC / ETH context: coverage, staleness, events (context:run, context:quality)
 npm run cli -- lab:status              # Backtest Lab paper accounts: engine, worker, A/B/C/S/E (lab:run, lab:golden)
 npm run cli -- lab:check               # Backtest Lab acceptance checks PROMPT § 7.1–7.4 (after each deploy; shown on the tab)
+npm run cli -- backfill:status         # LBank backfill of the legacy signals (backfill:run, :rebuild, :problems)
 npm run cli -- storage:prune            # dry run of the one-time D4 cleanup (--apply [--vacuum] after a backup)
 npm start                               # API http://127.0.0.1:3000 + scheduler (no pages)
 npm run front:install && npm run front:dev  # dashboard http://127.0.0.1:5173, proxies /api to :3000 (sign in: owner / owner first)

@@ -19,6 +19,9 @@ envelope; an error carries a stable `code`.
 | `GET /api/observations` | the LBank observation list (same query as the dashboard); each row has `pathSig` (the `sig` its `/path` has now); weak `ETag`, so `If-None-Match` gives 304 |
 | `GET /api/observations/version` | change token, for cheap polling; its `signals` block is the open-signal token of the push stream ([below](#signal-push-stream-adr-0021)) |
 | `GET /api/observations/:id/path` | one event's stored Spot / Futures price path |
+| `GET /api/observations/:id/pre` | the 7 days of Spot and Futures 1-minute candles before that event's window start, from the one-time LBank backfill download ([lbank-backfill.md](lbank-backfill.md#7-api)); live answers are unchanged |
+| `GET /api/legacy-observations?sort=&dir=&limit=&offset=` | the legacy forward-test signals rebuilt from LBank data (cohort `legacy-2026-11`), in the `/api/observations` row shape, never mixed with it ([lbank-backfill.md](lbank-backfill.md#7-api)) |
+| `GET /api/legacy-observations/:id/path` | one rebuilt event's price path in the `/path` shape, plus `pre` and `reconstructedReference` |
 | `GET /api/reviews/latest?since=&limit=` | the current revision of each Tier 2 review per (coin, batch), oldest first by `reviewedAt` (`since` inclusive ISO time, `limit` 1–500, default 200); each row carries the plan as decimal strings and the Tier 1 record it was made from. Returns `{ rows, serverTime }`. [ADR-0018 addendum](adr/0018-personal-api-tokens.md#addendum-2026-12-04-current-reviews-for-an-execution-client) |
 | `GET /api/observations/changes?since=&limit=` | only what changed since a cursor ([below](#delta-and-bulk-adr-0019)) |
 | `GET /api/research/paths?ids=` or `?after=&limit=` | up to 50 whole paths per request ([below](#delta-and-bulk-adr-0019)) |

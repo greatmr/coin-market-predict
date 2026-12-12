@@ -6729,3 +6729,21 @@ a.ov-id {
   justify-content: center;
   padding: 10px 0 2px;
 }
+
+/* LBank backfill of the legacy forward-test signals (features/forward/LegacyLbank.tsx). */
+.bf-banner,
+.pc-backfill {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--unsure);
+  border-radius: var(--r-sm);
+  background: var(--unsure-soft);
+}
+.bf-detail h3 {
+  margin: 14px 0 4px;
+  font-size: 1em;
+}
+.bf-detail .block,
+table .block {
+  display: block;
+}

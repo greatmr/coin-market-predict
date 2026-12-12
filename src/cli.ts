@@ -32,6 +32,7 @@ import {
 } from './modules/forward-test/forward-read.service.js';
 import { ForwardRetirementService } from './modules/forward-test/forward-retirement.service.js';
 import { IngestionService } from './modules/ingestion/ingestion.service.js';
+import { BackfillService } from './modules/lbank-backfill/backfill.service.js';
 import { cadenceReport, renderCadence } from './modules/lbank-observation/cadence-report.js';
 import { FuturesCandleService } from './modules/lbank-observation/futures-candle.service.js';
 import { FuturesSamplerService } from './modules/lbank-observation/futures-sampler.service.js';
@@ -118,6 +119,16 @@ const HELP = `Coins Predicts CLI — Two-Tier VMC strategy (docs/strategy-two-ti
   context:status               BTC / ETH context coverage per series, last fetches, events per type
   context:quality [--sample N] Data-quality report (gaps, nulls, revisions, listing vs hourly rows,
                                daily reference check, table sizes, requests used)
+
+  LBank backfill of the legacy forward-test signals (docs/lbank-backfill.md; DATA ONLY; own client
+  and job, LBANK_BACKFILL_ENABLED + LBANK_BACKFILL_CRON; pauses while a live LBank client struggles)
+  backfill:status              Plan phase, series downloaded, trade minutes checked, observations
+                               per Spot / Futures status, requests used, storage
+  backfill:run [--force] [--max-ms N]
+                               One tick now under its lease (--force: also while the live gate says
+                               pause, and even when switched off)
+  backfill:rebuild             Rebuild every backfilled observation from the stored data (no requests)
+  backfill:problems            Unsupported / failing series, pairs whose candles start late
 
   Backtest Lab (docs/backtest-lab.md; PAPER ONLY, no orders; its own job, every LAB_FORWARD_CRON)
   lab:status                   Engine and rule check, worker settings, each strategy's stored paper
@@ -580,6 +591,28 @@ async function main() {
               )) as Array<{ n: number }>
           )[0]?.n,
         });
+        break;
+      }
+      case 'backfill:status': {
+        out(await ctx.get(BackfillService).status());
+        break;
+      }
+      case 'backfill:run': {
+        const maxMs = arg('--max-ms');
+        const r = await ctx.get(BackfillService).tick({
+          force: process.argv.includes('--force'),
+          maxMs: maxMs ? Number(maxMs) : undefined,
+        });
+        out(r);
+        if ('skipped' in r) process.exitCode = 1;
+        break;
+      }
+      case 'backfill:rebuild': {
+        out({ rebuilt: await ctx.get(BackfillService).rebuild() });
+        break;
+      }
+      case 'backfill:problems': {
+        out(await ctx.get(BackfillService).problems());
         break;
       }
       case 'lab:status': {

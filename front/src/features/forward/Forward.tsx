@@ -1,4 +1,5 @@
-// Star Event Forward Test events: only the table with its filters, each coin's Average Return and
+// Star Event Forward Test events, by default as their LBank backfill (LegacyLbank.tsx); the CMC
+// view below is the archive (?src=cmc). CMC view: only the table with its filters, each coin's Average Return and
 // exchange listings (docs/adr/0007-exchange-listings.md). The summary, results by stars, rejected
 // triggers and High-check controls live on the Data page (ForwardInsights). List state lives in
 // the URL:
@@ -23,6 +24,7 @@ import { fmtAgo, fmtInt, fmtPrice, fmtTime, utc } from '../../lib/format';
 import { useQueryState } from '../../lib/routes';
 import { useApp } from '../../state/app';
 
+import LegacyLbank from './LegacyLbank';
 import {
   BithumbCell,
   CheckCell,
@@ -151,7 +153,7 @@ interface ForwardData {
   filtered: boolean;
 }
 
-export default function Forward() {
+function ForwardCmc() {
   const { openCoin, dataVersion, setNavCount } = useApp();
   const [query, setQuery] = useQueryState({
     view: 'active',
@@ -429,6 +431,39 @@ export default function Forward() {
           />
         ) : null}
       </div>
+    </>
+  );
+}
+
+const SOURCES: readonly (readonly [string, string])[] = [
+  ['lbank', 'LBank (backfill)'],
+  ['cmc', 'CMC archive'],
+];
+
+/**
+ * The forward-test signals, shown by default as their LBank backfill (rebuilt after the fact). The
+ * old CMC measurement stays in the database and one click away (`?src=cmc`), off the main view.
+ */
+export default function Forward() {
+  const [q, setQ] = useQueryState({ src: 'lbank' });
+  const src = q.src === 'cmc' ? 'cmc' : 'lbank';
+  return (
+    <>
+      <div className="toolbar">
+        <Seg
+          label="Prices from"
+          attr="src"
+          items={SOURCES}
+          value={src}
+          onPick={(v) => setQ({ src: v }, { push: true })}
+        />
+        {src === 'cmc' ? (
+          <span className="muted small">
+            Archive: the original CMC daily-High measurement of these events, kept as it was.
+          </span>
+        ) : null}
+      </div>
+      {src === 'cmc' ? <ForwardCmc /> : <LegacyLbank />}
     </>
   );
 }

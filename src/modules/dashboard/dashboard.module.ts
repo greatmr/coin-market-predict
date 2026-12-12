@@ -6,6 +6,7 @@ import { AuthGuard } from '../auth/auth.guard.js';
 import { AuthModule, OwnerBootstrap } from '../auth/auth.module.js';
 import { BacktestLabModule } from '../backtest-lab/backtest-lab.module.js';
 import { ForwardTestModule } from '../forward-test/forward-test.module.js';
+import { LbankBackfillModule } from '../lbank-backfill/lbank-backfill.module.js';
 import { LbankObservationModule } from '../lbank-observation/lbank-observation.module.js';
 import { MarketContextModule } from '../market-context/market-context.module.js';
 import { PipelineModule } from '../pipeline/pipeline.module.js';
@@ -23,6 +24,10 @@ import { DashboardController } from './dashboard.controller.js';
 import { ForwardController } from './forward.controller.js';
 import { LabController } from './lab.controller.js';
 import { LbankController } from './lbank.controller.js';
+import {
+  LegacyObservationController,
+  ObservationPreController,
+} from './legacy-observation.controller.js';
 import { ObservationController } from './observation.controller.js';
 import { PipelineController } from './pipeline.controller.js';
 import { ResearchController } from './research.controller.js';
@@ -49,6 +54,7 @@ import { UsersController } from './users.controller.js';
     AuthModule,
     ForwardTestModule,
     LbankObservationModule,
+    LbankBackfillModule,
     MarketContextModule,
     BacktestLabModule,
     AgentModule,
@@ -67,6 +73,8 @@ import { UsersController } from './users.controller.js';
     TelegramAccessController,
     ForwardController,
     ObservationController,
+    ObservationPreController,
+    LegacyObservationController,
     ResearchController,
     AgentController,
     ChatController,
